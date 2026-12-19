@@ -1,0 +1,11 @@
+# Public entry point for local consumers. Include only the API headers.
+set(MBF_API_VERSION 1)
+if(NOT TARGET ModularFramework::Api)
+    get_filename_component(_mbf_include "${CMAKE_CURRENT_LIST_DIR}/../include" ABSOLUTE)
+    if(NOT EXISTS "${_mbf_include}/mbf/api.h")
+        message(FATAL_ERROR "Missing Modular Framework API v${MBF_API_VERSION} at ${_mbf_include}/mbf/api.h")
+    endif()
+    add_library(ModularFramework::Api INTERFACE IMPORTED GLOBAL)
+    set_target_properties(ModularFramework::Api PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_mbf_include}")
+    unset(_mbf_include)
+endif()

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 option(ENABLE_BENCHMARKS "Build Google Benchmark measurements" OFF)
-option(BUILD_INTEGRATION "Verify local SDK contracts without loading the game" OFF)
+option(BUILD_INTEGRATION "Build the private plugin and verify local SDK contracts" OFF)
 if(ENABLE_BENCHMARKS)
     list(APPEND VCPKG_MANIFEST_FEATURES benchmarks)
 endif()

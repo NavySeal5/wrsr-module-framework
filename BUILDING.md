@@ -26,7 +26,7 @@ Set `VCPKG_ROOT` to use another bootstrapped checkout. The manifest pins baselin
 ```
 
 - Default verification builds Debug and runs offline CTest checks. No SDK, game or consumer repository is required. The three standard presets are Debug, RelWithDebInfo and Release.
-- Full verification adds the API 4 contract checks. It also checks formatting and runs clang-tidy on core sources when both tools are available. Add `-Analyze` to require both tools.
+- Full verification builds `ModularFramework.dll` and copies `ModularFramework.ini` into the preset directory. It links the loader entry points into a mock host test. It checks formatting and runs clang-tidy on project sources when both tools are available. Add `-Analyze` to require both tools. See [private installation](README.md#test-a-private-build).
 - For the SDK, pass `-Sdk` or set `TESMIO_SDK` to the directory containing the reviewed `tesmio_api.h`. The local fallback is the sibling path `wrsr-vehicle-production-manager/third_party/tesmio`. The configure step checks the SHA-256 after normalizing line endings. Review SDK changes before updating the hash.
 - This project has no dependency on Heating Rework. Export the interface through [ModularFrameworkApi.cmake](cmake/ModularFrameworkApi.cmake).
 - The stability command repeats offline test processes. Long simulated runs require the future simulation core. The bench preset uses optimized code. Its measurements cover individual operations only.

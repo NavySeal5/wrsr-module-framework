@@ -1,8 +1,18 @@
 include("${CMAKE_CURRENT_LIST_DIR}/ModularFrameworkApi.cmake")
 
-add_library(mbf_core STATIC src/slot_validation.cpp)
+add_library(mbf_core STATIC src/slot_validation.cpp src/equipment.cpp)
+target_link_libraries(mbf_core PUBLIC ModularFramework::Api)
 target_include_directories(mbf_core PUBLIC src)
 target_compile_features(mbf_core PUBLIC cxx_std_20)
+
+if(BUILD_INTEGRATION)
+    add_library(mbf_loader OBJECT src/plugin.cpp)
+    target_compile_definitions(mbf_loader PRIVATE MBF_PLUGIN_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(mbf_loader PUBLIC mbf_core Tesmio::Api)
+    add_library(ModularFramework MODULE)
+    target_link_libraries(ModularFramework PRIVATE mbf_loader)
+    configure_file(config/ModularFramework.ini ModularFramework.ini COPYONLY)
+endif()
 
 if(BUILD_TESTING)
     enable_language(C)
@@ -15,9 +25,12 @@ if(BUILD_TESTING)
     add_project_test(mbf_slots_test tests/slot_validation.cpp)
     target_link_libraries(mbf_slots_test PRIVATE mbf_core)
 
+    add_project_test(mbf_equipment_test tests/equipment.cpp)
+    target_link_libraries(mbf_equipment_test PRIVATE mbf_core)
+
     if(BUILD_INTEGRATION)
         add_project_test(mbf_sdk_test tests/sdk.cpp)
-        target_link_libraries(mbf_sdk_test PRIVATE Tesmio::Api ModularFramework::Api)
+        target_link_libraries(mbf_sdk_test PRIVATE mbf_loader)
     endif()
 endif()
 

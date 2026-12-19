@@ -18,6 +18,9 @@ TEST_CASE("C and C++ agree on the service table header") {
     const auto* api = mbfTestProvider();
     REQUIRE(mbfApiCompatible(api));
     REQUIRE(api->structSize == sizeof(MbfApi));
+    const MbfEquipment entry{sizeof(MbfEquipment), "sample:part", "sample:slot", 2};
+    REQUIRE(api->registerEquipment(&entry) == MBF_OK);
+    REQUIRE(api->registerEquipment(nullptr) == MBF_INVALID);
     REQUIRE(!mbfApiCompatible(nullptr));
     MbfApi candidate = *api;
     --candidate.structSize;

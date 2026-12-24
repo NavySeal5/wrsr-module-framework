@@ -1,0 +1,28 @@
+{
+    "$schema": "../../schema/equipment.schema.json",
+    "version": 1,
+    "equipment": [
+        {
+            "id": "sample:drive",
+            "category": "sample:machine",
+            "name": "Main drive",
+            "slots": 2,
+            "limit": 1,
+            "effects": [
+                {"id": "sample:drive_boost", "property": "mbf:production_rate", "group": "mbf:additive",
+                 "value": 0.2, "electricity": "scale"}
+            ],
+        },
+        {
+            "id": "sample:control",
+            "category": "sample:machine",
+            "name": "Drive control",
+            "slots": 1,
+            "effects": [
+                {"id": "sample:control_boost", "property": "mbf:production_rate", "group": "mbf:additive",
+                 "value": 0.05, "electricity": "keep"}
+            ],
+            "installation": [{"equipment": "sample:drive", "min": 1, "message": "Install a drive."}],
+        },
+    ],
+}

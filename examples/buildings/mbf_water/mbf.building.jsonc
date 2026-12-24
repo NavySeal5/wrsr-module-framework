@@ -1,0 +1,13 @@
+{
+  // Water reservoir. The first two positions come from the stock small reservoir.
+  "format": 1,
+  "moduleSlots": 3,
+  "connections": [
+    { "id": "water_in", "accepts": ["WATERPIPE_INPUT"],
+      "position": [-0.09, -3.11, -2.9], "directionPoint": [-0.09, -3.11, 3.1] },
+    { "id": "water_out", "accepts": ["WATERPIPE_OUTPUT"],
+      "position": [-0.11, -3.11, 2.94], "directionPoint": [-0.11, -3.11, -3.06] },
+    { "id": "water_shared", "accepts": ["WATERPIPE_INPUT", "WATERPIPE_OUTPUT"],
+      "position": [-2.9, -3.11, 0], "directionPoint": [3.1, -3.11, 0] }
+  ]
+}

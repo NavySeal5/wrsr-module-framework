@@ -1,0 +1,185 @@
+Target family,Call RVA (hex),Next candidate height store RVA (hex),Distance (bytes)
+Shared layout,750922,750960,62
+Shared layout,7517B2,751835,131
+Shared layout,753698,7536CB,51
+Shared layout,754C10,754C1A,10
+Shared layout,75521F,75525B,60
+Shared layout,7562D0,7562DA,10
+Shared layout,7578DB,7578E6,11
+Shared layout,757C16,757C54,62
+Shared layout,7580CF,758105,54
+Shared layout,7595F4,759621,45
+Shared layout,759DBE,759DE3,37
+Shared layout,75B58F,75B599,10
+Shared layout,75D73C,75D746,10
+Shared layout,75EE5F,75EE69,10
+Shared layout,760087,760092,11
+Shared layout,7612B7,7612C2,11
+Shared layout,7627BE,7627C9,11
+Shared layout,7628EA,762905,27
+Shared layout,764025,76408E,105
+Shared layout,76575C,76576F,19
+Shared layout,767114,76711F,11
+Shared layout,768AE9,768AF4,11
+Shared layout,76A7F3,76A7FE,11
+Shared layout,76C65A,76C664,10
+Shared layout,76E341,76E34C,11
+Shared layout,76FB9F,76FBA9,10
+Shared layout,77134F,771392,67
+Shared layout,772A1E,772A28,10
+Shared layout,774909,774913,10
+Shared layout,777677,7776B2,59
+Shared layout,778F07,778F11,10
+Shared layout,77CEA0,77CEAA,10
+Shared layout,781325,78132F,10
+Shared layout,7842B8,7842C2,10
+Shared layout,787709,787713,10
+Shared layout,78B33A,78B344,10
+Shared layout,78CE65,78CE70,11
+Shared layout,79202D,792038,11
+Shared layout,792A3F,792A7A,59
+Shared layout,79445D,794467,10
+Shared layout,79574B,795756,11
+Shared layout,79BFA9,79C01A,113
+Shared layout,7A12E2,7A12EC,10
+Shared layout,7A2B3C,7A2B46,10
+Shared layout,7B7BE2,7B7C38,86
+Shared layout,7B9DFE,7B9E08,10
+Shared layout,7BEAC7,7BEAD1,10
+Shared layout,7C0D6B,7C0D75,10
+Shared layout,7C682E,7C6838,10
+Shared layout,7C747D,7C74B8,59
+Shared layout,7C7CC7,7C7D02,59
+Shared layout,7C81EA,7C8221,55
+Shared layout,7C861A,7C8A51,1079
+Shared layout,7C90DE,7C9726,1608
+Shared layout,7C9D55,7CA189,1076
+Shared layout,7CC2BC,7CC347,139
+Shared layout,7CEB06,7CEB5C,86
+Shared layout,7D0313,7D0359,70
+Shared layout,7D0709,7D083F,310
+Shared layout,7D2640,7D264A,10
+Shared layout,7D72E7,7D72F1,10
+Shared layout,7DBD4D,7DBD57,10
+Shared layout,7DEAAF,7DEAF2,67
+Shared layout,7DF486,7DF4C1,59
+Shared layout,80A0FC,80A107,11
+Shared layout,80C1F6,80C200,10
+Shared layout,80D41E,80D428,10
+Shared layout,80E4AA,80E4B5,11
+Toggle helper,73CF95,,
+Toggle helper,755DEB,,
+Toggle helper,77A8CD,,
+Toggle helper,77C6DE,,
+Toggle helper,77E573,,
+Toggle helper,77EAD3,,
+Toggle helper,780AAF,,
+Toggle helper,782065,,
+Toggle helper,783AA9,,
+Toggle helper,786584,,
+Toggle helper,78ED97,,
+Toggle helper,797C3F,,
+Toggle helper,7995F8,,
+Toggle helper,7B2957,,
+Toggle helper,7C083C,,
+Toggle helper,7E0B25,,
+Toggle helper,7E0BC5,,
+Toggle helper,7E2046,,
+Toggle helper,7E24F1,,
+Toggle helper,7E2652,,
+Toggle helper,7E5B2F,,
+Toggle helper,807ED0,,
+Toggle helper,80900B,,
+Toggle helper,809B9E,,
+Toggle helper,8105CE,,
+Toggle helper,811D1E,,
+Toggle helper,8128F7,,
+Storage,74721E,,
+Storage,74767D,,
+Storage,752CF3,,
+Storage,75363C,,
+Storage,754B67,,
+Storage,7550FD,,
+Storage,75520C,,
+Storage,756278,,
+Storage,75B544,,
+Storage,75D6EA,,
+Storage,75EE14,,
+Storage,76C647,,
+Storage,76FB3A,,
+Storage,7712F1,,
+Storage,772A0B,,
+Storage,7748F6,,
+Storage,77762B,,
+Storage,778EB0,,
+Storage,77CE8D,,
+Storage,7812C4,,
+Storage,7842A5,,
+Storage,7876F0,,
+Storage,78B2EA,,
+Storage,7929EB,,
+Storage,79444A,,
+Storage,7A2AF1,,
+Storage,7B276E,,
+Storage,7B7B8A,,
+Storage,7B9D62,,
+Storage,7BEA6E,,
+Storage,7C0D0E,,
+Storage,7C67CC,,
+Storage,7C7422,,
+Storage,7C7C6B,,
+Storage,7C8177,,
+Storage,7C85B6,,
+Storage,7C9082,,
+Storage,7C9CF1,,
+Storage,7D262D,,
+Storage,7D7289,,
+Storage,7DBCF5,,
+Storage,7DCE51,,
+Storage,7DEA16,,
+Storage,7DF432,,
+Storage,80C1B7,,
+Storage,80D287,,
+Storage,80D40B,,
+Vehicle list,752A97,,
+Vehicle list,75336B,,
+Vehicle list,76C0D6,,
+Vehicle list,77289D,,
+Vehicle list,77473F,,
+Vehicle list,778C0C,,
+Vehicle list,77A883,,
+Vehicle list,77E513,,
+Vehicle list,782019,,
+Vehicle list,785D46,,
+Vehicle list,7894BC,,
+Vehicle list,79270E,,
+Vehicle list,7942E2,,
+Vehicle list,7B7A0D,,
+Vehicle list,7B9B9C,,
+Vehicle list,7BB9AA,,
+Vehicle list,7BE8F0,,
+Vehicle list,7C225A,,
+Vehicle list,7C5AED,,
+Vehicle list,7D2332,,
+Vehicle list,7D24B2,,
+Vehicle list,7D6F63,,
+Vehicle list,7DE2D4,,
+Vehicle list,7DF186,,
+Vehicle list,7E072A,,
+Vehicle list,7E0899,,
+Vehicle list,808FB0,,
+Vehicle list,80D009,,
+Maintenance,72ACD0,,
+Maintenance,79B0AB,,
+Maintenance,7E08AC,,
+Maintenance,7E8AC6,,
+Maintenance,807849,,
+Power,72AD90,,
+Power,7E08BF,,
+Water,72AE7F,,
+Related traffic,72AEAF,,
+Related traffic,752881,,
+Related traffic,7BC883,,
+Related traffic,7C4112,,
+Related traffic,7DD3D8,,
+Related traffic,7E8ADF,,

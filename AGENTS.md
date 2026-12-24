@@ -6,5 +6,6 @@ Use ASD STE 100. Read the local WRSR modding guidelines before changes to the ga
 - Keep public declarations in `include/mbf`. Keep core C++20 logic independent of the loader, game state and dependent plugins. Use fixed-width fields in the C interface. Do not send C++ objects, exceptions or allocation ownership across DLL boundaries.
 - Update the public header and CMake version together. Check the consumer after interface changes. Record the revisions of both repositories and the test result.
 - Agents cannot start the game. The owner runs tests in disposable republics. Document pending native checks. Use no player data in fixtures.
+- After each new game plugin DLL build, check whether the game is running. If the game is closed, try to install the verified DLL automatically. Back up the previous DLL, preserve the installed settings and verify the installed hash. If the game is running, leave the installation unchanged and report the pending update.
 - Keep development private. Obtain explicit owner authorization before publication. Review checkpoints allow independent work to continue.
 - Update the progress log when a task changes the interface, verification status, unresolved issues or next action.

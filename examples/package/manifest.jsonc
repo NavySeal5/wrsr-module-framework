@@ -1,0 +1,8 @@
+{
+    "$schema": "../../schema/manifest.schema.json",
+    "format": 1,
+    "id": "sample",
+    "version": "0.1.0",
+    "definitions": ["equipment.jsonc"],
+    "buildings": ["buildings.jsonc"],
+}

@@ -1,20 +1,42 @@
+#include "native_section.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <mbf/api.h>
+#include <mbf/production.h>
+#include <mbf/wear.h>
 #include <tesmio_api.h>
+#include <vanilla_ui_extender_api.h>
 
+#include <cstdarg>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mbf/effects.h>
+#include <string>
 #include <string_view>
+#include <vector>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 
 extern "C" unsigned TsmPluginApiVersion() noexcept;
 extern "C" int TsmPluginInit(const TsmHost*, TsmPluginInfo*) noexcept;
 extern "C" int TsmPluginStart() noexcept;
 
 namespace {
-void log_line(const char*, ...) {}
+std::vector<std::string> logged;
+void log_line(const char* format, ...) {
+    char text[512]{};
+    va_list args;
+    va_start(args, format);
+    (void)std::vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    logged.emplace_back(text);
+}
 const MbfApi* published = nullptr;
 int publish(const char* name, unsigned version, const void* table) {
-    if (std::strcmp(name, "mbf.framework") || version != 1u || published) {
+    if (std::strcmp(name, "mbf.framework") || version != 2u || published) {
         return 0;
     }
     published = static_cast<const MbfApi*>(table);
@@ -40,10 +62,44 @@ TEST_CASE("Init publishes the service before Start without a dependent plugin") 
     REQUIRE(mbfApiCompatible(published));
     REQUIRE(published->registerEquipment != nullptr);
     REQUIRE(published->findEquipment != nullptr);
+    REQUIRE(mbfInventoryCompatible(published->inventory));
+    const auto* production = mbfProduction(published);
+    REQUIRE(production);
+    REQUIRE(mbfEffects(published));
+    // The test program is not the game. Registration installs nothing.
+    REQUIRE(production->registerSource("heating_test_asset",
+                                       [](const void*, const char*, double, double, uint32_t,
+                                          MbfProductionValues*) -> uint32_t { return MBF_ERROR; }) == MBF_OK);
+    REQUIRE(production->features() == 0);
+    const auto* wear = mbfWear(published);
+    REQUIRE(wear);
+    MbfWear reading{sizeof(reading), 7};
+    REQUIRE(wear->read(&reading, "heating_test_asset", 0, 0, &reading) == MBF_DENIED);
     const MbfEquipment part{sizeof(MbfEquipment), "sample:lamp", "sample:fixture", 1};
+    const auto* rules = mbfWearRules(published);
+    REQUIRE(rules);
+    REQUIRE(rules->wear.structSize == sizeof(MbfWearRulesApi));
+    REQUIRE(rules->bindBuilding(part.id, .25) == MBF_NOT_FOUND);
     REQUIRE(published->registerEquipment(&part) == MBF_OK);
+    REQUIRE(rules->bindBuilding(part.id, .25) == MBF_OK);
     REQUIRE(TsmPluginStart() == 0);
+    // An unverified executable never gets a reader.
+    REQUIRE(wear->read(&reading, "heating_test_asset", 0, 0, &reading) == MBF_DENIED);
+    REQUIRE(reading.building == 7);
     REQUIRE(published->findEquipment(part.id) != nullptr);
+}
+
+TEST_CASE("The production test option is off without a configuration value") {
+    auto host = mock_host();
+    TsmPluginInfo info{};
+    host.configString = [](const char*, const char*, const char*, char* result, int size,
+                           const char* fallback) {
+        strcpy_s(result, static_cast<size_t>(size), fallback);
+        return 0;
+    };
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    REQUIRE(TsmPluginStart() == 0);
+    CHECK(published->findEquipment("mbftest:boost_scale") == nullptr);
 }
 
 TEST_CASE("Reject disabled configuration and unsupported hosts before publication") {
@@ -75,4 +131,155 @@ TEST_CASE("Reject disabled configuration and unsupported hosts before publicatio
     REQUIRE(TsmPluginInit(&host, &info) != 0);
     host.provide = [](const char*, unsigned, const void*) -> int { return 0; };
     REQUIRE(TsmPluginInit(&host, &info) != 0);
+}
+
+TEST_CASE("Modules require the building section extension and skip unrelated buildings") {
+    auto host = mock_host();
+    using mbf::native::register_modules;
+    REQUIRE_FALSE(register_modules(host));
+    static TsmVanillaUIExtenderApi api{};
+    static TsmBuildingSection section{};
+    host.consume = [](const char* name, unsigned version) -> const void* {
+        if (std::strcmp(name, TSM_SERVICE_VANILLA_UI_EXTENDER) || version != 1)
+            return nullptr;
+        return &api;
+    };
+    api.registerBuildingSection = [](const TsmBuildingSection* p) {
+        section = *p;
+        return 1;
+    };
+    api.structSize = offsetof(TsmVanillaUIExtenderApi, registerBuildingSection);
+    REQUIRE_FALSE(register_modules(host));
+    api.structSize = sizeof(api);
+    REQUIRE_FALSE(register_modules(host));
+    static int topCalls{};
+    api.registerBuildingSectionAt = [](const TsmBuildingSection* p, int placement, const char* anchor,
+                                       int missing) {
+        if (placement != VUE_TOP || anchor || missing != VUE_SKIP)
+            return 0;
+        section = *p;
+        ++topCalls;
+        return 1;
+    };
+    api.structSize = offsetof(TsmVanillaUIExtenderApi, registerBuildingSectionAt);
+    REQUIRE_FALSE(register_modules(host));
+    REQUIRE(topCalls == 0);
+    api.structSize = sizeof(api);
+    REQUIRE(register_modules(host));
+    REQUIRE(topCalls == 1);
+    REQUIRE(std::string_view(section.id) == "mbf.modules");
+    REQUIRE(std::wstring_view(section.title) == L"Modules");
+    REQUIRE(section.draw);
+    TsmBuildingFrame frame{};
+    frame.asset = "unrelated";
+    CHECK_FALSE(section.visible(&frame, section.userData));
+}
+
+TEST_CASE("The host log receives the reason for rejected equipment") {
+    auto host = mock_host();
+    TsmPluginInfo info{};
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    const auto* effects = mbfEffects(published);
+    REQUIRE(effects);
+    constexpr char bad[] = "{\n \"other\": 1}";
+    logged.clear();
+    REQUIRE(effects->loadEquipment("sample", bad, sizeof(bad) - 1) == MBF_INVALID);
+    REQUIRE(logged.size() == 1);
+    CHECK(logged[0] ==
+          "ModularFramework  equipment rejected: sample/equipment.jsonc:2:2: Unknown package property");
+    // A disabled plugin does not keep the host.
+    host.configString = [](const char*, const char*, const char*, char* result, int size, const char*) {
+        strcpy_s(result, static_cast<size_t>(size), "0");
+        return 1;
+    };
+    REQUIRE(TsmPluginInit(&host, &info) != 0);
+    logged.clear();
+    REQUIRE(effects->loadEquipment("sample", bad, sizeof(bad) - 1) == MBF_INVALID);
+    CHECK(logged.empty());
+}
+
+namespace {
+const char* scanValue{};
+const char* disabledValue{};
+int scan_config(const char*, const char*, const char* key, char* result, int size, const char* fallback) {
+    const char* value = fallback;
+    if (std::strcmp(key, "PackageScan") == 0 && scanValue)
+        value = scanValue;
+    if (std::strcmp(key, "DisabledPackages") == 0 && disabledValue)
+        value = disabledValue;
+    strcpy_s(result, static_cast<size_t>(size), value);
+    return 0;
+}
+bool logged_text(std::string_view text) {
+    for (const auto& line : logged)
+        if (line.find(text) != std::string::npos)
+            return true;
+    return false;
+}
+// The test program stands for the game. Its folder contains the local items.
+struct LocalItems {
+    std::filesystem::path root;
+    LocalItems() {
+        wchar_t path[MAX_PATH]{};
+        const auto n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        REQUIRE((n && n < MAX_PATH));
+        root = std::filesystem::path(path).parent_path() / "media_soviet";
+        std::filesystem::remove_all(root);
+        add("1", "sdk.pack");
+        add("2", "sdk.off");
+    }
+    void add(const char* item, const std::string& id) const {
+        const auto folder = root / "workshop_wip" / item / "mbf";
+        std::filesystem::create_directories(folder);
+        std::ofstream(folder / "manifest.jsonc")
+            << "{\"format\":1,\"id\":\"" << id << "\",\"version\":\"1.0.0\",\"definitions\":[\"e.json\"]}";
+        std::ofstream(folder / "e.json") << "{\"version\":1,\"equipment\":[{\"id\":\"" << id
+                                         << ":a\",\"category\":\"" << id << ":unit\",\"slots\":1}]}";
+    }
+    ~LocalItems() {
+        std::error_code ignored;
+        std::filesystem::remove_all(root, ignored);
+    }
+};
+} // namespace
+
+TEST_CASE("The package scan is off by default and rejects invalid settings") {
+    const LocalItems items;
+    auto host = mock_host();
+    host.configString = scan_config;
+    TsmPluginInfo info{};
+    for (const auto* value : {static_cast<const char*>(nullptr), "2", "yes"}) {
+        scanValue = value;
+        published = nullptr;
+        logged.clear();
+        REQUIRE(TsmPluginInit(&host, &info) == 0);
+        CHECK(logged_text("ModularFramework PackageScan=0"));
+        CHECK(logged_text("invalid PackageScan=") == (value != nullptr));
+        REQUIRE(TsmPluginStart() == 0);
+        CHECK_FALSE(logged_text("packages read"));
+    }
+    scanValue = nullptr;
+}
+
+TEST_CASE("The package scan reads local items and waits for the world hook") {
+    const LocalItems items;
+    auto host = mock_host();
+    host.configString = scan_config;
+    TsmPluginInfo info{};
+    scanValue = "1";
+    disabledValue = " sdk.off ,Bad Id,";
+    logged.clear();
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    CHECK(logged_text("invalid DisabledPackages entry 'Bad Id'"));
+    // A consumer can register between Init and Start.
+    const MbfEquipment part{sizeof(MbfEquipment), "sdkplugin:a", "sdkplugin:unit", 1};
+    REQUIRE(published->registerEquipment(&part) == MBF_OK);
+    REQUIRE(TsmPluginStart() == 0);
+    CHECK(logged_text("disabled package sdk.off"));
+    CHECK(logged_text("packages read accepted=1 rejected=0"));
+    // The mock host has no native hooks. Nothing is registered.
+    CHECK(logged_text("packages not loaded"));
+    CHECK(published->findEquipment("sdk.pack:a") == nullptr);
+    scanValue = nullptr;
+    disabledValue = nullptr;
 }

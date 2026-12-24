@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Modular Building Framework building profiles",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "profiles"],
+  "properties": {
+    "$schema": {"type": "string", "minLength": 1},
+    "version": {"const": 1},
+    "profiles": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/profile"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "maxLength": 127, "pattern": "^[a-z0-9._-]+:[a-z0-9._-]+$"},
+    "quantity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000000},
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset", "groups", "modules"],
+      "properties": {
+        "asset": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([A-Za-z0-9_.-]+|[0-9]+/([A-Za-z0-9_-]|[A-Za-z0-9_ -][A-Za-z0-9_. -]*[A-Za-z0-9_-]))$"
+        },
+        "type": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "groups": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/group"}},
+        "modules": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/module"}}
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "label", "capacity"],
+      "properties": {
+        "category": {"$ref": "#/$defs/id"},
+        "label": {"type": "string", "maxLength": 31, "pattern": "^[ -~]+$"},
+        "capacity": {"type": "integer", "minimum": 1, "maximum": 128},
+        "initial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["equipment", "count"],
+          "properties": {
+            "equipment": {"$ref": "#/$defs/id"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+          }
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["equipment", "details"],
+      "properties": {
+        "equipment": {"$ref": "#/$defs/id"},
+        "details": {"type": "string", "maxLength": 59, "pattern": "^[ -~]+$"},
+        "effects": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {"type": "string", "maxLength": 28, "pattern": "^[ -~]+$"}
+        },
+        "bill": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workdays"],
+          "properties": {
+            "workdays": {"$ref": "#/$defs/quantity"},
+            "materials": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "steel": {"$ref": "#/$defs/quantity"},
+                "bricks": {"$ref": "#/$defs/quantity"},
+                "boards": {"$ref": "#/$defs/quantity"},
+                "prefabpanels": {"$ref": "#/$defs/quantity"},
+                "concrete": {"$ref": "#/$defs/quantity"},
+                "gravel": {"$ref": "#/$defs/quantity"},
+                "asphalt": {"$ref": "#/$defs/quantity"},
+                "mcomponents": {"$ref": "#/$defs/quantity"},
+                "ecomponents": {"$ref": "#/$defs/quantity"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

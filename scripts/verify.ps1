@@ -66,7 +66,12 @@ try {
             $files = Get-ChildItem src,include,tests,benchmarks -File -Recurse -Include *.cpp,*.c,*.hpp,*.h
             & $format.Source --dry-run --Werror @($files.FullName)
             if ($LASTEXITCODE) { throw 'Formatting check failed.' }
-            $sources = Get-ChildItem src -Recurse -Filter *.cpp
+            # Only the integration build has SDK flags for the plugin sources.
+            $compiled = (Get-Content -Raw -LiteralPath "$out/compile_commands.json" | ConvertFrom-Json).file |
+                ForEach-Object { [IO.Path]::GetFullPath($_) }
+            $sources = Get-ChildItem src -Recurse -Filter *.cpp |
+                Where-Object { $_.FullName -in $compiled }
+            if (!$sources) { throw 'No compiled project sources for clang-tidy.' }
             & $tidy.Source -p $out @($sources.FullName)
             if ($LASTEXITCODE) { throw 'Static analysis failed.' }
         } elseif ($Analyze) {

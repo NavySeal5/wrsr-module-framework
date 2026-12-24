@@ -36,6 +36,35 @@ Support flat additions, additive and multiplicative percentages, the strongest e
 
 Cache results and recalculate them when dependencies change. Support optional effect breakdowns in diagnostics and player interfaces. Test the same equipment with the mod load order reversed.
 
+### Effect integration
+
+The framework determines which modules operate. It calculates property values from the base value and all applicable modifiers. The property owner specifies the meaning, unit, source of the base value, calculation order and limits. A mod that supplies a modifier does not acquire control of the property.
+
+Support three types of effects. A module can use more than one type.
+
+- **Recipe scaling.** `mbf/production.h` lets a consumer scale the recipe and the window maxima of its buildings. It does not apply `mbf:production_rate`. See [effects](effects.md#recipe-scaling-of-one-building).
+- **Standard property.** The framework supplies the definition and a native adapter for supported buildings. Authors can specify effects in JSONC without a plugin. Use production rate for the first native investigation. Verify each property and building type before enabling native changes.
+- **Consumer property.** A consumer registers a property through the public C interface. Other authors can supply permitted modifiers in JSONC. The framework calculates the value. The consumer uses it in its simulation.
+- **Custom behaviour.** The framework supplies module status and changes in status. The consumer implements functions such as automatic temperature control. Stop the function when the module cannot operate.
+
+Select one application mode for each building and property. Keep the property definition independent of this selection.
+
+| Mode | Who applies the result |
+|---|---|
+| Framework | The verified framework adapter applies the result to the game. This is the default for supported standard properties. |
+| Consumer | One registered consumer uses the result. Disable framework application for this building and property only. |
+| Unsupported | No component applies the effect. Show the reason in the module interface. |
+
+Resolve claims before application. Reject conflicting claims independent of load order. If a required consumer or binding is unavailable, keep the affected effect inactive. Do not silently transfer control. Check support again on reload or a change of republic.
+
+Use the same calculation for previews, diagnostics and operation. Never use a previous modified result as the new base. When a module stops or is removed, recalculate with the remaining contributions. Preserve changes from other sources. Test that a single 20% increase gives 120% of the base before limits in both supported modes. Check that the two components cannot apply it twice.
+
+**Production scope.** Owner decision, 23 December 2026. After factories and heating plants, support these types only: water and sewage treatment, mines, water wells, power plants and electronics factories. The woodcutting post and production lines are possible later additions. Do not add farms or scrapyards. See [building types](effects.md#building-types-that-the-hooks-cover).
+
+**Electricity.** The module definition specifies if electricity consumption increases linearly with production. The framework must not select this for the author. The field is mandatory for each production effect. Only the modules that select the increase change the electricity. The choice does not include the electricity for each worker. See [native application](effects.md#native-application).
+
+Keep native adapters separate from the C++20 core. Expose property registration, application modes, capability checks, results and failure reasons through the versioned C interface in point 16.3.1.9. Provide a standalone factory example and a consumer example. The framework must operate without Heating Rework.
+
 ## Missing module definitions (point 16.3.1.5)
 
 Use option D. If an installed module definition is unavailable, keep an inactive placeholder. Preserve the occupied slots, condition, settings and saved module state. Disable effects and resource consumption. Show the original module name and source mod when available. Restore the module automatically when a compatible definition returns. Check operating requirements before activation.
@@ -57,6 +86,22 @@ If option E is infeasible, use option C. Retain the standard procedures, native 
 Use option D. Let authors exempt equipment from wear, use native machinery condition, share condition within an equipment group or track condition for each module. Select how wear accumulates separately from how equipment shares condition. Support elapsed time and actual use for framework calculations. For example, a group can share one condition value based on combined use.
 
 Allow configurable deterioration curves and effects on output, efficiency and resource use. Run extra wear calculations only for equipment that uses them. Preserve all confirmed heating equipment wear rules. Defer the extended maintenance functions in option E, including custom repair procedures, thresholds and maintenance facility integration.
+
+### Building wear and repair costs
+
+The owner added these rules on 23 December 2026.
+
+Let authors bind a module to the structural wear of its building. This is separate from native machine wear. The module always has the same wear as the building. A new or replaced module takes the current building wear. A module order does not repair the building. Reconstruction of the building restores all modules with this binding. Each module type keeps its own performance curve. Account for native productivity penalties once.
+
+A module that is bound to building or machine wear increases the cost of the applicable repair. Add the installation cost of the module × its wear × a share. The default share is 25%. An author can set a different share from 0 to 100% for each module. The cost includes materials, workdays and money.
+
+| Module condition | Repair that includes the extra cost |
+|---|---|
+| Building wear | Building reconstruction |
+| Native machine wear | Machine replacement |
+| Time, use or no wear | None |
+
+Calculate the extra cost when the repair starts. A later change to the modules does not change that bill. Do not add it to orders for new modules. Show it in the Modules section before the repair starts if the native estimate does not include it.
 
 ## Framework user interface (point 16.3.1.8)
 

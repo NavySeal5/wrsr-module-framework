@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MBF building connections",
+  "type": "object",
+  "additionalProperties": false,
+  "anyOf": [
+    { "required": ["powerConnections"], "properties": { "powerConnections": { "minItems": 1 } } },
+    { "required": ["connections"], "properties": { "connections": { "minItems": 1 } } }
+  ],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "format": { "const": 1 },
+    "moduleSlots": { "type": "integer", "minimum": 1, "maximum": 128 },
+    "powerConnections": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/spot" }
+    },
+    "connections": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/connection" }
+    }
+  },
+  "definitions": {
+    "point": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "accepts", "position", "directionPoint"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,64}$" },
+        "accepts": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {
+            "enum": [
+              "MV", "HV", "HEATING_SMALL", "HEATING_BIG", "STEAM_INPUT", "STEAM_OUTPUT",
+              "WATERPIPE_INPUT", "WATERPIPE_OUTPUT", "SEWAGE_INPUT", "SEWAGE_OUTPUT",
+              "BULK_INPUT", "BULK_OUTPUT", "CONVEYOR_INPUT", "CONVEYOR_OUTPUT", "PIPE_INPUT", "PIPE_OUTPUT"
+            ]
+          }
+        },
+        "position": { "$ref": "#/definitions/point" },
+        "directionPoint": { "$ref": "#/definitions/point" },
+        "mvAttachmentPoints": {
+          "type": "array", "minItems": 6, "maxItems": 6,
+          "items": { "$ref": "#/definitions/point" }
+        },
+        "hvAttachmentPoints": {
+          "type": "array", "minItems": 12, "maxItems": 12,
+          "items": { "$ref": "#/definitions/point" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "accepts": { "contains": { "const": "MV" } } } },
+          "else": { "not": { "required": ["mvAttachmentPoints"] } }
+        },
+        {
+          "if": { "properties": { "accepts": { "contains": { "const": "HV" } } } },
+          "else": { "not": { "required": ["hvAttachmentPoints"] } }
+        }
+      ]
+    },
+    "spot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "voltage", "position", "directionPoint"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,64}$" },
+        "voltage": { "enum": ["MV", "HV", "ANY"] },
+        "position": { "$ref": "#/definitions/point" },
+        "directionPoint": { "$ref": "#/definitions/point" },
+        "mvAttachmentPoints": {
+          "type": "array", "minItems": 6, "maxItems": 6,
+          "items": { "$ref": "#/definitions/point" }
+        },
+        "hvAttachmentPoints": {
+          "type": "array", "minItems": 12, "maxItems": 12,
+          "items": { "$ref": "#/definitions/point" }
+        }
+      },
+      "if": { "properties": { "voltage": { "const": "MV" } } },
+      "then": { "not": { "required": ["hvAttachmentPoints"] } },
+      "else": {
+        "if": { "properties": { "voltage": { "const": "HV" } } },
+        "then": { "not": { "required": ["mvAttachmentPoints"] } }
+      }
+    }
+  }
+}

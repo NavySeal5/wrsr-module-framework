@@ -1,0 +1,240 @@
+# Connection types
+
+Module connections are available for power, heating, steam, water, sewage,
+dry bulk, conveyors and general fluids. The mod author decides where to
+use them. This is an owner requirement of 23 December 2026. The owner added
+12 of the 14 new types to test buildings. The loader verified each one. Steam
+output and sewage output are untested. Complete lines were read for fluid
+input, fluid output and bulk output only.
+
+## Define connections
+
+Put a `connections` list in `mbf.building.jsonc` beside `building.ini`.
+The `powerConnections` list stays valid. A file can have both lists. The rules for
+[power connections](transformer-ports.md#define-power-connections) also apply here.
+
+```json
+{
+  "format": 1,
+  "moduleSlots": 2,
+  "connections": [
+    { "id": "heat", "accepts": ["HEATING_SMALL", "HEATING_BIG"], "position": [8, 1.2, 0], "directionPoint": [7, 1.2, 0] },
+    { "id": "oil", "accepts": ["PIPE_OUTPUT"], "position": [-8, 1.2, 0], "directionPoint": [-7, 1.2, 0] }
+  ]
+}
+```
+
+- **Types.** Use one or more of `MV`, `HV`, `HEATING_SMALL`, `HEATING_BIG`,
+  `STEAM_INPUT`, `STEAM_OUTPUT`, `WATERPIPE_INPUT`, `WATERPIPE_OUTPUT`,
+  `SEWAGE_INPUT`, `SEWAGE_OUTPUT`, `BULK_INPUT`, `BULK_OUTPUT`,
+  `CONVEYOR_INPUT`, `CONVEYOR_OUTPUT`, `PIPE_INPUT` and `PIPE_OUTPUT`.
+  `PIPE` is for oil, fuel and other fluids. Heating has no direction.
+- **Order.** The player selects the spot. If the game view overlay is not
+  available, spots with one type fill first, in file order. Shared spots are second.
+- **Height.** Y is important for all types except MV and HV. Use a negative Y
+  for an underground pipe. MV and HV move to the terrain.
+- **Distance.** Keep positions at least 0.15 m apart in the horizontal plane.
+  If neither spot accepts MV or HV, a vertical distance of 0.15 m is sufficient.
+- **Function.** The port supplies a connection only. The building must also
+  have storage or production for the resource.
+- **Cableway.** The framework does not add ports to a building with cableway ports.
+
+The `Connection...` keys in `ModularFramework.ini` control each family. The
+default is 1. With 0, players cannot install new connections of that family.
+They can still remove existing ones. Restart the game after a change.
+
+See the [example](../examples/buildings/mbf_connections/mbf.building.jsonc)
+and the [schema](../schema/building.schema.json).
+
+## Select a spot
+
+1. Select a module in the installer and select **Install**. The dialog closes.
+2. The game view shows a marker for each spot. Bright markers accept the
+   module. Grey markers are in use or do not accept it.
+3. Click a bright marker. **Esc** or **Cancel** stops the selection. You can
+   still move the camera.
+
+Point at an installed module in the **Modules** section to see its spot. An
+arrow shows the direction if the spot is not on the screen. The removal dialog
+shows the same marker.
+
+A line blocks the removal of its own module only. There is one exception. If
+the last port in the list has a line and cannot move safely, the panel names
+its spot.
+
+## Evidence
+
+All addresses are hexadecimal RVAs in `SOVIET64.exe`, SHA-256
+`3EB4649C01C6A4E01F86ACE3BD8135D6359EC3774CF93E17AB69C0F1B65E6D28`.
+Offsets are hexadecimal. Kinds are decimal.
+
+## Port kinds
+
+All types use the port record of 60 bytes (hexadecimal), the definition
+list at +300 and the building list at +A10. The live column shows if
+Republic MCP found the type in the game.
+
+| Token after `$CONNECTION_` | Kind | +4/+5 | Kind write | Live |
+|---|---:|---|---|---|
+| PIPE_INPUT, PIPE_OUTPUT (oil, fuel) | 4 | 1/0, 0/1 | 12D35B | Free ports only |
+| CONVEYOR_INPUT, CONVEYOR_OUTPUT | 6 | 1/0, 0/1 | 12DAC4 | Free ports only |
+| HEATING_SMALL | 11 | 1/1 | 12D654 | Free and connected |
+| HEATING_BIG | 12 | 1/1 | 12D6F7 | Free and connected |
+| STEAM_INPUT, STEAM_OUTPUT | 15 | 1/0, 0/1 | 12D38E | Absent |
+| BULK_INPUT, BULK_OUTPUT | 16 | 1/0, 0/1 | 12DAFD | Free ports only |
+| WATERPIPE_INPUT, WATERPIPE_OUTPUT | 19 | 1/0, 0/1 | 12D4F3 | Free ports only |
+| SEWAGE_INPUT, SEWAGE_OUTPUT | 20 | 1/0, 0/1 | 12D529 | Free ports only |
+
+Heating has no direction. Byte +4 is the input flag. Byte +5 is the
+output flag. The control method gave kind 7 for HV and 8 for MV.
+
+## Native rules
+
+- **Height.** 139CA0 replaces the Y value with the terrain height, unless
+  byte +3A is set or the kind is in mask 1B9A50. The mask contains all
+  kinds in the table. These ports keep the Y value of the building file.
+  Kinds 7 and 8 move to the terrain. The power adapter compares only X and Z.
+- **Enable byte.** The partner search at 44875D uses mask 191850. For kinds
+  4, 6, 11, 12, 16, 19 and 20 it ignores a port with +40 = 0. Steam is not
+  in the mask. All live ports had +40 = 1. The placement loop sets it at 2ED1A9.
+- **Save and load.** 206600 has no kind check. 2066D0 has kind rules for
+  +3A (kind 2) and for old save versions.
+- **Port count.** The load function 455300 repairs a rail pair that has no
+  internal link at +20. 45CF6F selects the bridge variant only if the counts at
+  definition +300 and building +A10 agree. An added port thus changes only
+  this repair. Rail ports with a link are not affected.
+- **Cableway tool.** Tool mode 0xC at 52AFFC uses the building port index on
+  the definition list (52B38E). It has no count check. No branch in the
+  function enters this block from outside. The mode name comes from error texts
+  in the block. The filter for the hovered port is unknown. The framework
+  blocks new ports if the definition has kind 9. Do not point the cableway tool
+  at other buildings with added ports until a game check is complete.
+- **Port indices.** 446DF0 builds lists of building pointers and port indices
+  at +14530 and +14548 of a manager. It clears them at the start of each call.
+  The search found no stored pointer to a port record. The search was
+  heuristic and does not prove that none exists.
+- **Heating definition.** For building types 47 and 48 the parser looks for
+  kind 12 and changes definition +9B8 and +9BC. A port added later does
+  not change these values.
+- **Function.** A port supplies a connection. The partner search also
+  compares the kind with the storage entries at building +970. A building
+  without applicable storage probably does not use the port.
+
+## Live samples
+
+On 23 December 2026 Republic MCP read 344 ports on 67 buildings (PID 28932).
+Two readings of the buildings, ports and segments agreed. Nothing was written.
+
+- No port had only one of +28 and +30. On all 83 connected ports, +30 matched
+  an end node at segment +20 or +28. This covers road, rail, footpath, power
+  and heating. No other type had a connected port.
+- The first 200 (hexadecimal) bytes of 74 segments and 128 nodes had no
+  pointer into a port list. This does not prove that no pointer exists.
+- Water and sewage ports were 2 to 7 m below the terrain.
+- Definition port lists moved during the session. Do not keep their addresses.
+- A small and a big heating port shared one pipe. Do not reject this pair.
+- Pointer +20 was set only on road and rail ports.
+- Power lines had zero at segment +11C. Do not use length as a free check.
+- Source records at definition +300 have FFFFFFFFFFFFFFFF at +20, +28 and
+  +30. Clear these fields in a copy.
+- One yard had one more port (kind 8) than its definition. This agrees
+  with an installed MV module.
+- There was no planned pipe and no pipe in demolition.
+
+A later reading (PID 31576) covered the links of the owner. Fluid input,
+fluid output and bulk output of the test building used the same link fields.
+An input can be at the start or the finish of a segment.
+
+## Move a connected port
+
+The first version refused a removal if the last port in the list had a line.
+The owner reported this on 23 December 2026.
+
+- **Stored index.** The node at port +30 has three parallel lists. +70 has
+  building pointers, +88 has port indices (int32) and +A0 has the index of a paired
+  port or -1. Republic MCP found 90 matches and no mismatch.
+- **Use.** 5687AF reads the index and 5687F7 writes the segment to that port.
+  A stale index changes the wrong port. The lists are in the save file.
+- **Copy.** 3DAFF0 copies the full record, including +20, +28, +30 and +38.
+- **Vehicles.** Vehicle +56C and +570 also have port indices. The code that was read
+  uses them for roads and rail. The adapter never moves these kinds.
+- **Rule.** The adapter checks the nodes of all wired ports before a write. It
+  moves only the kinds in the table above, without a pair or an internal link.
+  It refuses if the line tool at [A2E8D0] +350 uses the building. It copies the
+  record, writes the new index, removes the last record and checks all nodes.
+
+The search for other stored indices was not complete. In the first game check
+the adapter moved the connected bulk output from index 11 to 4. The owner
+then reloaded and reported no damage.
+
+## Game view camera
+
+The main frame function B5850 uses the camera object at A33D50. The view
+matrix is at +0 and the projection matrix is at +C8. The overlay checks the
+code at B6961, B69EC, B6A06 and B6AEC and two engine functions at startup. If a
+check fails, the overlay stays off and the log shows `MBF connection overlay off`.
+
+## Owner test for the modules
+
+Use a disposable republic. Keep a copy of the save. Install the private item
+with `./scripts/transformer-test.ps1 -Connections -Install` while the game is
+closed. The positions and heights are estimates.
+
+1. Place **MBF - Connections test** on flat ground and complete it. Pause.
+   Close the build tool. Open **Modules**. Check for 15 free spots.
+2. Select the small heating connection. Check the marker positions from
+   different camera angles. Click the bright marker. Check the port with the pipe tool.
+3. Point at the module in the panel. Check the marker and the edge arrow.
+   Start another installation. Stop it with **Esc** and then with **Cancel**.
+4. Load the save with the line at bulk output. Remove a free module that you
+   installed earlier. The line must stay. Check `MBF transformer test moved` in the log.
+5. Use Save As and reload. Check all lines and modules. Then demolish the line
+   of the moved port. Check that no other port changes.
+6. Plan and complete a line for each other type. Its module must stay blocked
+   until the line is gone. Record a separate result for each type.
+7. Set one `Connection...` key to 0 and restart. Check that you can remove an
+   existing module of that family but cannot install a new one.
+8. On a building with stock MV or HV modules, repeat the
+   [transformer test](transformer-ports.md#owner-test).
+
+The test building has no storage for these resources. This test checks the
+ports, not the resource flow. Look for `MBF transformer test verified` in the log.
+
+## Resource flow test
+
+Run `./scripts/storage-test.ps1 -Install` while the game is closed. It makes the
+private item 9100000035 from stock models. The buildings have storage but no
+permanent pipe ports. All flow must thus use a module port.
+
+| Building | Storage | Spots |
+|---|---|---|
+| MBF - Storage test | 500 t each for fluids, gravel goods and dry bulk | 5 fluid, 2 conveyor, 2 dry bulk |
+| MBF - Water test | 70 of water | 1 input, 1 output, 1 shared |
+| MBF - Sewage test | 20 of sewage | 1 input, 1 output, 1 shared |
+
+1. Place two storage test buildings. Install a fluid output on the first and a
+   fluid input on the second. Connect them with a pipe.
+2. Fill the first building with oil by truck. Unpause. Check that the oil goes to
+   the second building. Use a stock oil storage as a control.
+3. Repeat with gravel and conveyors, and with cement and dry bulk conveyors.
+4. Connect the water test building between a water source and a consumer.
+   Connect the sewage test building between a sewage source and an outlet.
+5. Check the direction. An input must not supply another building.
+6. Save and reload during the flow. Check that the flow continues.
+7. Remove a free module while another port has flow. Check that the flow continues.
+
+No stock building with several storage types in `$TYPE_STORAGE` was found. If the
+storage test building shows only one storage, report it.
+
+## Owner test for the missing evidence
+
+Use a disposable republic. Pause the game before each reading.
+
+1. Connect an output to an input for oil or fuel, conveyor and dry bulk.
+   For each type, draw one link from the output and one from the input.
+2. Place water, sewage and steam buildings. For each type, connect one
+   port and leave one port free.
+3. Plan one heating pipe and do not build it. Queue the demolition of a
+   second heating pipe.
+4. Do the same with one conveyor or fluid pipe.
+5. Keep the game open for the Republic MCP reading.

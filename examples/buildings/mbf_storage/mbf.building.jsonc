@@ -1,0 +1,27 @@
+{
+  // Storage for fluids, gravel goods (conveyor) and dry bulk. All spots are module spots.
+  "format": 1,
+  "moduleSlots": 9,
+  "connections": [
+    // The four fluid positions come from the stock oil storage.
+    { "id": "pipe_in_south", "accepts": ["PIPE_INPUT"],
+      "position": [-1.2401, 0.9499, -19.0359], "directionPoint": [-1.2401, 0.9499, -15.0359] },
+    { "id": "pipe_in_west", "accepts": ["PIPE_INPUT"],
+      "position": [-19.5576, 0.9499, 1.2292], "directionPoint": [-18.5576, 0.9499, 1.2292] },
+    { "id": "pipe_out_north", "accepts": ["PIPE_OUTPUT"],
+      "position": [-1.4066, 1.395, 17.2766], "directionPoint": [-1.4066, 1.395, 15.2766] },
+    { "id": "pipe_out_east", "accepts": ["PIPE_OUTPUT"],
+      "position": [22.0479, 1.395, -12.3719], "directionPoint": [21.0479, 1.395, -12.3719] },
+    // The next positions are estimates.
+    { "id": "pipe_shared", "accepts": ["PIPE_INPUT", "PIPE_OUTPUT"],
+      "position": [-20.5, 1.2, -13], "directionPoint": [-18.5, 1.2, -13] },
+    { "id": "conveyor_in", "accepts": ["CONVEYOR_INPUT"],
+      "position": [-21.5, 3, 9], "directionPoint": [-19.5, 3, 9] },
+    { "id": "conveyor_out", "accepts": ["CONVEYOR_OUTPUT"],
+      "position": [-21.5, 3, -6], "directionPoint": [-19.5, 3, -6] },
+    { "id": "bulk_in", "accepts": ["BULK_INPUT"],
+      "position": [7, 4, -20.5], "directionPoint": [7, 4, -18.5] },
+    { "id": "bulk_out", "accepts": ["BULK_OUTPUT"],
+      "position": [-10, 4, -20.5], "directionPoint": [-10, 4, -18.5] }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+    "$schema": "../../schema/profiles.schema.json",
+    "version": 1,
+    "profiles": [{
+        "asset": "coal_processing",
+        "type": 6,
+        "groups": [{
+            "category": "sample:machine",
+            "label": "Machines",
+            "capacity": 4,
+            "initial": {"equipment": "sample:drive", "count": 1},
+        }],
+        "modules": [
+            {
+                "equipment": "sample:drive",
+                "details": "Output +20%. Electricity use goes up.",
+                "effects": ["Output +20%"],
+                "bill": {"workdays": 4, "materials": {"steel": 1.5, "mcomponents": 0.2}},
+            },
+            {
+                "equipment": "sample:control",
+                "details": "Output +5%. Requires the main drive.",
+            },
+        ],
+    }],
+}

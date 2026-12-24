@@ -1,0 +1,13 @@
+{
+  // Sewage tank. The positions come from the stock sewage switch.
+  "format": 1,
+  "moduleSlots": 3,
+  "connections": [
+    { "id": "sewage_in", "accepts": ["SEWAGE_INPUT"],
+      "position": [0, -3.2, -0.97], "directionPoint": [0, -3.2, 5.03] },
+    { "id": "sewage_out", "accepts": ["SEWAGE_OUTPUT"],
+      "position": [0, -3.2, 0.97], "directionPoint": [0, -3.2, -5.03] },
+    { "id": "sewage_shared", "accepts": ["SEWAGE_INPUT", "SEWAGE_OUTPUT"],
+      "position": [1.05, -3.2, 0], "directionPoint": [-4.95, -3.2, 0] }
+  ]
+}

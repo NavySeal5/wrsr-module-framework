@@ -1,4 +1,12 @@
 #include "equipment.hpp"
+#include "building_modules.hpp"
+#include "building_wear.hpp"
+#include "definitions.hpp"
+#include "effects.hpp"
+#include "grid.hpp"
+#include "identifier.hpp"
+#include "inventory_service.hpp"
+#include "production.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -7,33 +15,13 @@
 #include <string_view>
 
 namespace {
-// Reject an unterminated or oversized ID without scanning beyond 128 bytes.
-std::string_view identifier(const char* text) noexcept {
-    if (!text) {
-        return {};
-    }
-    bool separator = false;
-    for (std::size_t i = 0; i < 128; ++i) {
-        const char c = text[i];
-        if (c == '\0') {
-            if (separator && text[i - 1] != ':') {
-                return {text, i};
-            }
-            return {};
-        }
-        if (c == ':' && !separator && i != 0) {
-            separator = true;
-        } else if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '.' && c != '_' && c != '-') {
-            return {};
-        }
-    }
-    return {};
-}
+using mbf::identifier;
 
 struct Entry {
     explicit Entry(std::string_view value) : category(value) {}
     std::string category;
     MbfEquipment record{};
+    mbf::Rules rules;
 };
 
 // Each map node owns both strings. No entry moves or changes after registration.
@@ -79,7 +67,51 @@ const MbfEquipment* find_equipment(const char* text) noexcept {
 }
 } // namespace
 
+mbf::Catalog mbf::registered_catalog() {
+    auto& entries = registry();
+    Catalog existing;
+    for (const auto& pair : entries) {
+        if (!existing.add(pair.second.record, pair.second.rules)) {
+            throw std::logic_error("Invalid equipment registry");
+        }
+    }
+    return existing;
+}
+void mbf::register_definitions(std::string_view file, std::string_view bytes, std::string_view owner) {
+    publish_definitions(read_definitions(file, bytes, owner, registered_catalog()));
+}
+void mbf::publish_definitions(const Catalog& combined) {
+    auto& entries = registry();
+    std::map<std::string, Entry, std::less<>> pending;
+    for (const auto& pair : combined.definitions()) {
+        if (entries.contains(pair.first)) {
+            continue;
+        }
+        const auto& d = pair.second;
+        auto it = pending.try_emplace(d.id, d.category).first;
+        auto& entry = it->second;
+        entry.record = {sizeof(MbfEquipment), it->first.c_str(), entry.category.c_str(), d.slots};
+        entry.rules = d.rules;
+    }
+    // Node transfer preserves both strings and all previously published C pointers.
+    validate_effects(combined);
+    entries.merge(pending);
+}
+
+bool mbf::add_registered(Catalog& destination, const MbfEquipment& registration) {
+    const auto& records = registry();
+    const auto found = records.find(identifier(registration.id));
+    return found != records.end() && &found->second.record == &registration &&
+           destination.add(registration, found->second.rules);
+}
+
 const MbfApi& mbf::equipment_service() noexcept {
-    static constexpr MbfApi table{sizeof(MbfApi), MBF_API_VERSION, register_equipment, find_equipment};
-    return table;
+    static const MbfWearExtension table{{{{{{sizeof(MbfWearExtension), MBF_API_VERSION, register_equipment,
+                                             find_equipment, &inventory_service()},
+                                            &building_service()},
+                                           &grid::service()},
+                                          &effect_service()},
+                                         &production::service()},
+                                        &building_wear::service()};
+    return table.previous.previous.previous.previous.base;
 }

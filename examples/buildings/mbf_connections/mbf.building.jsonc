@@ -1,0 +1,38 @@
+{
+  // Test spots for all nonpower types. The two roads are permanent ports in building.ini.
+  // Water and sewage are below the ground. Check all heights in the game.
+  "format": 1,
+  "moduleSlots": 15,
+  "connections": [
+    { "id": "heating_small", "accepts": ["HEATING_SMALL"],
+      "position": [-16, 1.5, -4], "directionPoint": [-14, 1.5, -4] },
+    { "id": "heating_big", "accepts": ["HEATING_BIG"],
+      "position": [-16, 1.5, -9], "directionPoint": [-14, 1.5, -9] },
+    { "id": "heating_shared", "accepts": ["HEATING_SMALL", "HEATING_BIG"],
+      "position": [-16, 1.5, -14], "directionPoint": [-14, 1.5, -14] },
+    { "id": "steam_in", "accepts": ["STEAM_INPUT"],
+      "position": [-16, 2.5, -19], "directionPoint": [-14, 2.5, -19] },
+    { "id": "steam_out", "accepts": ["STEAM_OUTPUT"],
+      "position": [-16, 2.5, -24], "directionPoint": [-14, 2.5, -24] },
+    { "id": "bulk_in", "accepts": ["BULK_INPUT"],
+      "position": [14.5, 4, -4], "directionPoint": [12.5, 4, -4] },
+    { "id": "bulk_out", "accepts": ["BULK_OUTPUT"],
+      "position": [14.5, 4, -9], "directionPoint": [12.5, 4, -9] },
+    { "id": "conveyor_in", "accepts": ["CONVEYOR_INPUT"],
+      "position": [14.5, 3, -14], "directionPoint": [12.5, 3, -14] },
+    { "id": "conveyor_out", "accepts": ["CONVEYOR_OUTPUT"],
+      "position": [14.5, 3, -19], "directionPoint": [12.5, 3, -19] },
+    { "id": "pipe_in", "accepts": ["PIPE_INPUT"],
+      "position": [14.5, 1.5, -24], "directionPoint": [12.5, 1.5, -24] },
+    { "id": "pipe_out", "accepts": ["PIPE_OUTPUT"],
+      "position": [14.5, 1.5, -29], "directionPoint": [12.5, 1.5, -29] },
+    { "id": "water_in", "accepts": ["WATERPIPE_INPUT"],
+      "position": [-8, -3, -33], "directionPoint": [-8, -3, -31] },
+    { "id": "water_out", "accepts": ["WATERPIPE_OUTPUT"],
+      "position": [-3, -3, -33], "directionPoint": [-3, -3, -31] },
+    { "id": "sewage_in", "accepts": ["SEWAGE_INPUT"],
+      "position": [2, -3, -33], "directionPoint": [2, -3, -31] },
+    { "id": "sewage_out", "accepts": ["SEWAGE_OUTPUT"],
+      "position": [7, -3, -33], "directionPoint": [7, -3, -31] }
+  ]
+}

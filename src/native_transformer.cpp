@@ -1,0 +1,798 @@
+#include "native_transformer.hpp"
+#include "terrain_import.hpp"
+#include <tesmio_api.h>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "local_input.hpp"
+#include <algorithm>
+#include <bit>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <windows.h>
+
+namespace mbf::native {
+std::string building_anchor(const Byte*, std::string_view, uint32_t);
+uintptr_t removal_building(const grid::Site&, uint32_t, std::string_view);
+namespace {
+using namespace transformer;
+using Address = uintptr_t;
+const TsmHost* loader{};
+// Load each building file once. The item and folder select the asset, never a path from JSON.
+std::map<std::string, std::optional<Building>, std::less<>> definitions;
+std::mutex files;
+const Building* find_definition(std::string_view name) {
+    if (!loader || !workshop_asset(name))
+        return nullptr;
+    std::lock_guard lock(files);
+    auto [it, inserted] = definitions.try_emplace(std::string(name));
+    if (inserted) {
+        try {
+            namespace fs = std::filesystem;
+            for (auto& root : local::item_roots()) {
+                auto folder = root / it->first;
+                if (!fs::exists(folder / "building.ini"))
+                    continue;
+                auto file = folder / "mbf.building.jsonc";
+                if (!fs::exists(file))
+                    break;
+                local::local_path(folder / "building.ini");
+                auto safe = local::local_path(file);
+                const auto& building =
+                    it->second.emplace(read_building(local::utf8(safe), local::read_input(safe)));
+                loader->log("MBF power definition %s spots=%zu slots=%u", it->first.c_str(),
+                            building.spots.size(), building.moduleSlots);
+                break;
+            }
+        } catch (const std::exception& e) {
+            loader->log("MBF power definition rejected %s %s", it->first.c_str(), e.what());
+        }
+    }
+    return it->second ? &*it->second : nullptr;
+}
+struct Range {
+    Address first, end, limit;
+    unsigned count(size_t stride) const {
+        if (!first && !end && !limit)
+            return 0;
+        if (!first || first > end || end > limit || (end - first) % stride || (limit - first) % stride ||
+            (limit - first) / stride >= none || first % 4 ||
+            (end != first && !loader->readablePtr(std::bit_cast<const void*>(first), end - first)))
+            throw std::runtime_error("invalid port storage");
+        return static_cast<unsigned>((end - first) / stride);
+    }
+};
+struct Port {
+    unsigned kind;
+    Byte input, output, pad[2];
+    Point first, second;
+    Address internal, segment, node;
+    Byte flags[4];
+    float height;
+    Byte enabled, reserved[7];
+    Range points;
+};
+static_assert(sizeof(Port) == 0x60 && sizeof(Point) == 12 && sizeof(Range) == 24);
+template <class T> T read(const Byte* b, size_t offset) {
+    if (!b || !loader->readablePtr(b + offset, sizeof(T)))
+        throw std::runtime_error("unreadable field");
+    T out{};
+    std::memcpy(&out, b + offset, sizeof(T));
+    return out;
+}
+struct Snapshot {
+    std::string anchor;
+    unsigned type;
+    Slots slots;
+    Matrix matrix{};
+    std::vector<Point> live;     // Port point of each used spot.
+    std::vector<MovePlan> moves; // Plan to remove each used spot.
+    bool operator==(const Snapshot&) const = default;
+};
+struct Entry {
+    Snapshot snapshot;
+    uint64_t revision;
+    Layout layout;
+    bool error{};
+    std::vector<Point> world, ground; // Marker points of the spots.
+};
+struct Request {
+    grid::Site site;
+    uint64_t revision;
+    unsigned slot;
+    unsigned type;
+    unsigned spot;
+    bool add;
+};
+std::mutex guard;
+std::map<grid::Site, Entry> entries;
+std::optional<Request> pending;
+uint64_t revision{};
+bool ready{};
+uint32_t enabledFamilies{~0U};
+bool enabled(unsigned type) {
+    return enabledFamilies >> static_cast<unsigned>(types[type].family) & 1;
+}
+const std::vector<Point>& contacts(const Spot& spot, unsigned type) {
+    static const std::vector<Point> empty;
+    return type < spot.contacts.size() ? spot.contacts[type] : empty;
+}
+const char* direction_name(unsigned type) {
+    return !types[type].output ? "input" : !types[type].input ? "output" : "both";
+}
+struct Network {
+    std::vector<PortLink> ports;
+    std::vector<Address> nodes; // Index data of the node vectors of each wired port.
+};
+// Plain copy of the port and node fields. An unreadable node gives no links.
+Network network(const Byte* b) {
+    auto list = read<Range>(b, 0xa10);
+    const auto count = list.count(sizeof(Port));
+    Network out;
+    out.ports.resize(count);
+    out.nodes.resize(count);
+    for (unsigned i = 0; i < count; ++i) {
+        const auto p = read<Port>(std::bit_cast<const Byte*>(list.first), i * sizeof(Port));
+        auto& port = out.ports[i];
+        port = {p.kind, p.flags[0], p.internal, p.segment, p.node};
+        port.segmentReadable =
+            p.segment && loader->readablePtr(std::bit_cast<const void*>(p.segment), sizeof(Address) * 6);
+        if (!p.node)
+            continue;
+        try {
+            const auto* node = std::bit_cast<const Byte*>(p.node);
+            const auto buildings = read<Range>(node, 0x70), indices = read<Range>(node, 0x88),
+                       pairs = read<Range>(node, 0xa0);
+            const auto n = buildings.count(sizeof(Address));
+            if (n > nodeLimit || indices.count(4) != n || pairs.count(4) != n)
+                continue;
+            std::vector<NodeLink> links(n);
+            for (unsigned k = 0; k < n; ++k)
+                links[k] = {read<Address>(std::bit_cast<const Byte*>(buildings.first), k * sizeof(Address)),
+                            read<int32_t>(std::bit_cast<const Byte*>(indices.first), k * size_t{4}),
+                            read<int32_t>(std::bit_cast<const Byte*>(pairs.first), k * size_t{4})};
+            port.links = std::move(links);
+            out.nodes[i] = indices.first;
+        } catch (const std::exception&) {
+        }
+    }
+    return out;
+}
+struct Tool {
+    Address object{}, building{};
+};
+// The connection tool keeps a building pointer and port data while it is open.
+Tool connection_tool() {
+    Tool out;
+    out.object = read<Address>(loader->exeBase, 0xa2e8d0);
+    if (out.object && loader->readablePtr(std::bit_cast<const void*>(out.object + 0x350), sizeof(Address)))
+        out.building = read<Address>(std::bit_cast<const Byte*>(out.object), 0x350);
+    return out;
+}
+void log_tool(const Byte* b) {
+    const auto tool = connection_tool();
+    loader->log("MBF transformer test move refused: line tool=%p field=%p building=%p",
+                std::bit_cast<void*>(tool.object), std::bit_cast<void*>(tool.building), b);
+}
+Snapshot inspect(const Byte* b, unsigned type, std::string_view expectedAsset, const Building& definition) {
+    const auto* def = read<const Byte*>(b, 0x318);
+    auto name = read<std::array<char, 64>>(def, 0);
+    if (std::string_view(name.data(), strnlen(name.data(), name.size())) != expectedAsset ||
+        read<unsigned>(def, 0x368) != type || read<float>(b, 0x604) != 1 || read<Byte>(b, 0xea8) ||
+        read<Byte>(b, 0x879))
+        throw std::runtime_error("unexpected building or work in progress");
+    auto source = read<Range>(def, 0x300);
+    auto base = source.count(sizeof(Port));
+    auto list = read<Range>(b, 0xa10);
+    auto count = list.count(sizeof(Port));
+    if (count < base || count - base > definition.spots.size() || count - base > definition.moduleSlots ||
+        list.first % 8)
+        throw std::runtime_error("unexpected port count");
+    auto matrix = read<Matrix>(b, 0x320);
+    Snapshot out{building_anchor(b, expectedAsset, type), type, definition.slots(base), matrix};
+    out.live.resize(definition.spots.size());
+    out.moves.resize(definition.spots.size());
+    for (unsigned i = 0; i < count; ++i) {
+        auto p = read<Port>(std::bit_cast<const Byte*>(list.first), i * sizeof(Port));
+        if (i < base) {
+            auto original = read<Port>(std::bit_cast<const Byte*>(source.first), i * sizeof(Port));
+            if (p.kind != original.kind)
+                throw std::runtime_error("native port order changed");
+            out.slots.sealed |= forbids_added_ports(original.kind);
+            for (const auto& known : types)
+                if (known.kind == p.kind)
+                    for (auto& spot : definition.spots)
+                        if (matches(matrix, spot.position, p.first,
+                                    known.keepsHeight && keeps_height(spot.accepts)))
+                            throw std::runtime_error("spot overlaps a permanent connection");
+            continue;
+        }
+        const auto kind = find_type(p.kind, p.input, p.output);
+        if (kind == none)
+            throw std::runtime_error("unknown port type");
+        const bool height = types[kind].keepsHeight;
+        size_t slot = 0;
+        while (slot < definition.spots.size() &&
+               !(has(definition.spots[slot].accepts, kind) &&
+                 matches(matrix, definition.spots[slot].position, p.first, height)))
+            ++slot;
+        if (slot == definition.spots.size())
+            throw std::runtime_error("unknown connection spot");
+        const auto& spot = definition.spots[slot];
+        const auto& points = contacts(spot, kind);
+        if (out.slots.index[slot] != none || p.internal ||
+            !matches(matrix, spot.direction, p.second, height) ||
+            p.points.count(sizeof(Point)) != points.size())
+            throw std::runtime_error("unknown connection port");
+        for (size_t j = 0; j < points.size(); ++j)
+            if (!matches(matrix, points[j],
+                         read<Point>(std::bit_cast<const Byte*>(p.points.first), j * sizeof(Point)), height))
+                throw std::runtime_error("unexpected attachment point");
+        out.slots.index[slot] = i;
+        out.slots.typeCode[slot] = kind + 1;
+        out.slots.occupied[slot] = p.segment || p.node;
+        out.live[slot] = p.first;
+    }
+    if (!out.slots.valid())
+        throw std::runtime_error("port conflicts with configured connection spots");
+    const auto net = network(b);
+    const bool busy = connection_tool().building == std::bit_cast<Address>(b);
+    for (size_t p = 0; p < definition.spots.size(); ++p)
+        if (out.slots.index[p] != none)
+            out.moves[p] = plan_move(net.ports, std::bit_cast<Address>(b), out.slots.index[p], type, busy);
+    return out;
+}
+// Start() already checks the executable SHA-256. Also reject patched entry points.
+bool bindings() {
+    auto* base = loader->exeBase;
+    const auto match = [&](size_t offset, const char* bytes) {
+        return std::memcmp(base + offset, bytes, 12) == 0;
+    };
+    auto engine = GetModuleHandleW(L"C3DDLL64.dll");
+    if (!engine)
+        return false;
+    const auto imports = std::array{
+        std::pair{terrain::slot, "?CollisionTerrainHeightOverPoint@C3D_TERRAIN@@QEAAMVC3DVECTOR3@@@Z"},
+        std::pair{0x8b1688U, "?C3DVec3TransformCoord@@YAPEAVC3DVECTOR3@@PEAV1@PEBV1@PEBVC3DMATRIX@@@Z"},
+        std::pair{0x8b1860U, "?GetMatrix@C3D_NODE@@QEAA?AVC3DMATRIX@@XZ"}};
+    for (auto [offset, name] : imports) {
+        MEMORY_BASIC_INFORMATION page{};
+        auto* target = read<void*>(base, offset);
+        auto expected = reinterpret_cast<Address>(GetProcAddress(engine, name));
+        auto generator = GetModuleHandleW(L"AdvancedMapGenerator.dll");
+        const auto check = [&](unsigned rva, auto value) {
+            return read<decltype(value)>(reinterpret_cast<const Byte*>(generator), rva) == value;
+        };
+        if (!VirtualQuery(target, &page, sizeof(page)) || page.Type != MEM_IMAGE ||
+            page.AllocationBase != (reinterpret_cast<Address>(target) == expected ? engine : generator) ||
+            !terrain::verified(offset, reinterpret_cast<Address>(target),
+                               reinterpret_cast<Address>(generator), expected, check) ||
+            !(page.Protect &
+              (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            loader->log("MBF transformer test rejected import %X target=%p", offset, target);
+            return false;
+        }
+        if (page.AllocationBase != engine)
+            loader->log(
+                "MBF transformer test terrain chain AdvancedMapGenerator.dll at %p -> C3DDLL64.dll at %p",
+                target, GetProcAddress(engine, name));
+    }
+    return match(0xc8d70, "\x40\x57\x48\x83\xec\x30\x48\xc7\x44\x24\x20\xfe") &&
+           match(0x139ca0, "\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x10\x48\x89") &&
+           match(0x21c580, "\x48\x89\x4c\x24\x08\x57\x48\x83\xec\x30\x48\xc7") &&
+           match(0x3daff0, "\x40\x53\x48\x83\xec\x20\x8b\x02\x48\x8b\xd9\x89");
+}
+void append(Byte* b, const Spot& spot, unsigned type) {
+    auto* base = loader->exeBase;
+    auto* terrain = read<Byte*>(read<Byte*>(base, 0x9ddc88), 0xf78);
+    if (!terrain || !loader->readablePtr(terrain, 0x89c))
+        throw std::runtime_error("terrain unavailable");
+    auto points = contacts(spot, type);
+    // This temporary borrows local points. The game copies them into its own storage.
+    Port p{};
+    p.kind = types[type].kind;
+    p.input = types[type].input;
+    p.output = types[type].output;
+    p.first = spot.position;
+    p.second = spot.direction;
+    auto first = points.empty() ? Address{} : reinterpret_cast<Address>(points.data());
+    auto end = first + points.size() * sizeof(Point);
+    p.points = {first, end, end};
+    alignas(16) Matrix m{};
+    read<Matrix* (*)(Byte*, Matrix*)>(base, 0x8b1860)(b + 0x320, &m);
+    reinterpret_cast<void (*)(Port*, const Matrix*)>(base + 0x139ca0)(&p, &m);
+    p.enabled = 1;
+    p.height =
+        p.first.y - read<float (*)(Byte*, const Point*)>(base, mbf::native::terrain::slot)(terrain, &p.first);
+    const bool height = types[type].keepsHeight;
+    if (!std::isfinite(p.height) || !matches(m, spot.position, p.first, height) ||
+        !matches(m, spot.direction, p.second, height))
+        throw std::runtime_error("invalid transformed port");
+    for (unsigned j = 0; j < points.size(); ++j)
+        if (!matches(m, contacts(spot, type)[j], points[j], height))
+            throw std::runtime_error("invalid transformed attachment point");
+    reinterpret_cast<void (*)(Byte*, const Port*)>(base + 0xc8d70)(b + 0xa10, &p);
+}
+// The caller checked the plan against the live building.
+void remove_port(Byte* b, const Slots& slots, unsigned spot, const MovePlan& plan) {
+    auto* base = loader->exeBase;
+    auto* list = b + 0xa10;
+    auto* data = read<Byte*>(list, 0);
+    const size_t last = slots.size() - 1;
+    const auto gap = slots.index[spot];
+    if (gap != last) {
+        // The game uses the port index in the node. Find the entry before any write.
+        int32_t* index = nullptr;
+        if (plan.entry != none) {
+            const auto net = network(b);
+            MEMORY_BASIC_INFORMATION page{};
+            index = std::bit_cast<int32_t*>(net.nodes.at(last) + plan.entry * size_t{4});
+            if (!VirtualQuery(index, &page, sizeof(page)) || page.State != MEM_COMMIT ||
+                !(page.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ||
+                *index != static_cast<int32_t>(last))
+                throw std::runtime_error("node index not writable");
+        }
+        // The copy includes the network references and the attachment points.
+        reinterpret_cast<Byte* (*)(Byte*, const Byte*)>(base + 0x3daff0)(data + sizeof(Port) * gap,
+                                                                         data + sizeof(Port) * last);
+        if (index) {
+            *index = static_cast<int32_t>(gap);
+            loader->log("MBF transformer test moved spot=%u old=%zu new=%u", slots.tail() + 1, last, gap);
+        }
+    }
+    reinterpret_cast<void (*)(Byte*, size_t)>(base + 0x21c580)(list, last);
+}
+std::wstring point_name(unsigned p) {
+    return L"spot " + std::to_wstring(p + 1);
+}
+struct FamilyText {
+    const wchar_t* hint;
+    char color;
+    const char* pixels; // 12 x 10. '#' takes the family color.
+};
+// Same order as Family.
+constexpr std::array<FamilyText, 8> families{{
+    {L"Use the power line tool to check the port.", '6',
+     "....####...."
+     "...####....."
+     "..####......"
+     ".#####......"
+     ".##########."
+     "......####.."
+     ".....####..."
+     "....####...."
+     "...####....."
+     "..###......."},
+    {L"Use the heating pipe tool to check the port.", '5',
+     "............"
+     ".##.##.##.#."
+     ".##.##.##.#."
+     ".##########."
+     ".##.##.##.#."
+     ".##.##.##.#."
+     ".##########."
+     ".##.##.##.#."
+     ".##.##.##.#."
+     "..#......#.."},
+    {L"Use the steam pipe tool to check the port.", '2',
+     "...##......."
+     "..####..##.."
+     "..####.####."
+     "...##..####."
+     ".##.....##.."
+     "####..##...."
+     "####.####..."
+     ".##..####..."
+     "......##...."
+     "..########.."},
+    {L"Use the water pipe tool to check the port.", '8',
+     ".....##....."
+     ".....##....."
+     "....####...."
+     "...######..."
+     "..########.."
+     ".##########."
+     ".##########."
+     ".##########."
+     "..########.."
+     "....####...."},
+    {L"Use the sewage pipe tool to check the port.", '9',
+     "############"
+     "............"
+     "..##....##.."
+     "............"
+     ".....##....."
+     "....####...."
+     "...######..."
+     "...######..."
+     "....####...."
+     "############"},
+    {L"Use the dry bulk conveyor tool to check the port.", '1',
+     "............"
+     "............"
+     ".....##....."
+     "....####...."
+     "....####...."
+     "...######..."
+     "..########.."
+     ".##########."
+     "############"
+     "############"},
+    {L"Use the conveyor tool to check the port.", '7',
+     "............"
+     ".....###...."
+     ".....###...."
+     "............"
+     ".##########."
+     "############"
+     "#..##..##..#"
+     ".##########."
+     ".##......##."
+     ".##......##."},
+    {L"Use the fluid pipe tool to check the port.", '0',
+     "............"
+     "##........##"
+     "############"
+     "############"
+     "############"
+     "############"
+     "##........##"
+     "##........##"
+     "##........##"
+     "............"},
+}};
+// 'spot' is the spot of an installed module. A free cell uses 'none'.
+grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot) {
+    grid::Part p{};
+    const auto& slots = snapshot.slots;
+    const auto& t = types[type];
+    const auto& family = families[static_cast<size_t>(t.family)];
+    const bool installed = spot != none;
+    const auto automatic = installed ? none : slots.target(type);
+    p.id = t.id;
+    p.name = t.label;
+    p.cost = {L"No materials needed.", L"Immediate installation."};
+    std::wstring effect = type == 0   ? L"Add one medium voltage output."
+                          : type == 1 ? L"Add one high voltage input."
+                                      : L"";
+    if (effect.empty()) {
+        std::wstring name = t.label;
+        name.front() = static_cast<wchar_t>(name.front() - L'A' + L'a');
+        effect = L"Add one " + name + L".";
+    }
+    p.effects = {effect, family.hint};
+    if (installed) {
+        const auto removal = slots.removal(spot, snapshot.moves[spot].why);
+        p.available = removal.block == Block::none;
+        p.details = L"Installed at " + point_name(spot) + L".";
+        switch (removal.block) {
+        case Block::wired:
+            p.reason = L"Disconnect " + point_name(spot) + L" first.";
+            break;
+        case Block::stuck:
+            p.reason = L"Disconnect " + point_name(removal.spot) + L" first.";
+            p.details += L" The line at " + point_name(removal.spot) + L" cannot move.";
+            break;
+        case Block::tool:
+            p.reason = L"Close the line tool first.";
+            break;
+        default:
+            p.reason = L"Remove " + point_name(spot) + L".";
+        }
+        if (!p.available)
+            p.details += L" " + p.reason;
+    } else {
+        p.available = automatic != none && enabled(type);
+        if (slots.sealed) {
+            p.reason = L"Cableway buildings cannot use added connections.";
+            p.details = p.reason;
+            p.effects = {L"Installation is not possible.", L""};
+        } else if (!enabled(type)) {
+            p.reason = L"Disabled in settings";
+            p.details = L"The settings do not permit this type.";
+        } else if (automatic == none) {
+            p.reason = L"No suitable spot";
+            p.details = L"No free spot accepts this type.";
+            p.effects = {L"No free connection point.", L""};
+        } else {
+            p.details = spot_overlay_available()
+                            ? std::wstring(L"Select the spot in the game view after Install.")
+                            : L"The automatic order uses " + point_name(automatic) + L".";
+            p.dependency = L"Free slot and free spot";
+        }
+    }
+    // The HV icon is yellow. The MV icon is cyan.
+    const char color = type == 0 ? '8' : family.color;
+    p.pixels = family.pixels;
+    std::replace(p.pixels.begin(), p.pixels.end(), '#', color);
+    return p;
+}
+// Copied points for the game view. MV and HV ports are on the terrain, as append() does it.
+void marker_points(Entry& e, const Building& definition) {
+    e.world.clear();
+    e.ground.clear();
+    if (!spot_overlay_available())
+        return;
+    auto* base = loader->exeBase;
+    auto* terrain = read<Byte*>(read<Byte*>(base, 0x9ddc88), 0xf78);
+    for (size_t p = 0; p < definition.spots.size(); ++p) {
+        const bool used = e.snapshot.slots.index[p] != none;
+        const auto world =
+            used ? e.snapshot.live[p] : transform(e.snapshot.matrix, definition.spots[p].position);
+        auto ground = world;
+        if (!used && (has(definition.spots[p].accepts, 0) || has(definition.spots[p].accepts, 1)) &&
+            terrain && loader->readablePtr(terrain, 0x89c))
+            ground.y =
+                read<float (*)(Byte*, const Point*)>(base, mbf::native::terrain::slot)(terrain, &world);
+        e.world.push_back(world);
+        e.ground.push_back(ground);
+    }
+}
+} // namespace
+bool supports_transformers(std::string_view name) noexcept {
+    try {
+        return find_definition(name) != nullptr;
+    } catch (...) {
+        return false;
+    }
+}
+void start_transformers(const TsmHost& host, bool input, uint32_t enabledMask) {
+    loader = &host;
+    enabledFamilies = enabledMask;
+    try {
+        ready = input && bindings();
+    } catch (...) {
+        ready = false;
+    }
+    if (ready)
+        start_spot_overlay(host);
+    host.log("MBF transformer test %s",
+             ready ? "ready" : "disabled: check input, inventory hooks and bindings");
+}
+void reset_transformers() noexcept {
+    cancel_spot_overlay();
+    std::lock_guard lock(guard);
+    pending.reset();
+    entries.clear();
+}
+std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint32_t type, const Byte* b) {
+    auto v = std::make_shared<grid::View>();
+    v->site = site;
+    v->power = true;
+    const auto* definition = find_definition(site.asset);
+    std::lock_guard lock(guard);
+    v->blocked = true;
+    v->reason = grid::Block::unavailable;
+    if (!ready || !definition)
+        return v;
+    v->reason = grid::Block::building;
+    try {
+        auto snapshot = inspect(b, type, site.asset, *definition);
+        auto& e = entries[site];
+        if (e.snapshot != snapshot || e.error) {
+            if (e.snapshot.anchor != snapshot.anchor || e.snapshot.slots.index != snapshot.slots.index ||
+                e.snapshot.slots.typeCode != snapshot.slots.typeCode)
+                e.layout = Layout::restore(snapshot.slots);
+            e.snapshot = snapshot;
+            e.revision = ++revision;
+            e.error = false;
+            e.world.clear();
+            for (const auto& move : snapshot.moves)
+                if (move.why == Move::tool_busy) {
+                    log_tool(b);
+                    break;
+                }
+        }
+        if (e.world.empty())
+            marker_points(e, *definition);
+        v->revision = e.revision;
+        v->pending = pending.has_value();
+        v->blocked = false;
+        v->reason = grid::Block::none;
+        uint32_t accepted = 0, installed = 0;
+        for (auto rule : snapshot.slots.profile)
+            accepted |= static_cast<uint32_t>(rule);
+        for (auto code : snapshot.slots.typeCode)
+            if (code)
+                installed |= uint32_t{1} << (code - 1);
+        const bool general = (accepted & ~static_cast<uint32_t>(Access::shared)) != 0;
+        grid::Group group{general ? L"Connections" : L"Transformers", {}};
+        // The longer connection names need two columns.
+        const unsigned columns = general ? 2 : 3;
+        for (unsigned i = 0; i < definition->spots.size(); ++i) {
+            auto code = snapshot.slots.typeCode[i];
+            auto rule = snapshot.slots.profile[i];
+            if (i % columns == 0)
+                v->spotStatus.emplace_back();
+            auto& line = v->spotStatus.back();
+            if (i % columns)
+                line += L"    ";
+            line += std::to_wstring(i + 1) + L" ";
+            if (!code) {
+                const auto mask = static_cast<uint32_t>(rule);
+                if (std::has_single_bit(mask))
+                    line +=
+                        std::wstring(types[static_cast<unsigned>(std::countr_zero(mask))].brief) + L" free";
+                else
+                    line += L"Shared free";
+            } else {
+                line += types[code - 1].brief;
+                if (snapshot.slots.occupied[i])
+                    line += L" wired";
+            }
+        }
+        for (unsigned s = 0; s < definition->moduleSlots; ++s) {
+            grid::Cell cell{};
+            cell.index = s;
+            if (const auto spot = e.layout.cells[s]; spot != none) {
+                cell.serial = s + 1;
+                cell.installed =
+                    std::make_shared<grid::Part>(part(snapshot.slots.typeCode[spot] - 1, snapshot, spot));
+            } else {
+                for (unsigned t = 0; t < typeCount; ++t)
+                    if ((accepted >> t & 1) && (enabled(t) || (installed >> t & 1)))
+                        cell.choices.push_back(part(t, snapshot, none));
+            }
+            group.cells.push_back(std::move(cell));
+        }
+        v->groups.push_back(std::move(group));
+    } catch (const std::exception& ex) {
+        auto& e = entries[site];
+        if (!e.error)
+            loader->log("MBF transformer test blocked: %s", ex.what());
+        e.error = true;
+        e.revision = ++revision;
+        v->blocked = true;
+    }
+    return v;
+}
+bool module_current(const grid::View& v) {
+    if (!v.power)
+        return grid::current(v);
+    std::lock_guard lock(guard);
+    auto it = entries.find(v.site);
+    return ready && !pending && it != entries.end() && it->second.revision == v.revision;
+}
+std::vector<Marker> spot_markers(const grid::View& v, unsigned cell, unsigned type) {
+    std::lock_guard lock(guard);
+    std::vector<Marker> out;
+    const auto it = entries.find(v.site);
+    if (!v.power || it == entries.end() || it->second.revision != v.revision ||
+        cell >= it->second.layout.cells.size())
+        return out;
+    const auto& e = it->second;
+    const auto& slots = e.snapshot.slots;
+    const bool picking = type < typeCount;
+    const auto chosen = picking ? none : e.layout.cells[cell];
+    if (e.world.size() != slots.profile.size() || (!picking && chosen == none))
+        return out;
+    for (unsigned p = 0; p < slots.profile.size(); ++p) {
+        const auto code = slots.typeCode[p];
+        const auto access = slots.profile[p];
+        const bool height = code                           ? types[code - 1].keepsHeight
+                            : picking && has(access, type) ? types[type].keepsHeight
+                                                           : keeps_height(access);
+        Marker m{height ? e.world[p] : e.ground[p], p, picking ? slots.can_add(p, type) : p == chosen};
+        if (code)
+            m.world = e.world[p];
+        m.label = std::to_string(p + 1) + ":";
+        const auto add = [&](unsigned t) {
+            if (m.label.back() != ':')
+                m.label += ",";
+            m.label += " ";
+            for (const auto* c = types[t].brief; *c; ++c)
+                m.label += static_cast<char>(*c);
+        };
+        if (code) {
+            add(code - 1);
+            if (slots.occupied[p])
+                m.label += " wired";
+        } else
+            for (unsigned t = 0; t < typeCount; ++t)
+                if (has(access, t))
+                    add(t);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsigned spot) {
+    if (!v.power)
+        return grid::change(v, slot, id);
+    std::lock_guard lock(guard);
+    auto it = entries.find(v.site);
+    bool add = !id.empty();
+    if (!ready || pending || v.blocked || it == entries.end() || it->second.revision != v.revision)
+        return false;
+    const auto& e = it->second;
+    const auto& slots = e.snapshot.slots;
+    if (slot >= e.layout.cells.size())
+        return false;
+    unsigned type = 0;
+    if (add) {
+        while (type < typeCount && id != types[type].id)
+            ++type;
+        // A disabled family blocks installation only.
+        if (type == typeCount || !enabled(type))
+            return false;
+        if (spot == none)
+            spot = slots.target(type);
+        if (!e.layout.accepts_add(slots, slot, spot, type))
+            return false;
+    } else {
+        spot = e.layout.cells[slot];
+        if (spot == none || !e.layout.accepts_removal(slots, slot, e.snapshot.moves[spot].why))
+            return false;
+        type = slots.typeCode[spot] - 1;
+    }
+    pending = Request{v.site, v.revision, slot, type, spot, add};
+    return true;
+}
+void service_transformers() noexcept {
+    std::lock_guard lock(guard);
+    if (!pending)
+        return;
+    auto request = std::move(*pending);
+    pending.reset();
+    auto it = entries.find(request.site);
+    if (!ready || it == entries.end() || it->second.revision != request.revision)
+        return;
+    auto& e = it->second;
+    const auto& before = e.snapshot;
+    const unsigned s = request.type;
+    const auto& type = types[s];
+    bool writing = false;
+    try {
+        const auto* definition = find_definition(request.site.asset);
+        auto* b = std::bit_cast<Byte*>(removal_building(request.site, before.type, before.anchor));
+        const auto point = request.spot;
+        if (!b || !definition || !bindings() ||
+            inspect(b, before.type, request.site.asset, *definition) != before ||
+            !(request.add ? e.layout.accepts_add(before.slots, request.slot, point, s)
+                          : e.layout.accepts_removal(before.slots, request.slot, before.moves[point].why))) {
+            if (b && connection_tool().building == std::bit_cast<Address>(b))
+                log_tool(b);
+            throw std::runtime_error("building or cable state changed");
+        }
+        const auto plan = request.add ? MovePlan{} : before.moves[point];
+        auto expected = request.add ? before.slots.added(point, s) : before.slots.removed(point, plan.why);
+        auto id = read<unsigned>(b, 0);
+        loader->log("MBF transformer test %s module=%s building=%u ports=%u slot=%u point=%u id=%s "
+                    "type=%s kind=%u direction=%s",
+                    request.add ? "add" : "remove", type.id, id, before.slots.size(), request.slot + 1,
+                    point + 1, definition->spots[point].id.c_str(), type.name.data(), type.kind,
+                    direction_name(s));
+        writing = true;
+        if (request.add)
+            append(b, definition->spots[point], s);
+        else
+            remove_port(b, before.slots, point, plan);
+        auto after = inspect(b, before.type, request.site.asset, *definition);
+        if (after.slots != expected ||
+            (plan.entry != none && !linked(network(b).ports, std::bit_cast<Address>(b))))
+            throw std::runtime_error("port verification failed");
+        e.layout.cells[request.slot] = request.add ? point : none;
+        e.snapshot = std::move(after);
+        e.world.clear(); // The next view makes the marker points again.
+        e.revision = ++revision;
+        e.error = false;
+        loader->log(
+            "MBF transformer test verified module=%s building=%u ports=%u type=%s kind=%u direction=%s",
+            type.id, id, expected.size(), type.name.data(), type.kind, direction_name(s));
+    } catch (const std::exception& ex) {
+        if (writing)
+            ready = false;
+        e.error = true;
+        e.revision = ++revision;
+        loader->log(
+            "MBF transformer test failed module=%s disabled=%d type=%s kind=%u direction=%s reason=%s",
+            type.id, !ready, type.name.data(), type.kind, direction_name(s), ex.what());
+    } catch (...) {
+        if (writing)
+            ready = false;
+        e.error = true;
+        e.revision = ++revision;
+        loader->log("MBF transformer test failed module=%s disabled=%d type=%s kind=%u direction=%s", type.id,
+                    !ready, type.name.data(), type.kind, direction_name(s));
+    }
+}
+} // namespace mbf::native

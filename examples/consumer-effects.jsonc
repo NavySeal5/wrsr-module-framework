@@ -1,0 +1,16 @@
+{
+  "$schema": "../schema/equipment.schema.json",
+  "version": 1,
+  // Register the heat properties from the reference consumer first.
+  "equipment": [{
+    "id": "drive:motor",
+    "category": "drive:machine",
+    "slots": 1,
+    "operation": [{"property":"test:power","min":1,"message":"Supply power."}],
+    "effects": [
+      {"id":"drive:boost","property":"mbf:production_rate","group":"mbf:additive","value":0.2,
+       "electricity":"keep"},
+      {"id":"drive:tank","property":"heat:tank_capacity","group":"heat:bonus","value":0.1}
+    ]
+  }]
+}

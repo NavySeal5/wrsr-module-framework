@@ -1,5 +1,11 @@
 # Local build and verification
 
+See [power connection definitions](docs/transformer-ports.md#define-power-connections) for the building file and the `mbf_validate --building` command.
+
+The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `../wrsr-vehicle-production-manager/third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
+
+For a full build, put the Vanilla UI Extender 1.6 header vanilla_ui_extender_api.h in ../wrsr-vanilla-ui-extender. Set the CMake cache variable VUE_SDK to use a different header directory. Offline builds do not need this header.
+
 Run the commands from the Modular Building Framework checkout in PowerShell 7.2 or later. These targets build libraries, tests and optional benchmarks. They do not start WRSR or install a plugin.
 
 ## Prepare the workstation once
@@ -35,3 +41,11 @@ Set `VCPKG_ROOT` to use another bootstrapped checkout. The manifest pins baselin
 For direct use from an x64 developer shell, set `VCPKG_ROOT`, then run `cmake --preset Debug`, `cmake --build --preset Debug` and `ctest --preset Debug`. The verification script sets the integration option explicitly on each run. After an integration build, pass `-DBUILD_INTEGRATION=OFF` to configure the same preset manually without SDK checks.
 
 If Ninja stalls at compiler detection, check the execution environment. The initial sandbox run stalled. A permitted local run outside that sandbox passed. A timeout does not verify a build.
+
+## Offline package validator
+
+Each preset also builds `mbf_validate.exe`. See [the validator instructions](docs/packages.md) for examples, supported checks and exit codes. The example uses only local files.
+
+## Disposable save probe
+
+The test build creates `mbf_save_probe.dll` with a private [test interface](tests/save_probe.h). The module uses only synthetic building records. The separate Heating Rework test host checks its own payload in a new process for each case. Build the framework before configuring the consumer. Look for `heating_save_pair_test` in the consumer's full test list. Each interruption case ends its test process on purpose. Never load the probe into the game or include it in a plugin package.

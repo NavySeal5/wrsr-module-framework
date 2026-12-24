@@ -1,0 +1,80 @@
+#pragma once
+#include "building_modules.hpp"
+#include "grid.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+struct TsmHost;
+namespace mbf::native {
+void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, bool moduleConstruction,
+           uint32_t connectionFamilies) noexcept;
+
+using Byte = unsigned char;
+struct Color {
+    float r, g, b, a;
+};
+
+inline constexpr Color palette[]{{0.15F, 0.17F, 0.19F, 1}, {0.28F, 0.34F, 0.37F, 1}, {0.5F, 0.58F, 0.60F, 1},
+                                 {0.82F, 0.85F, 0.81F, 1}, {0.7F, 0.13F, 0.05F, 1},  {1, 0.51F, 0.09F, 1},
+                                 {1, 0.86F, 0.39F, 1},     {0.13F, 0.44F, 0.61F, 1}, {0.4F, 0.77F, 0.84F, 1},
+                                 {0.33F, 0.58F, 0.29F, 1}};
+
+bool register_modules(const TsmHost& host);
+// The native production bindings install at the first source registration.
+void prepare_production(const TsmHost&) noexcept;
+using Print = void (*)(void*, void*, float, float, unsigned, const wchar_t*, ...);
+
+struct Controls {
+
+    Print print;
+
+    void* manager;
+    void* font;
+    Byte* base{};
+    const grid::View* gridView{};
+    const TsmHost* host{};
+};
+
+// This probe stores no inventory or native object to dereference on a later frame.
+struct WindowState {
+    uint64_t expansion{}, last{};
+    int selected = -1;
+    uint64_t revision{};
+    bool error{};
+};
+
+void configure_removal(const TsmHost&) noexcept;
+std::wstring removal_label(const grid::Part&);
+bool open_installer(const TsmHost*, const grid::View&, unsigned);
+bool installer_open();
+void draw_installer();
+void close_installer();
+void start_construction_probe(const TsmHost&, const char*) noexcept;
+void start_installation(const TsmHost&, bool) noexcept;
+// Without module construction: only the repair cost in the reconstruction bill.
+void start_repair_bill(const TsmHost&) noexcept;
+void service_installation(uint64_t) noexcept;
+void sample_construction(uint64_t) noexcept;
+void retry_inventory(uint64_t now) noexcept;
+// True if the world initialization, load, save and release hooks are installed.
+bool inventory_ready();
+// Runs before each native world initialization. No lock of the framework is held.
+void set_world_start(void (*)() noexcept) noexcept;
+// Game view markers for connection spots.
+void start_spot_overlay(const TsmHost&) noexcept;
+bool spot_overlay_available() noexcept;
+bool begin_pick(const grid::View&, unsigned cell, std::string_view id, const std::wstring& name);
+void hover_spot(const TsmHost*, const grid::View&, unsigned cell);
+bool spot_overlay_active();
+bool spot_overlay_cursor();
+void spot_overlay_input(Byte* input);
+void draw_spot_overlay();
+// 'disable' stops the overlay for the session after a render failure.
+void cancel_spot_overlay(bool disable = false) noexcept;
+bool attach_input(const TsmHost&);
+bool attach_overlay(const TsmHost&);
+void draw_grid(const Controls&, void*, Byte*, WindowState&, float, float&, float);
+} // namespace mbf::native

@@ -1,0 +1,34 @@
+{
+    "$schema": "../schema/equipment.schema.json",
+    "version": 1,
+    // These machines share a category.
+    "equipment": [
+        {
+            "id": "sample:drive",
+            "category": "sample:machine",
+            "name": "Main drive",
+            "effects": [
+                {"id":"sample:boost","property":"mbf:production_rate","group":"mbf:additive","value":0.2,"electricity":"scale"}
+            ],
+            "slots": 2,
+            "limit": 1,
+            "exclusiveGroup": "sample:drive_type",
+            "installation": [
+                {"property": "sample:research", "min": 1, "message": "Research the drive."},
+            ],
+            "operation": [
+                {"property": "sample:power", "min": 0.1, "max": 1, "message": "Supply power."},
+            ],
+        },
+        /* Install this module only when a drive is present. */
+        {
+            "id": "sample:control",
+            "category": "sample:machine",
+            "name": "Drive control",
+            "slots": 1,
+            "installation": [
+                {"equipment": "sample:drive", "min": 1, "message": "Install a drive."}
+            ],
+        },
+    ],
+}

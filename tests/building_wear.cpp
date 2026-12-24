@@ -1,0 +1,184 @@
+#include "building_wear.hpp"
+#include "equipment.hpp"
+#include "grid.hpp"
+#include "installation_bill.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <deque>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+double value = .25;
+uint32_t status = MBF_OK;
+uint32_t fake(const void*, const char*, float, float, double& wear) noexcept {
+    wear = value;
+    return status;
+}
+} // namespace
+
+TEST_CASE("The wear service checks the call and keeps the output on failure") {
+    const auto& api = mbf::building_wear::service();
+    REQUIRE(api.structSize == sizeof(MbfWearRulesApi));
+    REQUIRE(api.apiVersion == MBF_WEAR_VERSION);
+    const int building{};
+    MbfWear out{sizeof(out), 7};
+    const auto read = [&](const char* asset, double x = 1, double z = 2) {
+        return api.read(&building, asset, x, z, &out);
+    };
+    mbf::building_wear::set_reader(nullptr);
+    CHECK(read("a") == MBF_DENIED);
+    mbf::building_wear::set_reader(fake);
+    CHECK(api.read(nullptr, "a", 1, 2, &out) == MBF_INVALID);
+    CHECK(api.read(&building, "a", 1, 2, nullptr) == MBF_INVALID);
+    CHECK(read(nullptr) == MBF_INVALID);
+    CHECK(read("") == MBF_INVALID);
+    CHECK(read(std::string(128, 'a').c_str()) == MBF_INVALID);
+    CHECK(read("a", std::numeric_limits<double>::quiet_NaN()) == MBF_INVALID);
+    CHECK(read("a", 1, std::numeric_limits<double>::infinity()) == MBF_INVALID);
+    out.structSize = sizeof(out) - 1;
+    CHECK(read("a") == MBF_INVALID);
+    out.structSize = sizeof(out);
+    for (const double bad :
+         {-.1, 1.1, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        value = bad;
+        CHECK(read("a") == MBF_NOT_FOUND);
+    }
+    value = .25;
+    status = MBF_NOT_FOUND;
+    CHECK(read("a") == MBF_NOT_FOUND);
+    CHECK(out.building == 7);
+    status = MBF_OK;
+    for (const double good : {0., .25, 1.}) {
+        value = good;
+        CHECK(read("a") == MBF_OK);
+        CHECK(out.building == good);
+    }
+    mbf::building_wear::set_reader(nullptr);
+}
+
+namespace {
+using namespace mbf;
+// One group of 12 slots. initial items of the first ID are installed at the start.
+void profile(uint32_t type, const char* asset, std::initializer_list<const char*> ids, uint32_t initial) {
+    static std::deque<std::string> groups;
+    const auto* category = groups.emplace_back("wear:group" + std::to_string(type)).c_str();
+    std::vector<MbfGridPart> parts;
+    for (const auto* id : ids) {
+        const MbfEquipment part{sizeof(MbfEquipment), id, category, 1};
+        REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
+        parts.push_back({id, "Part", "Part", nullptr, 12});
+    }
+    const MbfBuildingGroup group{category, "Group", 12, initial, initial ? *ids.begin() : nullptr};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), type, asset, 1, &group};
+    REQUIRE(mbfGrid(&equipment_service())
+                ->configure(&spec, parts.data(), static_cast<uint32_t>(parts.size()), nullptr) == MBF_OK);
+}
+std::string recipes(const char* id) {
+    const std::string name(id);
+    if (name == "wear:boiler" || name == "wear:other_boiler")
+        return "workdays:8,steel:2";
+    if (name == "wear:pump")
+        return "workdays:4,steel:1,bricks:2";
+    if (name == "wear:control")
+        return "workdays:100,steel:100";
+    return "broken";
+}
+} // namespace
+
+TEST_CASE("Wear bindings check the equipment and the share") {
+    const auto* rules = mbfWearRules(&equipment_service());
+    REQUIRE(rules);
+    const MbfEquipment part{sizeof(MbfEquipment), "wear:bound", "wear:any", 1};
+    CHECK(rules->bindBuilding(part.id, .25) == MBF_NOT_FOUND);
+    REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
+    CHECK(rules->bindBuilding(nullptr, .25) == MBF_INVALID);
+    CHECK(rules->bindBuilding("bad id", .25) == MBF_INVALID);
+    for (const double share :
+         {-.1, 1.1, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+        CHECK(rules->bindBuilding(part.id, share) == MBF_INVALID);
+    CHECK(rules->bindBuilding(part.id, .25) == MBF_OK);
+    CHECK(rules->bindBuilding(part.id, .25) == MBF_OK);
+    CHECK(rules->bindBuilding(part.id, .5) == MBF_DUPLICATE);
+}
+
+TEST_CASE("The repair cost uses the installed modules of one building") {
+    const auto* rules = mbfWearRules(&equipment_service());
+    const std::string boilers = "wear:boiler", pumps = "wear:pump", others = "wear:other_boiler",
+                      controls = "wear:control";
+    profile(21, "wear_plant", {"wear:boiler"}, 10);
+    profile(22, "wear_station", {"wear:pump", "wear:other_boiler", "wear:control"}, 0);
+    profile(23, "wear_broken", {"wear:broken"}, 1);
+    grid::clear();
+    grid::set_recipe_reader(recipes);
+    const grid::Site plant{"wear_plant", 1, 2}, station{"wear_station", 1, 2};
+    const auto cost = [&](double wear, const char* anchor = "a") {
+        return grid::repair_cost(plant, 21, anchor, wear);
+    };
+    CHECK(cost(.5).modules == 0); // Nothing is bound.
+    for (const auto& id : {boilers, pumps, others, std::string("wear:broken")})
+        REQUIRE(rules->bindBuilding(id.c_str(), .25) == MBF_OK);
+
+    // No store: the initial equipment. No store is made.
+    auto result = cost(.5);
+    CHECK(result.modules == 10);
+    CHECK(result.recipe == grid::Recipe{10, {{"steel", 2.5F}}});
+    uint32_t counts{};
+    CHECK(mbfGrid(&equipment_service())->counts("wear_plant", 1, 2, &counts, 1) == MBF_NOT_FOUND);
+    CHECK(cost(1).recipe == grid::Recipe{20, {{"steel", 5}}});
+    for (const double wear : {0., -.5, 1.5, std::numeric_limits<double>::quiet_NaN()})
+        CHECK(cost(wear).recipe == grid::Recipe{});
+    CHECK(grid::repair_cost(plant, 22, "a", .5).modules == 0);
+    CHECK(grid::repair_cost({"unknown", 1, 2}, 21, "a", .5).modules == 0);
+
+    // A store counts for its own building only.
+    REQUIRE(grid::change(*grid::view(plant, 21, "a"), 0, {}));
+    CHECK(cost(.5).modules == 9);
+    CHECK(cost(.5, "b").modules == 10);
+
+    // Two module types merge. An unbound auxiliary module does not count.
+    const auto view = [&]() { return grid::view(station, 22, "s"); };
+    REQUIRE(grid::change(*view(), 0, pumps));
+    REQUIRE(grid::change(*view(), 1, others));
+    REQUIRE(grid::change(*view(), 2, controls));
+    result = grid::repair_cost(station, 22, "s", 1);
+    CHECK(result.modules == 2);
+    CHECK(result.recipe == grid::Recipe{3, {{"steel", .75F}, {"bricks", .5F}}});
+
+    // A pending order does not count.
+    grid::enable_installation(true);
+    REQUIRE(grid::change(*view(), 3, pumps));
+    REQUIRE(grid::installation(station));
+    CHECK(grid::repair_cost(station, 22, "s", 1).modules == 2);
+    grid::enable_installation(false);
+
+    // An invalid recipe and a blocked store give no cost.
+    CHECK(grid::repair_cost({"wear_broken", 1, 2}, 23, "a", 1).modules == 0);
+    grid::clear(grid::Block::unavailable);
+    CHECK(cost(.5).modules == 0);
+    grid::clear();
+    CHECK(cost(.5).modules == 10);
+    grid::set_recipe_reader(nullptr);
+}
+
+TEST_CASE("The repair cost merges into a copy of the native bill") {
+    using namespace mbf::native::installation;
+    const Bill native{{5, 0, 3}, {7, 0, 1}};
+    const Bill extra{{7, 0, .5F}, {8, 0, 2}};
+    const auto merged = add_cost(native, 5, 10, extra);
+    REQUIRE(merged);
+    CHECK(*merged == Bill{{5, 0, 13}, {7, 0, 1.5F}, {8, 0, 2}});
+    CHECK(native == Bill{{5, 0, 3}, {7, 0, 1}});
+    constexpr auto nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr auto huge = std::numeric_limits<float>::max();
+    for (const auto& bad : {Bill{}, Bill{{7, 0, 1}}, Bill{{5, 0, 3}, {5, 0, 3}}, Bill{{5, 0, 3}, {0, 0, 1}},
+                            Bill{{5, 0, nan}}, Bill{{5, -1, 3}}})
+        CHECK_FALSE(add_cost(bad, 5, 10, extra));
+    CHECK_FALSE(add_cost(native, 0, 10, extra));
+    CHECK_FALSE(add_cost(native, 5, -1, extra));
+    CHECK_FALSE(add_cost(native, 5, nan, extra));
+    for (const auto& item : {Item{0, 0, 1}, Item{5, 0, 1}, Item{8, 0, -1}, Item{8, 0, nan}})
+        CHECK_FALSE(add_cost(native, 5, 10, Bill{{7, 0, 1}, item}));
+    CHECK_FALSE(add_cost(Bill{{5, 0, huge}}, 5, huge, {}));
+    CHECK_FALSE(add_cost(Bill{{5, 0, 1}, {7, 0, huge}}, 5, 1, Bill{{7, 0, huge}}));
+}

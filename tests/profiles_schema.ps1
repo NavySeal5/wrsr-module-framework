@@ -1,0 +1,45 @@
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$schema=Join-Path $root 'schema/profiles.schema.json'
+$example=Get-Content -Raw -LiteralPath (Join-Path $root 'examples/package/buildings.jsonc')
+if (!(Get-Command Test-Json).Parameters.ContainsKey('Options')) {throw 'Use PowerShell with Test-Json -Options.'}
+function Test-ProfileExample([string]$Content){
+    try {
+        return Test-Json -Json $Content -SchemaFile $schema -Options IgnoreComments,AllowTrailingCommas -ErrorAction Stop
+    }catch{ return $false }
+}
+function Edit-Example([string]$Old,[string]$New){
+    if (!$example.Contains($Old)) {throw "The example does not contain $Old"}
+    return $example.Replace($Old,$New)
+}
+$cases=@(
+@('complete', $true,$example),
+@('workshop asset', $true,(Edit-Example 'coal_processing' '1234/My building')),
+@('type zero', $true,(Edit-Example '"type": 6' '"type": 0')),
+@('no type', $true,(Edit-Example '"type": 6,' '')),
+@('empty', $false,'{}'),
+@('no profiles', $false,'{"version":1,"profiles":[]}'),
+@('unknown', $false,(Edit-Example '"asset"' '"assets"')),
+@('version', $false,(Edit-Example '"version": 1' '"version": 2')),
+@('asset slash', $false,(Edit-Example 'coal_processing' 'coal/processing')),
+@('asset length', $false,(Edit-Example 'coal_processing' ('a'*64))),
+@('negative type', $false,(Edit-Example '"type": 6' '"type": -1')),
+@('capacity', $false,(Edit-Example '"capacity": 4' '"capacity": 129')),
+@('count', $false,(Edit-Example '"count": 1' '"count": 0')),
+@('label length', $false,(Edit-Example 'Machines' ('a'*32))),
+@('label text', $false,(Edit-Example 'Machines' 'Mašiny')),
+@('details length', $false,(Edit-Example 'Output +20%. Electricity use goes up.' ('a'*60))),
+@('effect length', $false,(Edit-Example '["Output +20%"]' ('["'+('a'*29)+'"]'))),
+@('effect count', $false,(Edit-Example '["Output +20%"]' '["a","b","c"]')),
+@('workdays', $false,(Edit-Example '"workdays": 4' '"workdays": 0')),
+@('tonnes', $false,(Edit-Example '"steel": 1.5' '"steel": 1000001')),
+@('material', $false,(Edit-Example '"steel"' '"wood"'))
+)
+foreach($name in 'steel','bricks','boards','prefabpanels','concrete','gravel','asphalt','mcomponents','ecomponents'){
+    $cases+=,@("material $name", $true,('{"version":1,"profiles":[{"asset":"a","groups":[{"category":"a:b","label":"B","capacity":1}],"modules":[{"equipment":"a:c","details":"C","bill":{"workdays":1,"materials":{"'+$name+'":1}}}]}]}'))
+}
+foreach($case in $cases){
+    $actual=Test-ProfileExample $case[2]
+    if($actual -ne $case[1]){throw "Unexpected schema result for $($case[0])"}
+    [pscustomobject]@{test=$case[0];accepted=$actual}
+}

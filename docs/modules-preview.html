@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Modules | Building window preview</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#303735;color:#fff4de;font:16px Arial,sans-serif}
+main{max-width:1070px;margin:9vh auto;padding:18px}
+h1{font-size:24px;margin:0 0 8px}
+p{margin:0 0 26px;color:#deddd2;line-height:1.5}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:22px;align-items:start}
+article{background:linear-gradient(115deg,#ffe6cd,#f4eae1 33%,#f2e9df 82%,#ffdfc2);padding:12px 6px 16px;color:#28231f;border-radius:8px;box-shadow:0 6px 22px #0005}
+h2{font-size:21px;font-weight:400;background:#a64440;color:white;margin:0;padding:5px 9px}
+details{padding:9px 5px;border-bottom:1px solid #ba806325}
+details:nth-child(odd){background:#ffffff30}
+summary{display:flex;align-items:center;gap:7px;cursor:pointer;min-height:26px;color:#bb2019;flex-wrap:wrap}
+summary:before{content:"+";display:grid;place-items:center;background:#ffedcf;border:1px solid #e8ad86;color:#d92119;width:19px;height:19px;font-size:20px;line-height:19px}
+details[open]>summary:before{content:"−"}
+summary:hover{background:#ffdfb6}
+span{margin-left:auto;color:#292521;font-size:14px}
+div{margin:6px 4px 2px 28px;font-size:14px;line-height:1.6}
+b{color:#ad3024;font-weight:400}
+hr{border:0;border-top:1px solid #bd91744d}
+</style>
+<main>
+<h1>Modules in the building window</h1>
+<p>Offline preview with sample data. Select a heading to open or close the section in each window.</p>
+<section>
+<article>
+<h2>Heating plant 1</h2>
+<details open><summary>Building maintenance</summary><div><b>Wear and tear</b> &nbsp; 4%</div></details>
+<details ><summary>Modules <span>2 installed · 1 free slot</span></summary>
+<div><b>Machinery</b><span style="float:right">2 of 3 slots used</span><br>Electric boiler <span style="float:right">Operating</span><hr>
+<b>Auxiliary equipment</b><span style="float:right">1 of 1 slot used</span><br>Pump controller <span style="float:right">Operating</span></div>
+</details>
+<details><summary>Electricity <span>230 V</span></summary><div>Voltage &nbsp; 230 V<br>Wattage &nbsp; 0.820 MW</div></details>
+</article>
+<article>
+<h2>Heating plant 2</h2>
+<details open><summary>Building maintenance</summary><div><b>Wear and tear</b> &nbsp; 8%</div></details>
+<details open><summary>Modules <span>2 installed · 1 free slot</span></summary>
+<div><b>Machinery</b><span style="float:right">2 of 3 slots used</span><br>Electric boiler <span style="float:right">Operating</span><hr>
+<b>Auxiliary equipment</b><span style="float:right">1 of 1 slot used</span><br>Pump controller <span style="float:right">Operating</span></div>
+</details>
+<details><summary>Electricity <span>230 V</span></summary><div>Voltage &nbsp; 230 V<br>Wattage &nbsp; 0.820 MW</div></details>
+</article>
+</section>
+</main>
+</html>

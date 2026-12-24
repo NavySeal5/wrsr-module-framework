@@ -1,0 +1,11 @@
+{
+    "$schema": "../schema/manifest.schema.json",
+    "format": 1,
+    "id": "sample",
+    "version": "0.1.0",
+    "definitions": ["equipment.jsonc"],
+    // This example has no mandatory dependencies.
+    "requires": [],
+    "optional": [],
+    "conflicts": [],
+}

@@ -222,6 +222,31 @@ TEST_CASE("Work can lock one item or the full building without deactivating equi
     CHECK(choice(panel, basic).installation.allowed());
 }
 
+TEST_CASE("A replacement gives the old item to the deposit before it commits") {
+    EquipmentPanel panel(1, 1, layout(), {}, ready);
+    const auto serial = install(panel, basic);
+    const auto ticket = panel.preview(choice(panel, better, serial).change);
+    std::vector<std::string> removed;
+    const auto refused = panel.apply(ticket, Confirmation::normal, [&](const std::string& id) {
+        removed.push_back(id);
+        return false;
+    });
+    CHECK(refused.reason == Reason::insufficient_space);
+    CHECK(panel.inventory().records().front().id == basic);
+    const auto done = panel.apply(ticket, Confirmation::normal, [&](const std::string& id) {
+        removed.push_back(id);
+        return true;
+    });
+    REQUIRE(done.allowed());
+    CHECK(removed == std::vector<std::string>{basic, basic});
+    CHECK(panel.inventory().records().front().id == better);
+    // An installation has nothing to deposit.
+    EquipmentPanel empty(1, 2, layout(), {}, ready);
+    const auto added = empty.apply(empty.preview(choice(empty, basic).change), Confirmation::normal,
+                                   [](const std::string&) { return false; });
+    CHECK(added.allowed());
+}
+
 TEST_CASE("Wrong action category and modified costs cannot bypass the current checks") {
     EquipmentPanel panel(1, 1, layout(), {}, ready);
     const auto serial = install(panel, basic);

@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cwchar>
 #include <intrin.h>
+#include <set>
+#include <string>
 
 namespace mbf::native {
 uintptr_t removal_building(const grid::Site&, uint32_t, std::string_view);
@@ -299,7 +301,9 @@ void read_recipe(const TsmHost& host, const char* key, const char* fallback, std
     }
 }
 } // namespace
-bool add_removal(Address world, Address building, std::string_view recipe, AddWaste add) {
+namespace {
+// 'commit' false only checks that the bin takes the waste.
+bool fill_bin(Address world, Address building, std::string_view recipe, AddWaste add, bool commit) {
     Table input{};
     Sample local{};
     if (!add || !reference_table(world, input) || !local.collect(building, input) || local.count != 1)
@@ -319,12 +323,18 @@ bool add_removal(Address world, Address building, std::string_view recipe, AddWa
         current.bins[0].storage != bin.storage || current.bins[0].capacity != bin.capacity ||
         current.bins[0].mass != bin.mass)
         return false;
+    if (!commit)
+        return true;
     // The native helper borrows both ranges. It returns false before any store.
     const auto end = input.data() + input.size();
     struct Buffer {
         Entry *first, *last, *limit;
     } buffer{input.data(), end, end};
     return add(world, bin.storage, reinterpret_cast<Address>(&buffer), 1);
+}
+} // namespace
+bool add_removal(Address world, Address building, std::string_view recipe, AddWaste add) {
+    return fill_bin(world, building, recipe, add, true);
 }
 namespace {
 const TsmHost* removalHost{};
@@ -346,15 +356,18 @@ Mode waste_mode() {
         return Mode::unknown;
     return mode > 0 ? Mode::on : Mode::off;
 }
-bool remove_module(const grid::Site& site, uint32_t type, std::string_view anchor,
-                   const grid::Part& part) noexcept {
+// A completed order tries again each service step. Log one denial for each module until a success.
+std::set<std::string, std::less<>> denied;
+bool dispose(const grid::Site& site, uint32_t type, std::string_view anchor, const grid::Part& part,
+             bool commit) noexcept {
     const auto& host = *removalHost;
     const auto& id = part.id;
     const auto& text = part.removalWaste;
     try {
         const auto mode = waste_mode();
         if (mode == Mode::off) {
-            host.log("ModularFramework removal without waste module=%s management=off", id.c_str());
+            if (commit)
+                host.log("ModularFramework removal without waste module=%s management=off", id.c_str());
             return true;
         }
         if (mode == Mode::unknown) {
@@ -369,16 +382,34 @@ bool remove_module(const grid::Site& site, uint32_t type, std::string_view ancho
         auto* fn = host.exeBase + 0x4458a0;
         if (!std::memcmp(fn, entry, sizeof(entry)) &&
             !std::memcmp(host.exeBase + 0x445945, loop, sizeof(loop)) &&
-            add_removal(world, removal_building(site, type, anchor), text, reinterpret_cast<AddWaste>(fn))) {
-            host.log("ModularFramework removal waste added module=%s tonnes=%s", id.c_str(), text.c_str());
+            fill_bin(world, removal_building(site, type, anchor), text, reinterpret_cast<AddWaste>(fn),
+                     commit)) {
+            if (commit) {
+                denied.erase(id);
+                host.log("ModularFramework removal waste added module=%s tonnes=%s", id.c_str(),
+                         text.c_str());
+            }
             return true;
         }
+    } catch (...) {
+    }
+    try {
+        if (!denied.insert(id).second)
+            return false;
     } catch (...) {
     }
     host.log(
         "ModularFramework removal denied module=%s. Check waste recipe, building, binding and bin space.",
         id.c_str());
     return false;
+}
+bool remove_module(const grid::Site& site, uint32_t type, std::string_view anchor,
+                   const grid::Part& part) noexcept {
+    return dispose(site, type, anchor, part, true);
+}
+bool check_module(const grid::Site& site, uint32_t type, std::string_view anchor,
+                  const grid::Part& part) noexcept {
+    return dispose(site, type, anchor, part, false);
 }
 } // namespace
 void configure_removal(const TsmHost& host) noexcept {
@@ -408,7 +439,7 @@ std::wstring removal_label(const grid::Part& part) {
 }
 void start_removal(const TsmHost& host) {
     removalHost = &host;
-    grid::set_deposit(remove_module, prepare_removal);
+    grid::set_deposit(remove_module, prepare_removal, check_module);
 }
 void start_waste_probe(const TsmHost& host, int building) noexcept {
     constexpr Byte entry[]{0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x40, 0x18, 0x48,

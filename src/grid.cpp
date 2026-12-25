@@ -1,10 +1,13 @@
 #include "grid.hpp"
 #include "building_modules.hpp"
+#include "connection_orders.hpp"
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "identifier.hpp"
+#include "mirrored_asset.hpp"
 #include "save_codec.hpp"
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -45,6 +48,10 @@ struct Profile {
     MbfGridRequest request{};
     Inventory initial;
     bool explicitBills{};
+    // Data of configureReplacement. A bill is for one pair of old and new module.
+    bool replacementConfigured{};
+    MbfGridReplace replace{};
+    std::map<std::pair<std::string, std::string>, Recipe> bills{};
     // Cache of the value for the initial inventory.
     bool initialKnown{};
     std::optional<Production> initialProduction{};
@@ -68,14 +75,30 @@ struct Store {
 };
 std::mutex guard;
 std::map<std::string, Profile, std::less<>> profiles;
+// A mirrored building uses the profile of its base asset. An explicit mirrored profile has priority.
+// Registration and duplicate checks use the exact name.
+auto lookup(std::string_view asset) {
+    const auto it = profiles.find(asset);
+    return it != profiles.end() ? it : profiles.find(base_asset(asset));
+}
+Profile& profile_of(std::string_view asset) {
+    const auto it = lookup(asset);
+    if (it == profiles.end())
+        throw std::out_of_range("No module profile");
+    return it->second;
+}
 std::map<Site, Store> stores;
 uint64_t clockId{};
 Block failure{};
 Deposit deposit{};
+Deposit depositCheck{};
 PrepareRemoval prepareRemoval{};
 bool construction{}, canInstall{};
 ReadRecipe readRecipe{};
-std::map<Site, Installation> orders;
+// The queue of each building, in queue order. A started order is first. A list is never empty.
+std::map<Site, std::vector<Installation>> orders;
+std::vector<Installation> dropped;
+std::atomic<uint64_t> ranks{};
 // Saved orders that cannot run now.
 std::vector<Installation> parked;
 // Startup bindings. A world change keeps them.
@@ -94,6 +117,13 @@ bool accepts(Profile& p, std::string_view asset, uint32_t type) {
 }
 bool reserved(const Site& site) {
     return orders.contains(site);
+}
+// Cells of waiting orders, as first cell and size.
+using Taken = std::vector<std::pair<unsigned, unsigned>>;
+bool overlaps(const Taken& taken, unsigned cell, unsigned slots) {
+    return std::any_of(taken.begin(), taken.end(), [&](const auto& entry) {
+        return entry.first < cell + slots && entry.first + entry.second > cell;
+    });
 }
 bool blocked() {
     return failure != Block::none;
@@ -142,6 +172,38 @@ bool add(const Profile& p, Inventory& inv, const std::string& id, unsigned cell)
     inv = Inventory(std::move(items), inv.last_serial());
     return true;
 }
+// The record of this module that starts at this cell, or null.
+const Installed* record_at(const Inventory& inv, unsigned cell, std::string_view id) {
+    for (const auto& item : inv.records())
+        if (item.id == id && position(item) == cell)
+            return &item;
+    return nullptr;
+}
+// The active record that covers this cell, or null.
+const Installed* covering(const Inventory& inv, unsigned cell) {
+    for (const auto& item : inv.records())
+        if (const auto first = position(item); cell >= first && cell - first < item.slots)
+            return &item;
+    return nullptr;
+}
+// Puts 'id' in the place of 'old', which starts at this cell. The first cell does not change.
+bool exchange(const Profile& p, Inventory& inv, std::string_view old, const std::string& id, unsigned cell) {
+    const auto* item = record_at(inv, cell, old);
+    const auto* def = p.catalog.find(id);
+    if (!item || !def || item->id == id || def->category != item->category)
+        return false;
+    const auto serial = item->serial;
+    auto rest = inv;
+    if (!rest.remove(serial) || !fits(rest, range(p, def->category), cell, def->slots) ||
+        !inv.install(p.slots, p.catalog, {}, id, serial).allowed())
+        return false;
+    auto items = inv.records();
+    for (auto& record : items)
+        if (record.serial == inv.last_serial())
+            record.settings = std::to_string(cell);
+    inv = Inventory(std::move(items), inv.last_serial());
+    return true;
+}
 // The dormant records that have a place in the view. An active record wins.
 using Shown = std::vector<std::pair<const Installed*, unsigned>>;
 bool covers(const Shown& shown, unsigned cell, unsigned slots) {
@@ -161,10 +223,11 @@ Shown placeholders(const Profile& p, const Inventory& inv, const std::vector<Ins
     }
     return result;
 }
-// Adds the module at the preferred cell. Then it tries the other cells of the group, and uses
-// the cells of placeholders last.
+// Adds the module at the preferred cell. Then it tries the other cells of the group. It uses
+// the cells of placeholders and then the cells of waiting orders last.
 std::optional<unsigned> place(const Profile& p, Inventory& inv, const std::vector<Installed>& dormant,
-                              const std::string& id, std::optional<unsigned> preferred = std::nullopt) {
+                              const std::string& id, std::optional<unsigned> preferred = std::nullopt,
+                              const Taken& taken = {}) {
     const auto* def = p.catalog.find(id);
     if (!def)
         return std::nullopt;
@@ -172,9 +235,10 @@ std::optional<unsigned> place(const Profile& p, Inventory& inv, const std::vecto
         return preferred;
     const auto shown = placeholders(p, inv, dormant);
     const auto& g = range(p, def->category);
-    for (const bool avoid : {true, false})
+    for (const int pass : {0, 1, 2})
         for (unsigned cell = g.first; cell < g.first + g.size; ++cell)
-            if (!(avoid && covers(shown, cell, def->slots)) && add(p, inv, id, cell))
+            if (!(pass < 1 && covers(shown, cell, def->slots)) &&
+                !(pass < 2 && overlaps(taken, cell, def->slots)) && add(p, inv, id, cell))
                 return cell;
     return std::nullopt;
 }
@@ -291,9 +355,6 @@ uint32_t configure(const MbfBuildingProfile* spec, const MbfGridPart* opts, uint
                    MbfGridRequest request) noexcept {
     return configureImpl(spec, opts, count, request, nullptr);
 }
-bool missing(const Inventory& inv, const Part& part) {
-    return !part.requiredCategory.empty() && !inv.occupied(part.requiredCategory);
-}
 uint32_t counts(const char* asset, double x, double z, uint32_t* output, uint32_t count) noexcept {
     try {
         if (!asset || !output || !std::isfinite(x) || !std::isfinite(z))
@@ -301,9 +362,10 @@ uint32_t counts(const char* asset, double x, double z, uint32_t* output, uint32_
         std::lock_guard lock(guard);
         if (blocked())
             return MBF_STALE;
-        if (!profiles.contains(asset))
+        const auto found = lookup(asset);
+        if (found == profiles.end())
             return MBF_NOT_FOUND;
-        const auto& p = profiles.at(asset);
+        const auto& p = found->second;
         if (p.parts.size() != count)
             return MBF_INVALID;
         const auto it = stores.find({asset, static_cast<float>(x), static_cast<float>(z)});
@@ -317,6 +379,44 @@ uint32_t counts(const char* asset, double x, double z, uint32_t* output, uint32_
         return MBF_OK;
     } catch (...) {
         return MBF_ERROR;
+    }
+}
+uint32_t configureReplacement(const char* asset, MbfGridReplace request, uint32_t billCount,
+                              const MbfReplacementBill* bills) noexcept {
+    try {
+        if (!asset || !*asset)
+            return MBF_INVALID;
+        std::lock_guard lock(guard);
+        // The exact name, as at the registration of the profile.
+        const auto found = profiles.find(std::string_view(asset));
+        if (found == profiles.end())
+            return MBF_NOT_FOUND;
+        auto& p = found->second;
+        if (p.replacementConfigured)
+            return MBF_DUPLICATE;
+        // A profile has at most 128 modules.
+        if (billCount > 128 * 127 || (billCount && !bills))
+            return MBF_INVALID;
+        std::map<std::pair<std::string, std::string>, Recipe> staged;
+        for (uint32_t i = 0; i < billCount; ++i) {
+            const auto& bill = bills[i];
+            const std::string old(identifier(bill.oldId)), id(identifier(bill.newId));
+            const auto* from = p.catalog.find(old);
+            const auto* to = p.catalog.find(id);
+            if (!from || !to || from == to || from->category != to->category)
+                return MBF_INVALID;
+            const MbfConstructionBill values{bill.newId, bill.workdays, bill.materialCount, bill.materials};
+            if (!staged.emplace(std::pair{old, id}, recipe_from_api(values)).second)
+                return MBF_INVALID;
+        }
+        p.bills.swap(staged);
+        p.replace = request;
+        p.replacementConfigured = true;
+        for (auto& entry : stores)
+            entry.second.cache.reset();
+        return MBF_OK;
+    } catch (...) {
+        return MBF_INVALID;
     }
 }
 void assign(Store& store, const Properties& properties) {
@@ -379,6 +479,248 @@ std::wstring refusal(const Profile& p, const Decision& decision) {
         return L"Not available";
     }
 }
+const Part* find_part(const Profile& p, const std::string& id) {
+    for (const auto& part : p.parts)
+        if (part.id == id)
+            return &part;
+    return nullptr;
+}
+// The number of cells that an order holds. A replacement holds the cells of the larger module.
+unsigned reach(const Profile& p, const Installation& t) {
+    const auto* def = p.catalog.find(t.module);
+    const auto* old = p.catalog.find(t.replaces);
+    return std::max(def ? def->slots : 1u, old ? old->slots : 1u);
+}
+// The cells of all orders, started orders included. 'swaps' selects the replacement orders only.
+Taken order_cells(const Site& site, const Profile& p, bool swaps = false) {
+    Taken result;
+    const auto it = orders.find(site);
+    if (it != orders.end())
+        for (const auto& t : it->second)
+            if (!swaps || !t.replaces.empty())
+                result.emplace_back(t.slot, reach(p, t));
+    return result;
+}
+// The cells of the waiting orders. 'from' skips the first entries of the queue.
+Taken waiting_cells(const Site& site, const Profile& p, size_t from = 0) {
+    Taken result;
+    const auto it = orders.find(site);
+    if (it != orders.end())
+        for (size_t i = from; i < it->second.size(); ++i)
+            if (p.catalog.find(it->second[i].module) && it->second[i].phase == InstallPhase::queued)
+                result.emplace_back(it->second[i].slot, reach(p, it->second[i]));
+    return result;
+}
+// Adds one order to a projected inventory. A queued replacement is only an exchange.
+// A paid replacement also has the fallback of a paid order.
+void forecast(const Profile& p, Inventory& inv, const std::vector<Installed>& dormant, const Installation& t,
+              const Taken& taken = {}) {
+    if (t.replaces.empty() ||
+        (!exchange(p, inv, t.replaces, t.module, t.slot) && t.phase != InstallPhase::queued))
+        place(p, inv, dormant, t.module, t.slot, taken);
+}
+// The inventory as it is after all orders of the building.
+Inventory project(const Site& site, const Profile& p, const Store& store) {
+    auto result = store.inventory;
+    const auto it = orders.find(site);
+    if (it != orders.end())
+        for (const auto& t : it->second)
+            forecast(p, result, store.dormant, t);
+    return result;
+}
+// The waiting orders that pass the rules for a new choice.
+std::set<uint64_t> lawful(const Site& site, const Profile& p, const Store& store) {
+    std::set<uint64_t> result;
+    auto projected = store.inventory;
+    const auto it = orders.find(site);
+    if (it != orders.end())
+        for (const auto& t : it->second) {
+            const auto* old = t.replaces.empty() ? nullptr : record_at(projected, t.slot, t.replaces);
+            if (projected.preview(p.slots, p.choices, store.properties, t.module, old ? old->serial : 0)
+                    .allowed())
+                result.insert(t.generation);
+            forecast(p, projected, store.dormant, t);
+        }
+    return result;
+}
+bool missing(const Inventory& inv, const Part& part) {
+    return !part.requiredCategory.empty() && !inv.occupied(part.requiredCategory);
+}
+// The first other active module that loses a dependency if 'from' changes to 'to'. Null if none.
+// The check compares each dependency separately. Thus a dependency that is broken now does not count.
+// Placeholders are not in the inventory. They depend on nothing.
+const Part* dependent(const Profile& p, const Properties& properties, const Inventory& from,
+                      const Inventory& to) {
+    for (const auto& other : from.records()) {
+        const auto* part = find_part(p, other.id);
+        const auto stays = std::any_of(to.records().begin(), to.records().end(),
+                                       [&](const Installed& item) { return item.serial == other.serial; });
+        if (!stays || !part)
+            continue;
+        // A module does not count for its own dependencies, the same as at its installation.
+        Quantities before, after;
+        bool categoryBefore{}, categoryAfter{};
+        const auto add_counts = [&](const Inventory& inv, Quantities& counts, bool& category) {
+            for (const auto& item : inv.records()) {
+                if (item.serial == other.serial)
+                    continue;
+                ++counts[item.id];
+                category = category || item.category == part->requiredCategory;
+            }
+        };
+        add_counts(from, before, categoryBefore);
+        add_counts(to, after, categoryAfter);
+        if (categoryBefore && !categoryAfter)
+            return part;
+        const auto* definition = p.choices.find(other.id);
+        if (!definition)
+            continue;
+        for (const auto& requirement : definition->rules.installation) {
+            const auto holds = [&](const Quantities& counts) {
+                try {
+                    return requirement.test({properties, counts});
+                } catch (...) {
+                    return false;
+                }
+            };
+            if (holds(before) && !holds(after))
+                return part;
+        }
+    }
+    return nullptr;
+}
+// The inventory after a queued replacement. Empty if the order cannot stay.
+std::optional<Inventory> exchanged(const Profile& p, const Properties& properties, const Inventory& inv,
+                                   const Installation& t) {
+    const auto* part = find_part(p, t.module);
+    const auto* item = record_at(inv, t.slot, t.replaces);
+    if (!part || !item)
+        return std::nullopt;
+    auto rest = inv;
+    auto next = inv;
+    if (!rest.remove(item->serial) || missing(rest, *part) ||
+        !exchange(p, next, t.replaces, t.module, t.slot) || dependent(p, properties, inv, next))
+        return std::nullopt;
+    return next;
+}
+// Why the player cannot replace the module at this cell with 'part'. Empty if the player can.
+// 'inv' is the inventory after all orders. 'shown' has the visible placeholders.
+std::wstring replace_refusal(const Profile& p, const Properties& properties, const Inventory& inv,
+                             const Shown& shown, const Taken& taken, const Part& part, unsigned cell,
+                             const std::string& old) {
+    const auto* item = record_at(inv, cell, old);
+    const auto* def = p.catalog.find(part.id);
+    if (!item || !def)
+        return L"Not available";
+    auto rest = inv;
+    if (!rest.remove(item->serial) || !fits(rest, range(p, def->category), cell, def->slots) ||
+        covers(shown, cell, def->slots) || overlaps(taken, cell, def->slots))
+        return L"Needs adjacent slots";
+    const auto decision = inv.preview(p.slots, p.choices, properties, part.id, item->serial);
+    if (!decision.allowed())
+        return refusal(p, decision);
+    if (missing(rest, part))
+        return L"Missing dependency";
+    auto next = inv;
+    if (!exchange(p, next, old, part.id, cell))
+        return L"Not available";
+    if (const auto* other = dependent(p, properties, inv, next))
+        return L"Required by " + other->name;
+    return {};
+}
+// The bill of the pair, else the usual bill of the new module.
+const Recipe& recipe_of(const Profile& p, const std::string& old, const Part& part) {
+    const auto it = p.bills.find({old, part.id});
+    return it == p.bills.end() ? part.recipe : it->second;
+}
+// The choices of an installed module. 'first' is its first cell.
+std::vector<Part> replacements(const Profile& p, const Store& store, const Inventory& after,
+                               const Shown& shown, const Taken& taken, const Installed& old, unsigned first) {
+    std::vector<Part> result;
+    for (auto part : p.parts) {
+        const auto* def = p.catalog.find(part.id);
+        if (part.id == old.id || def->category != old.category)
+            continue;
+        if (p.bills.contains({old.id, part.id})) {
+            part.recipe = recipe_of(p, old.id, part);
+            part.requirements = describe(part.recipe);
+            part.reason.clear();
+        }
+        // Without construction an invalid installation recipe does not block.
+        if (!construction && part.recipe.days <= 0)
+            part.reason.clear();
+        if (auto why = replace_refusal(p, store.properties, after, shown, taken, part, first, old.id);
+            !why.empty())
+            part.reason = std::move(why);
+        if (construction && !canInstall)
+            part.reason = L"Construction unavailable";
+        if (!construction)
+            part.requirements.clear();
+        part.available = part.reason.empty();
+        result.push_back(std::move(part));
+    }
+    return result;
+}
+// Drops the waiting orders that have no room or miss a dependency. A registered requirement counts if
+// the order passed the rules before the change. A started order always stays.
+void prune(const Site& site, const Store& store, const std::set<uint64_t>& passed) {
+    const auto it = orders.find(site);
+    const auto found = lookup(site.asset);
+    if (it == orders.end() || store.foreign || found == profiles.end())
+        return;
+    const auto& p = found->second;
+    auto projected = store.inventory;
+    auto& list = it->second;
+    for (size_t i = 0; i < list.size();) {
+        auto& t = list[i];
+        const auto* part = find_part(p, t.module);
+        if (t.phase != InstallPhase::queued) {
+            forecast(p, projected, store.dormant, t, waiting_cells(site, p, i + 1));
+            ++i;
+            continue;
+        }
+        std::optional<unsigned> cell;
+        const auto unmet = [&](InstanceId replaced = 0) {
+            const auto reason =
+                projected.preview(p.slots, p.choices, store.properties, t.module, replaced).reason;
+            return reason == Reason::unmet_requirement || reason == Reason::invalid_check;
+        };
+        // A replacement never moves to a different cell.
+        if (!t.replaces.empty()) {
+            auto next = exchanged(p, store.properties, projected, t);
+            if (next &&
+                !(passed.contains(t.generation) && unmet(record_at(projected, t.slot, t.replaces)->serial))) {
+                projected = std::move(*next);
+                ++i;
+            } else {
+                dropped.push_back(t);
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+            }
+            continue;
+        }
+        if (part && !missing(projected, *part) && !(passed.contains(t.generation) && unmet()))
+            cell = place(p, projected, store.dormant, t.module, t.slot, waiting_cells(site, p, i + 1));
+        if (cell) {
+            t.slot = *cell;
+            ++i;
+        } else {
+            dropped.push_back(t);
+            list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+        }
+    }
+    if (list.empty())
+        orders.erase(it);
+}
+// Removes one order from the queue of its building.
+void erase_order(const Site& site, uint64_t generation) {
+    const auto it = orders.find(site);
+    if (it == orders.end())
+        return;
+    std::erase_if(it->second, [&](const Installation& t) { return t.generation == generation; });
+    if (it->second.empty())
+        orders.erase(it);
+}
+std::vector<Queued> queue_of(const Site& site);
 Store& ensure(const Site& site, const Profile& p) {
     auto [it, created] = stores.try_emplace(site);
     // A supported building at the site of a building without a profile is a different building.
@@ -401,26 +743,49 @@ Quantities quantities(const Inventory& inventory) {
 void reconcile(const Site& site, Store& store, const Profile& p, const Inventory& actual) {
     auto wanted = quantities(actual);
     const bool accepted = store.pending && quantities(*store.pending) == wanted;
+    const auto passed = lawful(site, p, store);
+    const auto taken = waiting_cells(site, p);
     auto next = accepted ? *store.pending : store.inventory;
     const auto items = next.records();
+    // First cell and category of each module that went away.
+    std::vector<std::pair<unsigned, std::string>> freed;
     for (const auto& item : items) {
         if (wanted[item.id])
             --wanted[item.id];
-        else
+        else {
+            freed.emplace_back(position(item), item.category);
             check(next.remove(item.serial));
+        }
     }
     for (auto& [id, count] : wanted) {
         if (!count)
             continue;
-        check(p.catalog.find(id) != nullptr);
-        while (count && place(p, next, store.dormant, id))
+        const auto* def = p.catalog.find(id);
+        check(def != nullptr);
+        // A new module takes the cell of a module of its group that went away, if it fits.
+        const auto freed_cell = [&]() -> std::optional<unsigned> {
+            for (auto it = freed.begin(); it != freed.end(); ++it) {
+                const auto cell = it->first;
+                // The order for the module that went away does not hold the cell.
+                auto others = taken;
+                std::erase_if(others, [cell](const auto& entry) { return entry.first == cell; });
+                if (it->second != def->category || overlaps(others, cell, def->slots) ||
+                    covers(placeholders(p, next, store.dormant), cell, def->slots))
+                    continue;
+                freed.erase(it);
+                return cell;
+            }
+            return std::nullopt;
+        };
+        while (count && place(p, next, store.dormant, id, freed_cell(), taken))
             --count;
         check(!count);
     }
     store.inventory = std::move(next);
     store.pending.reset();
-    if (accepted && reserved(site) && orders.at(site).phase == InstallPhase::complete)
-        orders.erase(site);
+    if (accepted && reserved(site) && orders.at(site).front().phase == InstallPhase::complete)
+        erase_order(site, orders.at(site).front().generation);
+    prune(site, store, passed);
     store.revision = ++clockId;
 }
 std::optional<Production> calculate(const Profile& p, const Inventory& inventory) {
@@ -442,18 +807,19 @@ std::optional<Production> calculate(const Profile& p, const Inventory& inventory
 }
 } // namespace
 const MbfGridApi& service() noexcept {
-    static constexpr MbfConstructionApi api{
-        {{sizeof(MbfConstructionApi), MBF_GRID_VERSION, configure, counts},
-         MBF_INSTALLER_VERSION,
-         configureImpl},
-        MBF_CONSTRUCTION_VERSION,
-        configureConstruction};
-    return api.installer.grid;
+    static constexpr MbfReplacementApi api{{{{sizeof(MbfReplacementApi), MBF_GRID_VERSION, configure, counts},
+                                             MBF_INSTALLER_VERSION,
+                                             configureImpl},
+                                            MBF_CONSTRUCTION_VERSION,
+                                            configureConstruction},
+                                           MBF_REPLACEMENT_VERSION,
+                                           configureReplacement};
+    return api.construction.installer.grid;
 }
 std::optional<Production> production(const Site& site, uint32_t type, std::string_view anchor) noexcept {
     try {
         std::lock_guard lock(guard);
-        const auto found = profiles.find(site.asset);
+        const auto found = lookup(site.asset);
         if (blocked() || found == profiles.end() || !accepts(found->second, site.asset, type))
             return std::nullopt;
         auto& p = found->second;
@@ -496,7 +862,7 @@ void set_production(uint64_t handle, const Production* value) noexcept {
 }
 bool supports(std::string_view asset, uint32_t type) {
     std::lock_guard lock(guard);
-    const auto it = profiles.find(asset);
+    const auto it = lookup(asset);
     return it != profiles.end() && accepts(it->second, asset, type);
 }
 void set_type_report(ReportType report) {
@@ -509,12 +875,15 @@ bool has_profile(std::string_view asset) {
 }
 uint32_t bound_type(std::string_view asset) {
     std::lock_guard lock(guard);
-    const auto it = profiles.find(asset);
+    const auto it = lookup(asset);
     return it == profiles.end() ? anyType : it->second.type;
+}
+uint64_t next_rank() {
+    return ++ranks;
 }
 std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_view anchor) {
     std::lock_guard lock(guard);
-    const auto it = profiles.find(site.asset);
+    const auto it = lookup(site.asset);
     if (it == profiles.end() || !std::isfinite(site.x) || !std::isfinite(site.z) ||
         !accepts(it->second, site.asset, type))
         return {};
@@ -529,26 +898,30 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
         }
         store.anchor = anchor;
     }
-    const bool waiting = store.pending != nullptr || reserved(site);
+    const bool waiting = store.pending != nullptr;
+    auto queue = queue_of(site);
     if (store.cache && store.cache->revision == store.revision && store.cache->reason == failure &&
-        store.cache->pending == waiting && store.cache->installing == reserved(site))
+        store.cache->pending == waiting && store.cache->queue == queue)
         return store.cache;
-    auto snapshot =
-        std::make_shared<View>(View{site, store.revision, {}, blocked(), waiting, failure, reserved(site)});
-    if (reserved(site)) {
-        const auto& ticket = orders.at(site);
-        snapshot->queued = ticket.phase == InstallPhase::queued;
-        for (const auto& part : p.parts)
-            if (part.id == ticket.module)
-                snapshot->installingName = part.name;
-        if (snapshot->installingName.empty())
-            snapshot->installingName = readable(ticket.module);
-    }
+    auto snapshot = std::make_shared<View>(View{site, store.revision, {}, blocked(), waiting, failure});
+    snapshot->queue = std::move(queue);
     auto& result = *snapshot;
     if (blocked())
         return snapshot;
     const auto& inv = store.inventory;
     const auto shown = placeholders(p, inv, store.dormant);
+    // New choices use the inventory after all orders.
+    Store projected{project(site, p, store)};
+    projected.properties = store.properties;
+    const auto& after = projected.inventory;
+    Taken ordered;
+    for (const auto& entry : result.queue)
+        if (!entry.connection && entry.slot >= 0)
+            ordered.emplace_back(static_cast<unsigned>(entry.slot), entry.slots);
+    const auto held = order_cells(site, p);
+    const auto swaps = order_cells(site, p, true);
+    // All cells of a large module have the same choices. A linked inventory needs the replacement callback.
+    std::map<InstanceId, std::vector<Part>> replaceable;
     for (const auto& g : p.groups) {
         Group group{g.name, {}};
         for (unsigned i = g.first; i < g.first + g.size; ++i) {
@@ -561,13 +934,23 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                 for (const auto& part : p.parts)
                     if (part.id == item.id)
                         cell.installed = std::make_shared<Part>(part);
+                auto rest = inv;
+                if (rest.remove(item.serial))
+                    if (const auto* other = dependent(p, store.properties, inv, rest))
+                        cell.keep = other->name;
+                if ((store.handle && !p.replace) || overlaps(held, n, item.slots))
+                    continue;
+                auto [entry, added] = replaceable.try_emplace(item.serial);
+                if (added)
+                    entry->second = replacements(p, store, after, shown, held, item, n);
+                cell.choices = entry->second;
             }
             for (const auto& [item, n] : shown)
                 if (i >= n && i < n + item->slots) {
                     cell.serial = item->serial;
                     cell.installed = placeholder(p, *item);
                 }
-            if (!cell.serial) {
+            if (!cell.serial && !overlaps(ordered, i, 1)) {
                 for (auto part : p.parts) {
                     const auto* def = p.catalog.find(part.id);
                     if (def->category != g.id)
@@ -575,12 +958,13 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                     // Without construction an invalid installation recipe does not block.
                     if (!construction && part.recipe.days <= 0)
                         part.reason.clear();
-                    const auto decision = choose(p, store, part.id);
-                    if (!fits(inv, g, i, def->slots) || covers(shown, i, def->slots))
+                    const auto decision = choose(p, projected, part.id);
+                    if (!fits(after, g, i, def->slots) || covers(shown, i, def->slots) ||
+                        overlaps(swaps, i, def->slots))
                         part.reason = L"Needs adjacent slots";
                     else if (!decision.allowed())
                         part.reason = refusal(p, decision);
-                    else if (missing(inv, part))
+                    else if (missing(after, part))
                         part.reason = L"Missing dependency";
                     if (construction && !canInstall)
                         part.reason = L"Construction unavailable";
@@ -600,12 +984,12 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
 bool current(const View& v) {
     std::lock_guard lock(guard);
     const auto it = stores.find(v.site);
-    return !blocked() && !reserved(v.site) && it != stores.end() && it->second.revision == v.revision &&
-           !it->second.pending;
+    return !blocked() && it != stores.end() && it->second.revision == v.revision && !it->second.pending;
 }
-void set_deposit(Deposit callback, PrepareRemoval prepare) {
+void set_deposit(Deposit callback, PrepareRemoval prepare, Deposit check) {
     std::lock_guard lock(guard);
     deposit = callback;
+    depositCheck = check;
     prepareRemoval = prepare;
     if (prepare) {
         for (auto& entry : profiles)
@@ -616,25 +1000,27 @@ void set_deposit(Deposit callback, PrepareRemoval prepare) {
     }
 }
 namespace {
-bool settle_removal(const Site& site, const Profile& profile, const Store& store, const std::string& id) {
-    if (!deposit)
+// 'commit' false only checks the bin. An unknown old module of a replacement has no waste.
+bool settle_removal(const Site& site, const Profile& profile, const Store& store, const std::string& id,
+                    bool replacement = false, bool commit = true) {
+    const auto callback = commit ? deposit : depositCheck;
+    const auto* part = find_part(profile, id);
+    if (!callback || (replacement && !part))
         return true;
     // The building type is unknown until the game uses the profile.
     if (profile.type == anyType)
         return false;
-    const auto part = std::find_if(profile.parts.begin(), profile.parts.end(),
-                                   [&](const Part& option) { return option.id == id; });
-    return part != profile.parts.end() && deposit(site, profile.type, store.anchor, *part);
+    return part && callback(site, profile.type, store.anchor, *part);
 }
 } // namespace
-bool deposit_bound(uint64_t handle, const std::string& id) {
+bool deposit_bound(uint64_t handle, const std::string& id, bool replacement) {
     std::lock_guard lock(guard);
     if (!deposit || !handle)
         return true;
     for (auto& [site, store] : stores) {
         if (store.handle != handle)
             continue;
-        if (!blocked() && settle_removal(site, profiles.at(site.asset), store, id))
+        if (!blocked() && settle_removal(site, profile_of(site.asset), store, id, replacement))
             return true;
         store.pending.reset();
         store.revision = ++clockId;
@@ -668,7 +1054,7 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
     if (!(wear > 0 && wear <= 1) || !std::isfinite(site.x) || !std::isfinite(site.z))
         return {};
     std::lock_guard lock(guard);
-    const auto found = profiles.find(site.asset);
+    const auto found = lookup(site.asset);
     if (blocked() || found == profiles.end() || !accepts(found->second, site.asset, type) ||
         wearShares.empty())
         return {};
@@ -703,24 +1089,94 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
         result.recipe.materials.push_back({name, static_cast<float>(tonnes)});
     return result;
 }
+namespace {
+std::vector<Queued> queue_of(const Site& site) {
+    std::vector<Queued> result;
+    if (blocked())
+        return result;
+    std::vector<Installation> all = connections::queued(site);
+    if (const auto it = orders.find(site); it != orders.end())
+        all.insert(all.end(), it->second.begin(), it->second.end());
+    std::stable_sort(all.begin(), all.end(), before);
+    const auto found = lookup(site.asset);
+    for (const auto& t : all) {
+        Queued entry;
+        entry.generation = t.generation;
+        entry.connection = !t.spot.empty();
+        entry.queued = t.phase == InstallPhase::queued;
+        entry.place = static_cast<unsigned>(result.size() + 1);
+        if (entry.connection) {
+            for (const auto& type : transformer::types)
+                if (t.module == type.id)
+                    entry.name = type.label;
+        } else {
+            // The order slot is a cell index. A large module covers the cells that follow.
+            entry.slot = static_cast<int>(t.slot);
+            if (found != profiles.end()) {
+                if (const auto* def = found->second.catalog.find(t.module))
+                    entry.slots = def->slots;
+                if (const auto* part = find_part(found->second, t.module)) {
+                    entry.name = part->name;
+                    entry.pixels = part->pixels;
+                }
+            }
+            if (!t.replaces.empty()) {
+                const Part* old{};
+                if (found != profiles.end()) {
+                    entry.slots = reach(found->second, t);
+                    old = find_part(found->second, t.replaces);
+                }
+                entry.previous = old ? old->name : readable(t.replaces);
+            }
+        }
+        if (entry.name.empty())
+            entry.name = readable(t.module);
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+} // namespace
+std::vector<Queued> queue(const Site& site) {
+    std::lock_guard lock(guard);
+    return queue_of(site);
+}
+std::vector<std::pair<Installation, bool>> heads() {
+    std::lock_guard lock(guard);
+    std::vector<std::pair<Installation, bool>> result;
+    if (!blocked())
+        for (const auto& [site, list] : orders)
+            result.emplace_back(list.front(), stores.at(site).pending != nullptr);
+    return result;
+}
 std::vector<Installation> installations() {
+    std::vector<Installation> result;
+    for (auto& [ticket, waiting] : heads())
+        if (!waiting)
+            result.push_back(std::move(ticket));
+    return result;
+}
+std::vector<Installation> orders_of_all() {
     std::lock_guard lock(guard);
     std::vector<Installation> result;
-    if (!blocked())
-        for (const auto& entry : orders)
-            if (!stores.at(entry.first).pending)
-                result.push_back(entry.second);
+    for (const auto& entry : orders)
+        result.insert(result.end(), entry.second.begin(), entry.second.end());
     return result;
 }
 std::unique_ptr<Installation> installation(const Site& site) {
     std::lock_guard lock(guard);
     if (blocked() || !reserved(site))
         return {};
-    return std::make_unique<Installation>(orders.at(site));
+    return std::make_unique<Installation>(orders.at(site).front());
+}
+static const Installation* find_order(const Installation& ticket) {
+    const auto it = orders.find(ticket.site);
+    if (it == orders.end())
+        return nullptr;
+    const auto found = std::find(it->second.begin(), it->second.end(), ticket);
+    return found == it->second.end() ? nullptr : &*found;
 }
 static bool matches(const Installation& ticket) {
-    auto it = orders.find(ticket.site);
-    return it != orders.end() && it->second == ticket;
+    return find_order(ticket) && orders.at(ticket.site).front() == ticket;
 }
 bool transition(const Installation& ticket, InstallPhase phase) {
     std::lock_guard lock(guard);
@@ -729,19 +1185,63 @@ bool transition(const Installation& ticket, InstallPhase phase) {
     if (!(ticket.phase == InstallPhase::queued && phase == InstallPhase::active) &&
         !(ticket.phase == InstallPhase::active && phase == InstallPhase::complete))
         return false;
-    orders.at(ticket.site).phase = phase;
+    // Only the head of the two stores can start.
+    if (phase == InstallPhase::active)
+        for (const auto& other : connections::queued(ticket.site))
+            if (before(other, ticket))
+                return false;
+    orders.at(ticket.site).front().phase = phase;
     stores.at(ticket.site).cache.reset();
     return true;
 }
 bool abandon(const Installation& ticket) {
     std::lock_guard lock(guard);
-    if (!matches(ticket))
+    if (!find_order(ticket))
         return false;
-    stores.at(ticket.site).revision = ++clockId;
-    orders.erase(ticket.site);
+    auto& store = stores.at(ticket.site);
+    store.revision = ++clockId;
+    const auto found = lookup(ticket.site.asset);
+    const auto passed = found == profiles.end() || store.foreign ? std::set<uint64_t>{}
+                                                                 : lawful(ticket.site, found->second, store);
+    // The ticket can be a reference into the queue.
+    const auto site = ticket.site;
+    erase_order(site, ticket.generation);
+    prune(site, store, passed);
     return true;
 }
-static bool apply(const View& v, unsigned index, std::string_view install, const Installation* ticket) {
+bool cancel(const Site& site, uint64_t generation) {
+    std::unique_ptr<Installation> found;
+    {
+        std::lock_guard lock(guard);
+        const auto it = orders.find(site);
+        if (blocked() || it == orders.end())
+            return false;
+        for (const auto& t : it->second)
+            if (t.generation == generation && t.phase == InstallPhase::queued)
+                found = std::make_unique<Installation>(t);
+    }
+    return found && abandon(*found);
+}
+std::vector<Installation> take_dropped() {
+    std::lock_guard lock(guard);
+    return std::exchange(dropped, {});
+}
+std::vector<uint64_t> merge_ranks(const Site& site, const std::vector<uint64_t>& earlier) {
+    std::lock_guard lock(guard);
+    const auto it = orders.find(site);
+    const size_t count = it == orders.end() ? 0 : it->second.size();
+    std::vector<uint64_t> result(earlier.size());
+    size_t next = 0;
+    for (size_t i = 0; i <= count; ++i) {
+        while (next < earlier.size() && (i == count || earlier[next] <= i))
+            result[next++] = next_rank();
+        if (i < count)
+            it->second[i].rank = next_rank();
+    }
+    return result;
+}
+static bool apply(const View& v, unsigned index, std::string_view install, const Installation* ticket,
+                  bool replacing = false) {
     std::unique_lock lock(guard);
     auto it = stores.find(v.site);
     if (blocked() || it == stores.end() || it->second.foreign || it->second.revision != v.revision ||
@@ -753,17 +1253,23 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
             ticket->slot != index || ticket->phase != InstallPhase::complete ||
             ticket->anchor != store.anchor)
             return false;
-    } else if (reserved(v.site))
+    }
+    // Only a construction order can join a queue.
+    else if ((install.empty() || !construction) && (reserved(v.site) || !connections::queued(v.site).empty()))
         return false;
-    const auto& profile = profiles.at(v.site.asset);
-    auto next = store.inventory;
+    const auto& profile = profile_of(v.site.asset);
+    // The rules of a new order use the inventory after all orders.
+    auto next = ticket || install.empty() ? store.inventory : project(v.site, profile, store);
     std::string id(install);
+    // The old module of an exchange. 'moved' marks a replacement order that cannot exchange.
+    std::string previous;
+    bool moved = false;
     if (id.empty()) {
         for (const auto& item : store.inventory.records()) {
             const auto n = position(item);
             if (index >= n && index < n + item.slots) {
                 id = item.id;
-                if (!next.remove(item.serial))
+                if (!next.remove(item.serial) || dependent(profile, store.properties, store.inventory, next))
                     return false;
                 break;
             }
@@ -787,41 +1293,94 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
             return false;
         if (ticket) {
             // A paid order uses the placement rules only.
-            if (missing(next, *part) || !place(profile, next, store.dormant, id, index)) {
+            bool exchangedHere = false, unmet = false;
+            if (!ticket->replaces.empty()) {
+                // Only the recorded old module can go.
+                if (const auto* old = record_at(next, index, ticket->replaces)) {
+                    auto rest = next;
+                    unmet = rest.remove(old->serial) && missing(rest, *part);
+                    exchangedHere = !unmet && exchange(profile, next, ticket->replaces, id, index);
+                }
+                if (exchangedHere)
+                    previous = ticket->replaces;
+                else
+                    moved = true;
+            }
+            if (!exchangedHere &&
+                (unmet || missing(next, *part) ||
+                 !place(profile, next, store.dormant, id, index, waiting_cells(v.site, profile)))) {
                 // A consumer can change a linked inventory. Nothing else can change an unlinked one.
                 if (store.handle)
                     return false;
+                const auto passed = lawful(v.site, profile, store);
                 parked.push_back(*ticket);
-                orders.erase(v.site);
+                erase_order(v.site, parked.back().generation);
+                prune(v.site, store, passed);
                 store.revision = ++clockId;
                 return true;
             }
+        } else if (replacing) {
+            const auto* old = covering(store.inventory, index);
+            const auto* def = profile.catalog.find(id);
+            if (!old || !def || old->id == id || (store.handle && !profile.replace))
+                return false;
+            previous = old->id;
+            index = position(*old);
+            const auto held = order_cells(v.site, profile);
+            if (overlaps(held, index, old->slots) ||
+                !replace_refusal(profile, store.properties, next,
+                                 placeholders(profile, store.inventory, store.dormant), held, *part, index,
+                                 previous)
+                     .empty() ||
+                !exchange(profile, next, previous, id, index))
+                return false;
         } else {
             const auto* def = profile.catalog.find(id);
-            if (missing(next, *part) || !choose(profile, store, id).allowed() ||
+            if (missing(next, *part) ||
+                !next.preview(profile.slots, profile.choices, store.properties, id).allowed() ||
                 covers(placeholders(profile, next, store.dormant), index, def->slots) ||
+                overlaps(order_cells(v.site, profile, true), index, def->slots) ||
                 !add(profile, next, id, index))
                 return false;
         }
         if (!ticket && construction) {
-            if ((store.handle && !profile.request) || !canInstall || store.anchor.empty() ||
-                part->recipe.days <= 0 || profile.type == anyType)
+            const bool linkable = replacing ? profile.replace != nullptr : profile.request != nullptr;
+            const auto& recipe = recipe_of(profile, previous, *part);
+            if ((store.handle && !linkable) || !canInstall || store.anchor.empty() || recipe.days <= 0 ||
+                profile.type == anyType)
                 return false;
-            orders.emplace(v.site, Installation{v.site, store.anchor, index, InstallPhase::queued, ++clockId,
-                                                profile.type, id, part->recipe});
+            const auto generation = ++clockId;
+            orders[v.site].push_back({v.site,
+                                      store.anchor,
+                                      index,
+                                      InstallPhase::queued,
+                                      generation,
+                                      profile.type,
+                                      id,
+                                      recipe,
+                                      {},
+                                      next_rank(),
+                                      previous});
             store.revision = ++clockId;
             return true;
         }
     }
     if (store.handle) {
-        if (!profile.request)
+        const bool swap = !previous.empty();
+        const auto request = profile.request;
+        const auto replacement = profile.replace;
+        if (swap ? !replacement : !request)
+            return false;
+        // A consumer stops its simulation if a change fails. Check the bin first.
+        if (swap && !settle_removal(v.site, profile, store, previous, true, false))
             return false;
         const auto handle = store.handle;
-        const auto callback = profile.request;
         store.pending = std::make_unique<Inventory>(std::move(next));
         // Keep the paid order until the consumer confirms the requested inventory.
         lock.unlock();
-        if (callback(handle, id.c_str(), install.empty() ? 0u : 1u) == MBF_OK)
+        const auto status = swap ? replacement(handle, previous.c_str(), id.c_str())
+                                 : request(handle, id.c_str(), install.empty() ? 0u : 1u);
+        if (status == MBF_OK)
             return true;
         lock.lock();
         it = stores.find(v.site);
@@ -831,14 +1390,24 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
     }
     if (install.empty() && !settle_removal(v.site, profile, store, id))
         return false;
+    // The old module goes to the bin one time, at the exchange. A full bin keeps all as it is.
+    if (!previous.empty() && !settle_removal(v.site, profile, store, previous, true))
+        return false;
+    // A replacement order that did not exchange can change the room of the later orders.
+    const auto passed = moved ? lawful(v.site, profile, store) : std::set<uint64_t>{};
     store.inventory = std::move(next);
     if (ticket)
-        orders.erase(v.site);
+        erase_order(v.site, ticket->generation);
+    if (moved)
+        prune(v.site, store, passed);
     store.revision = ++clockId;
     return true;
 }
 bool change(const View& v, unsigned index, std::string_view install) {
     return apply(v, index, install, nullptr);
+}
+bool replace(const View& v, unsigned index, std::string_view id) {
+    return !id.empty() && apply(v, index, id, nullptr, true);
 }
 bool activate(const Installation& ticket) {
     View v{};
@@ -849,9 +1418,14 @@ bool activate(const Installation& ticket) {
             return false;
         auto& store = stores.at(ticket.site);
         // The module of a paid order is missing. Keep the order until the module returns.
-        if (!blocked() && (store.foreign || !profiles.at(ticket.site.asset).catalog.find(ticket.module))) {
+        if (!blocked() && (store.foreign || !profile_of(ticket.site.asset).catalog.find(ticket.module))) {
             parked.push_back(ticket);
-            orders.erase(ticket.site);
+            const auto site = parked.back().site;
+            const auto generation = parked.back().generation;
+            const auto passed = store.foreign || blocked() ? std::set<uint64_t>{}
+                                                           : lawful(site, profile_of(site.asset), store);
+            erase_order(site, generation);
+            prune(site, store, passed);
             store.revision = ++clockId;
             return true;
         }
@@ -862,7 +1436,7 @@ bool activate(const Installation& ticket) {
 
 void link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties) {
     std::lock_guard lock(guard);
-    const auto it = profiles.find(site.asset);
+    const auto it = lookup(site.asset);
     if (it == profiles.end() || blocked())
         return;
     auto& store = ensure(site, it->second);
@@ -877,7 +1451,7 @@ void sync(uint64_t handle, const Inventory& actual, const Properties& properties
     try {
         for (auto& [key, store] : stores)
             if (store.handle == handle && !store.foreign) {
-                reconcile(key, store, profiles.at(key.asset), actual);
+                reconcile(key, store, profile_of(key.asset), actual);
                 assign(store, properties);
             }
     } catch (...) {
@@ -943,7 +1517,7 @@ std::string capture(const Anchors& live, const Others& others) {
     for (const auto& [key, anchor] : live) {
         const auto it = stores.find(key);
         const bool current = it != stores.end() && (it->second.anchor.empty() || it->second.anchor == anchor);
-        const auto& p = profiles.at(key.asset);
+        const auto& p = profile_of(key.asset);
         check(output
                   .emplace(anchor, current ? merged(it->second.inventory, it->second.dormant, &p)
                                            : merged(p.initial, {}, &p))
@@ -957,32 +1531,41 @@ std::string capture(const Anchors& live, const Others& others) {
     }
     auto encoded = save::encode_equipment(output);
     std::string rows;
-    size_t count{};
-    const auto row = [&](const Installation& t) {
+    std::vector<const Installation*> kept;
+    bool replacing = false;
+    const auto select = [&](const Installation& t) {
         const auto active = live.find(t.site);
         const auto other = others.find(t.anchor);
         if (!output.contains(t.anchor) || !((active != live.end() && active->second == t.anchor) ||
                                             (other != others.end() && other->second == t.site)))
             return;
         check(t.anchor.find('\n') == std::string::npos);
-        rows += std::to_string(static_cast<unsigned>(t.phase)) + " " + std::to_string(t.slot) + " " +
-                std::to_string(t.type) + " " + t.module + " " + encode_recipe(t.recipe) + " " + t.anchor +
-                "\n";
-        ++count;
+        replacing = replacing || !t.replaces.empty();
+        kept.push_back(&t);
     };
-    // The live order goes first, so that it stays the live order after a load.
+    // The live queue goes first, in queue order, so that it stays the live queue after a load.
     for (const auto& entry : orders)
-        row(entry.second);
+        for (const auto& t : entry.second)
+            select(t);
     for (const auto& t : parked)
-        row(t);
-    if (!count)
+        select(t);
+    if (kept.empty())
         return encoded;
-    return "MBFI2 " + std::to_string(count) + "\n" + rows + encoded;
+    // Only a save with a replacement order needs the field of the old module.
+    for (const auto* t : kept) {
+        rows += std::to_string(static_cast<unsigned>(t->phase)) + " " + std::to_string(t->slot) + " " +
+                std::to_string(t->type) + " " + t->module + " ";
+        if (replacing)
+            rows += (t->replaces.empty() ? "-" : t->replaces) + " ";
+        rows += encode_recipe(t->recipe) + " " + t->anchor + "\n";
+    }
+    return (replacing ? "MBFI3 " : "MBFI2 ") + std::to_string(kept.size()) + "\n" + rows + encoded;
 }
 void restore(std::string_view payload, const Anchors& live, const Others& others) {
     std::vector<Installation> rows;
     bool legacy = payload.starts_with("MBFI1 ");
-    if (legacy || payload.starts_with("MBFI2 ")) {
+    const bool replacing = payload.starts_with("MBFI3 ");
+    if (legacy || replacing || payload.starts_with("MBFI2 ")) {
         payload.remove_prefix(6);
         auto field = [&](char separator) {
             auto n = payload.find(separator);
@@ -1010,6 +1593,11 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
             check(phase <= 2 && slot < 4096);
             auto type = legacy ? 70u : number(' ');
             std::string module(legacy ? "heating:plant.temperature_control" : field(' '));
+            std::string old(replacing ? field(' ') : "-");
+            if (old == "-")
+                old.clear();
+            else
+                check(identifier(old.c_str()) == old && old != module);
             auto recipe = parse_recipe(legacy ? "workdays:2,steel:0.2" : field(' '));
             std::string anchor(field('\n'));
             check(identifier(module.c_str()) == module);
@@ -1017,9 +1605,10 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
             const auto other = found == sites.end() ? others.find(anchor) : others.end();
             check(found != sites.end() || other != others.end());
             const auto& site = found != sites.end() ? found->second : other->second;
-            check(!legacy || site.asset == "heating_plant_small");
+            check(!legacy || base_asset(site.asset) == "heating_plant_small");
             rows.push_back(
                 {site, anchor, slot, static_cast<InstallPhase>(phase), 0, type, module, std::move(recipe)});
+            rows.back().replaces = std::move(old);
         }
     }
     auto saved = save::decode_equipment(payload);
@@ -1029,7 +1618,7 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
         const auto it = saved.find(anchor);
         if (it == saved.end())
             continue;
-        const auto& p = profiles.at(key.asset);
+        const auto& p = profile_of(key.asset);
         const auto& records = it->second.records();
         Inventory validation;
         std::vector<std::optional<unsigned>> cells(records.size());
@@ -1084,41 +1673,50 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
         throw std::invalid_argument("Unmatched building. Saved=" + expected.substr(0, 256) +
                                     " liveExample=" + (candidate ? candidate->substr(0, 256) : "none"));
     }
-    std::map<Site, Installation> restored;
-    std::vector<Installation> waiting;
+    std::map<Site, std::vector<Installation>> restored;
+    std::vector<Installation> waiting, lost;
     const bool available = construction && canInstall;
-    // At most one row of a building becomes the live order. A started order has priority.
+    // At most one row of a building becomes the started order. Queued rows follow in file order.
     for (const auto phase : {InstallPhase::active, InstallPhase::complete, InstallPhase::queued}) {
         for (auto t : rows) {
             if (t.phase != phase)
                 continue;
             check(staged.contains(t.site) && staged.at(t.site).anchor == t.anchor);
             const auto& store = staged.at(t.site);
-            Profile* p = store.foreign ? nullptr : &profiles.at(t.site.asset);
+            Profile* p = store.foreign ? nullptr : &profile_of(t.site.asset);
             const Part* part{};
             if (p) {
                 check(accepts(*p, t.site.asset, t.type));
-                for (const auto& candidate : p->parts)
-                    if (candidate.id == t.module)
-                        part = &candidate;
+                part = find_part(*p, t.module);
             }
-            const bool free = available && !restored.contains(t.site);
+            const auto queue = restored.find(t.site);
+            const bool free = available && (phase == InstallPhase::queued || queue == restored.end());
             std::optional<unsigned> cell;
             if (part && free) {
                 auto trial = store.inventory;
-                if (!missing(trial, *part))
+                if (queue != restored.end())
+                    for (const auto& other : queue->second)
+                        forecast(*p, trial, store.dormant, other);
+                // A replacement keeps its cell. A started one always stays.
+                if (!t.replaces.empty()) {
+                    if (phase != InstallPhase::queued || exchanged(*p, store.properties, trial, t))
+                        cell = t.slot;
+                } else if (!missing(trial, *part))
                     cell = place(*p, trial, store.dormant, t.module, t.slot);
             }
             t.generation = ++clockId;
+            t.rank = next_rank();
             if (cell)
                 t.slot = *cell;
             if (phase == InstallPhase::queued) {
                 // Nothing is paid. Drop an order that cannot start.
                 if (cell)
-                    restored.emplace(t.site, std::move(t));
+                    restored[t.site].push_back(std::move(t));
+                else
+                    lost.push_back(std::move(t));
             } else if (free && (phase == InstallPhase::active || part)) {
                 // An active order stays live, so that the native completion is recognized.
-                restored.emplace(t.site, std::move(t));
+                restored[t.site].push_back(std::move(t));
             } else {
                 waiting.push_back(std::move(t));
             }
@@ -1126,6 +1724,7 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
     }
     orders.swap(restored);
     parked.swap(waiting);
+    dropped.swap(lost);
     stores.swap(staged);
     failure = Block::none;
 }
@@ -1157,11 +1756,17 @@ Inactive inactive() {
     }
     return result;
 }
+bool usable() {
+    std::lock_guard lock(guard);
+    return !blocked();
+}
 void clear(Block reason) {
+    connections::clear();
     std::lock_guard lock(guard);
     stores.clear();
     orders.clear();
     parked.clear();
+    dropped.clear();
     failure = reason;
 }
 } // namespace mbf::grid

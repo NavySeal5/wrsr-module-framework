@@ -352,7 +352,10 @@ Decision EquipmentPanel::apply(const EquipmentPreview& ticket, Confirmation conf
                                       ticket.change().kind == ChangeKind::remove ? 0 : current.result.serial);
         binding.inactive_ = binding.inactive(proposal, *layout_, properties_);
     }
-    if (ticket.change().kind == ChangeKind::remove && onRemove) {
+    // A removal and a replacement put the old item in the bin.
+    const bool leaves = ticket.change().kind == ChangeKind::remove ||
+                        (ticket.change().serial && !ticket.change().equipment.empty());
+    if (leaves && onRemove) {
         const auto* removed = find(ticket.change().serial);
         if (!removed || key_.revision == std::numeric_limits<std::uint64_t>::max() || !onRemove(removed->id))
             return {Reason::insufficient_space, "Cannot deposit removal waste."};

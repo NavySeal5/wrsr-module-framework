@@ -66,6 +66,9 @@ TEST_CASE("Init publishes the service before Start without a dependent plugin") 
     const auto* production = mbfProduction(published);
     REQUIRE(production);
     REQUIRE(mbfEffects(published));
+    REQUIRE(mbfReplacement(published));
+    REQUIRE(mbfReplacement(published)->configureReplacement("no_profile", nullptr, 0, nullptr) ==
+            MBF_NOT_FOUND);
     // The test program is not the game. Registration installs nothing.
     REQUIRE(production->registerSource("heating_test_asset",
                                        [](const void*, const char*, double, double, uint32_t,

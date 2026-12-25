@@ -8,11 +8,19 @@
 
 namespace mbf {
 // A location is file:line:column. Later checks use it in their messages.
+// A separate bill for the replacement of `equipment` with the module of the entry.
+struct ProfileReplacement {
+    std::string equipment;
+    std::optional<grid::Recipe> bill;
+    std::string location;
+    std::size_t position = 0;
+};
 struct ProfileModule {
     std::string equipment, details;
     std::vector<std::string> effects;
     std::optional<grid::Recipe> bill;
     std::string location;
+    std::vector<ProfileReplacement> replacements{};
 };
 struct InitialModules {
     std::string equipment;

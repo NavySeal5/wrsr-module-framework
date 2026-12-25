@@ -45,6 +45,9 @@ class Reader {
     std::size_t position() const {
         return pos_;
     }
+    bool at_string() const {
+        return pos_ < text_.size() && text_[pos_] == '"';
+    }
     void end() {
         skip();
         if (pos_ != text_.size())

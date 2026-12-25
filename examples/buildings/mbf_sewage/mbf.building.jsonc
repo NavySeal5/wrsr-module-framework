@@ -2,6 +2,8 @@
   // Sewage tank. The positions come from the stock sewage switch.
   "format": 1,
   "moduleSlots": 3,
+  // The base building has $NO_LIFESPAN. A construction office cannot work on it.
+  "connectionCosts": { "DEFAULT": "FREE" },
   "connections": [
     { "id": "sewage_in", "accepts": ["SEWAGE_INPUT"],
       "position": [0, -3.2, -0.97], "directionPoint": [0, -3.2, 5.03] },

@@ -16,6 +16,8 @@ struct Item {
 static_assert(sizeof(Item) == 16);
 using Bill = std::vector<Item>;
 enum class Status { other, working, finished };
+// The game completes a job at this part of the work. Materials must be complete.
+inline constexpr float workThreshold = 0.9999F;
 template <class Named>
 Status inspect(std::span<const Item> bill, uintptr_t work, const grid::Recipe& recipe, Named named) {
     if (!work || bill.size() != 1 + recipe.materials.size())
@@ -34,7 +36,7 @@ Status inspect(std::span<const Item> bill, uintptr_t work, const grid::Recipe& r
                 !named(item.resource, material.name))
                 return Status::other;
         }
-        if (item.supplied < item.required)
+        if (item.supplied < (i == 0 ? item.required * workThreshold : item.required))
             done = false;
     }
     return done ? Status::finished : Status::working;
@@ -91,9 +93,8 @@ class FundedCompletion {
             return false;
         // Native funded work credits the last labour increment after it updates
         // material counters. Apply its own completion threshold to labour only.
-        constexpr float threshold = 0.9999F;
         const auto& work = bill.front();
-        if (!(work.required > 0) || !(work.supplied >= work.required * threshold))
+        if (!(work.required > 0) || !(work.supplied >= work.required * workThreshold))
             return false;
         key = job;
         std::copy(bill.begin(), bill.end(), items.begin());

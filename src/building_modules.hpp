@@ -13,6 +13,7 @@ struct ModuleRows {
 const MbfBuildingApi& building_service() noexcept;
 std::shared_ptr<const ModuleRows> building_rows(std::string_view asset, uint32_t type, double x,
                                                 double z) noexcept;
+// Exact name. The duplicate check of packages uses it.
 [[nodiscard]] bool has_building_profile(std::string_view asset);
 void refresh_building(uint64_t handle) noexcept;
 void unlink_building(uint64_t handle) noexcept;

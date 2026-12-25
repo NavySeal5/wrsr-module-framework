@@ -18,9 +18,61 @@
     "connections": {
       "type": "array",
       "items": { "$ref": "#/definitions/connection" }
+    },
+    "connectionCosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "DEFAULT": { "$ref": "#/definitions/cost" },
+        "MV": { "$ref": "#/definitions/cost" },
+        "HV": { "$ref": "#/definitions/cost" },
+        "HEATING_SMALL": { "$ref": "#/definitions/cost" },
+        "HEATING_BIG": { "$ref": "#/definitions/cost" },
+        "STEAM_INPUT": { "$ref": "#/definitions/cost" },
+        "STEAM_OUTPUT": { "$ref": "#/definitions/cost" },
+        "WATERPIPE_INPUT": { "$ref": "#/definitions/cost" },
+        "WATERPIPE_OUTPUT": { "$ref": "#/definitions/cost" },
+        "SEWAGE_INPUT": { "$ref": "#/definitions/cost" },
+        "SEWAGE_OUTPUT": { "$ref": "#/definitions/cost" },
+        "BULK_INPUT": { "$ref": "#/definitions/cost" },
+        "BULK_OUTPUT": { "$ref": "#/definitions/cost" },
+        "CONVEYOR_INPUT": { "$ref": "#/definitions/cost" },
+        "CONVEYOR_OUTPUT": { "$ref": "#/definitions/cost" },
+        "PIPE_INPUT": { "$ref": "#/definitions/cost" },
+        "PIPE_OUTPUT": { "$ref": "#/definitions/cost" }
+      }
     }
   },
   "definitions": {
+    "tonnes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000000 },
+    "cost": {
+      "anyOf": [
+        { "const": "FREE" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workdays"],
+          "properties": {
+            "workdays": { "$ref": "#/definitions/tonnes" },
+            "materials": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "steel": { "$ref": "#/definitions/tonnes" },
+                "bricks": { "$ref": "#/definitions/tonnes" },
+                "boards": { "$ref": "#/definitions/tonnes" },
+                "prefabpanels": { "$ref": "#/definitions/tonnes" },
+                "concrete": { "$ref": "#/definitions/tonnes" },
+                "gravel": { "$ref": "#/definitions/tonnes" },
+                "asphalt": { "$ref": "#/definitions/tonnes" },
+                "mcomponents": { "$ref": "#/definitions/tonnes" },
+                "ecomponents": { "$ref": "#/definitions/tonnes" }
+              }
+            }
+          }
+        }
+      ]
+    },
     "point": {
       "type": "array", "minItems": 3, "maxItems": 3,
       "items": { "type": "number" }

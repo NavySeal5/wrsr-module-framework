@@ -5,7 +5,7 @@ if(ENABLE_BENCHMARKS)
     list(APPEND VCPKG_MANIFEST_FEATURES benchmarks)
 endif()
 
-project(ModularFramework VERSION 0.1.0 LANGUAGES CXX)
+project(ModularFramework VERSION 0.2.0 LANGUAGES CXX)
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
     message(FATAL_ERROR "Use the MSVC x64 developer shell or scripts/verify.ps1.")
 endif()

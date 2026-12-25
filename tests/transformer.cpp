@@ -682,3 +682,104 @@ TEST_CASE("A highlight expires without renewal") {
         REQUIRE(hover.frame());
     REQUIRE_FALSE(hover.frame());
 }
+TEST_CASE("A building file can set construction costs in any key order") {
+    using mbf::grid::Recipe;
+    const std::string spots =
+        R"("connections":[{"id":"a","accepts":["PIPE_OUTPUT","PIPE_INPUT"],"position":[0,0,1],"directionPoint":[0,0,0]}])";
+    const std::string costs =
+        R"("connectionCosts":{"DEFAULT":"FREE","PIPE_OUTPUT":{"workdays":5,"materials":{"steel":1}}})";
+    for (const auto& text : {"{" + spots + "," + costs + "}", "{" + costs + "," + spots + "}"}) {
+        const auto b = read_building("costs", text);
+        REQUIRE(b.defaultCost);
+        REQUIRE(*b.defaultCost == Recipe{});
+        REQUIRE(b.typeCosts[15] == Recipe{5, {{"steel", 1}}});
+        REQUIRE_FALSE(b.typeCosts[14]);
+    }
+    const auto plain = read_building("plain", "{" + spots + "}");
+    REQUIRE_FALSE(plain.defaultCost);
+    const auto rejected = [&](const std::string& value, const char* why) {
+        try {
+            (void)read_building("bad", "{" + spots + ",\n\"connectionCosts\":" + value + "}");
+            FAIL("Accepted " << value);
+        } catch (const mbf::DefinitionError& e) {
+            const std::string message = e.what();
+            INFO(message);
+            REQUIRE(message.find("bad") != std::string::npos);
+            REQUIRE(message.find(":2:") != std::string::npos);
+            REQUIRE(message.find(why) != std::string::npos);
+        }
+    };
+    rejected(R"({"PIPE":"FREE"})", "Unknown connection cost key");
+    rejected(R"({"MV":"FREE"})", "No spot accepts");
+    rejected(R"({"DEFAULT":"free"})", "Expected FREE or a bill");
+    rejected(R"({"DEFAULT":{}})", "requires workdays");
+    rejected(R"({"DEFAULT":{"workdays":0}})", "positive number");
+    rejected(R"({"DEFAULT":{"workdays":1,"materials":{"wood":1}}})", "Unknown material");
+    rejected(R"({"DEFAULT":{"workdays":1,"money":1}})", "Unknown bill property");
+    rejected(R"({"DEFAULT":"FREE","DEFAULT":"FREE"})", "Duplicate property");
+}
+TEST_CASE("The sewage and storage examples set their costs") {
+    const auto read = [](const char* folder) {
+        const auto file = std::string(MBF_BUILDING_EXAMPLES) + "/" + folder + "/mbf.building.jsonc";
+        std::ifstream input(file);
+        REQUIRE(input.good());
+        const std::string text{std::istreambuf_iterator<char>(input), {}};
+        return read_building(file, text);
+    };
+    REQUIRE(read("mbf_sewage").defaultCost == mbf::grid::Recipe{});
+    const auto storage = read("mbf_storage");
+    REQUIRE_FALSE(storage.defaultCost);
+    REQUIRE(storage.typeCosts[15] == mbf::grid::Recipe{5, {{"steel", 1}}});
+    REQUIRE(storage.typeCosts[12] == mbf::grid::Recipe{});
+    REQUIRE_FALSE(storage.typeCosts[14]);
+}
+TEST_CASE("Waiting orders reserve their spots and cells") {
+    const Profile profile{only(14), only(14), only(14)};
+    const Slots slots(profile, 2, 3);
+    const auto layout = Layout::restore(slots);
+    const auto two = project(slots, layout, {{1, 0, 14}, {1, 2, 14}});
+    // The second order cannot use the same cell.
+    CHECK(two.cells == std::vector<unsigned>{1, 0});
+    CHECK(two.layout.cells == std::vector<unsigned>{2, 0, none});
+    CHECK(two.slots.size() == 4);
+    CHECK_FALSE(two.slots.can_add(0, 14));
+    CHECK_FALSE(two.slots.can_add(2, 14));
+    CHECK(two.slots.target(14) == 1);
+    CHECK_FALSE(two.layout.accepts_add(two.slots, 1, 1, 14));
+    // The real slots do not change.
+    CHECK(slots.size() == 2);
+    CHECK(project(slots, layout, {{0, 0, 14}, {1, 0, 14}}).cells == std::vector<unsigned>{0, none});
+    // A new port uses its saved cell, or a free cell without a reservation.
+    CHECK(free_cell({none, none, none}, 1, {1}) == 1);
+    CHECK(free_cell({none, 5, none}, 1, {0}) == 2);
+    CHECK(free_cell({none, 5, 6}, 1, {0}) == 0);
+    CHECK(free_cell({4, 5, 6}, 1, {}) == none);
+}
+TEST_CASE("A mirrored building negates local Z of each port") {
+    const auto contacts = R"(,"mvAttachmentPoints":[[1,2,3],[1,2,4],[1,2,5],[1,2,6],[1,2,7],[1,2,8]])";
+    const auto base = general(entry("a", R"("MV")", "5,7,2", contacts) + "," +
+                              entry("b", R"("WATERPIPE_INPUT")", "1,-3,-4"));
+    const auto twin = mirrored(base);
+    REQUIRE(twin.spots.size() == 2);
+    CHECK(twin.spots[0].id == "a");
+    CHECK(twin.spots[1].id == "b");
+    CHECK(twin.spots[0].accepts == base.spots[0].accepts);
+    CHECK(twin.moduleSlots == base.moduleSlots);
+    CHECK(twin.spots[0].position == Point{5, 7, -2});
+    CHECK(twin.spots[1].position == Point{1, -3, 4});
+    CHECK(twin.spots[0].direction == Point{50, 0, -50});
+    CHECK(twin.spots[0].contacts[0].front() == Point{1, 2, -3});
+    CHECK(twin.spots[0].contacts[0].back() == Point{1, 2, -8});
+    CHECK(twin.spots[0].contacts[1].empty());
+    // A quarter turn and a translation. The game negates local Z of the port of the twin.
+    const Matrix turned{0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 100, 10, 200, 1};
+    const auto live = transform(turned, {5, 7, -2});
+    CHECK(matches(turned, twin.spots[0].position, live, true));
+    CHECK_FALSE(matches(turned, base.spots[0].position, live, true));
+    const auto back = mirrored(twin);
+    for (size_t i = 0; i < base.spots.size(); ++i) {
+        CHECK(back.spots[i].position == base.spots[i].position);
+        CHECK(back.spots[i].direction == base.spots[i].direction);
+        CHECK(back.spots[i].contacts == base.spots[i].contacts);
+    }
+}

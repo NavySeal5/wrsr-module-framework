@@ -4,6 +4,7 @@
 #include "grid.hpp"
 #include "identifier.hpp"
 #include "inventory_service.hpp"
+#include "mirrored_asset.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -25,6 +26,13 @@ struct Profile {
 };
 std::mutex guard;
 std::map<std::string, Profile, std::less<>> profiles;
+
+// A mirrored building uses the profile of its base asset. An explicit mirrored profile has priority.
+// Registration and duplicate checks use the exact name.
+auto lookup(std::string_view asset) {
+    const auto it = profiles.find(asset);
+    return it != profiles.end() ? it : profiles.find(base_asset(asset));
+}
 
 std::wstring title(std::string id) {
     id.erase(0, id.find_last_of(":.") + 1);
@@ -127,7 +135,8 @@ void reset(const char* asset, uint32_t generation) noexcept {
     if (!asset)
         return;
     std::lock_guard lock(guard);
-    auto it = profiles.find(asset);
+    // The same profile as link. Without a mirrored profile, this also drops the links of the base asset.
+    const auto it = lookup(asset);
     if (it != profiles.end()) {
         for (const auto& entry : it->second.links)
             grid::unlink(entry.first);
@@ -145,7 +154,7 @@ uint32_t link_inventory(const char* asset, uint32_t generation, double x, double
         if (!panel)
             return MBF_NOT_FOUND;
         std::unique_lock lock(guard);
-        auto it = profiles.find(asset);
+        const auto it = lookup(asset);
         if (it == profiles.end())
             return MBF_NOT_FOUND;
         auto& p = it->second;
@@ -182,7 +191,7 @@ std::shared_ptr<const ModuleRows> building_rows(std::string_view asset, uint32_t
     if (!std::isfinite(x) || !std::isfinite(z))
         return {};
     std::lock_guard lock(guard);
-    const auto it = profiles.find(asset);
+    const auto it = lookup(asset);
     if (it == profiles.end())
         return {};
     // A profile without a type takes the first native type.

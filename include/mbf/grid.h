@@ -4,6 +4,7 @@
 #define MBF_GRID_VERSION 1u
 #define MBF_INSTALLER_VERSION 1u
 #define MBF_CONSTRUCTION_VERSION 1u
+#define MBF_REPLACEMENT_VERSION 1u
 
 /* Startup data. The provider copies all strings. Icons are 12 by 10 pixels,
  * row major, '.' transparent, '0' to '9' use the framework palette.
@@ -90,5 +91,36 @@ static inline const MbfConstructionApi* mbfConstruction(const MbfApi* api) {
         return 0;
     const MbfConstructionApi* ext = (const MbfConstructionApi*)p;
     return ext->constructionVersion == MBF_CONSTRUCTION_VERSION && ext->configureConstruction ? ext : 0;
+}
+/* Optional tail on construction v1. The player can replace an installed module with
+ * another module of the same slot group. An inventory without a link needs no call.
+ * Called only for a linked simulation. Queue one change that replaces one unit of
+ * oldId with newId. Use one inventory change with the serial of the old item, so that
+ * the old module stays if the change fails. Do not call back into the provider. */
+typedef uint32_t (*MbfGridReplace)(uint64_t handle, const char* oldId, const char* newId);
+/* A separate bill for one pair of modules. Without it, the usual bill of the new
+ * module applies. The rules for amounts are those of MbfConstructionBill. */
+typedef struct MbfReplacementBill {
+    const char* oldId;
+    const char* newId;
+    float workdays;
+    uint32_t materialCount;
+    const MbfConstructionMaterial* materials;
+} MbfReplacementBill;
+typedef struct MbfReplacementApi {
+    MbfConstructionApi construction;
+    uint32_t replacementVersion;
+    /* Startup only, after the grid of this exact asset name is configured. One call for
+     * each asset. A null request blocks replacement while the inventory is linked.
+     * Pass zero and NULL without separate bills. The framework copies the bills. */
+    uint32_t (*configureReplacement)(const char* asset, MbfGridReplace request, uint32_t billCount,
+                                     const MbfReplacementBill* bills);
+} MbfReplacementApi;
+static inline const MbfReplacementApi* mbfReplacement(const MbfApi* api) {
+    const MbfConstructionApi* p = mbfConstruction(api);
+    if (!p || p->installer.grid.structSize < sizeof(MbfReplacementApi))
+        return 0;
+    const MbfReplacementApi* ext = (const MbfReplacementApi*)p;
+    return ext->replacementVersion == MBF_REPLACEMENT_VERSION && ext->configureReplacement ? ext : 0;
 }
 #endif

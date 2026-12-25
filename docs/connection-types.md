@@ -46,6 +46,125 @@ They can still remove existing ones. Restart the game after a change.
 See the [example](../examples/buildings/mbf_connections/mbf.building.jsonc)
 and the [schema](../schema/building.schema.json).
 
+## Construction cost
+
+A connection module has a construction cost. A construction office brings the
+materials and does the work. The port appears when the work is complete. Set
+`ModuleConstruction=1` (default). With 0, all installations are immediate and free.
+
+### Default costs
+
+Materials are in tonnes.
+
+| Type | Module ID | Workdays | Materials |
+|---|---|---:|---|
+| MV | `mbf.test_mv` | 6 | steel 0.5, ecomponents 0.2 |
+| HV | `mbf.test_hv` | 12 | steel 1.5, ecomponents 0.5 |
+| HEATING_SMALL | `mbf.connection.heating_small` | 4 | steel 0.5 |
+| HEATING_BIG | `mbf.connection.heating_big` | 8 | steel 1.5 |
+| STEAM_INPUT, STEAM_OUTPUT | `mbf.connection.steam_input`, `_output` | 8 | steel 1.2, mcomponents 0.1 |
+| WATERPIPE_INPUT, WATERPIPE_OUTPUT | `mbf.connection.waterpipe_input`, `_output` | 4 | steel 0.4, concrete 0.5 |
+| SEWAGE_INPUT, SEWAGE_OUTPUT | `mbf.connection.sewage_input`, `_output` | 5 | steel 0.3, concrete 1 |
+| BULK_INPUT, BULK_OUTPUT | `mbf.connection.bulk_input`, `_output` | 10 | steel 2, mcomponents 0.3 |
+| CONVEYOR_INPUT, CONVEYOR_OUTPUT | `mbf.connection.conveyor_input`, `_output` | 10 | steel 2, mcomponents 0.3 |
+| PIPE_INPUT, PIPE_OUTPUT | `mbf.connection.pipe_input`, `_output` | 6 | steel 0.8, mcomponents 0.1 |
+
+### Override in the building file
+
+The mod author can add `connectionCosts` to `mbf.building.jsonc`.
+
+```json
+"connectionCosts": {
+  "DEFAULT": "FREE",
+  "PIPE_OUTPUT": { "workdays": 5, "materials": { "steel": 1 } }
+}
+```
+
+- A key is a connection type or `DEFAULT`. `DEFAULT` applies to all types of
+  this building without their own key.
+- A value is `"FREE"` or a bill. `"FREE"` means no materials, no workdays and
+  immediate installation. A bill has `workdays` and optional `materials`, as in
+  [building profiles](profiles.md).
+- The loader rejects the file if a key is unknown, a bill is invalid or no spot
+  accepts the type.
+
+### Player setting
+
+In `ModularFramework.ini`, section `[ModuleInstallation]`, use the module ID as
+the key. The value is a recipe or `free`, for example
+`mbf.connection.pipe_output=workdays:5,steel:1`. The `Default` key of this
+section does not apply to connection modules. An invalid value gives one log
+line and the built-in default. Restart the game after a change.
+
+### Priority
+
+1. The type key of the building file.
+2. `DEFAULT` of the building file.
+3. The player setting of the module ID.
+4. The built-in default.
+
+A building file thus has priority over the player setting.
+
+### Limits
+
+- A mirrored building uses the same building file. The framework negates local Z of all points. Give
+  the coordinates of the usual building only.
+- A building has one queue for connection orders and module orders. See the
+  [installation queue](construction.md#installation-queue). Each queued order keeps
+  its spot and its module cell. During a queue, you cannot remove modules or
+  connections, and you cannot install a free type.
+- The slot of the order shows an overlay. Click it while the game job runs to open the
+  reconstruction window. Fund or cancel the order there. Cancel a queued order with the
+  cancel icon. The framework drops the started order if the game job is cancelled or
+  changed. It drops all orders if the building is removed.
+- Removal is immediate. There is no refund.
+- A paid type is blocked if a construction office cannot work on the building:
+  the construction functions are not available, the building has no maintenance
+  (for example `$NO_LIFESPAN`) or maintenance is off. A free type stays available.
+- The order starts immediately if the building has wear. If not, it starts after 5 seconds.
+- The port appears at the selected spot. While the line tool uses the building, a
+  complete order waits. If the spot is not free or is gone, the
+  framework drops the order and writes a log line. There is no refund.
+- After a reload, the module cell of a new port can differ from the selected cell.
+- With `ModulesProbe=0` or `ModuleConstruction=0`, do not load a save with an
+  open order. An active or complete order waits and blocks the building. A queued order is dropped.
+- A save with an open connection order has a `MBFC2` part. Each row also has the number
+  of module orders of the building that are in front of it. The framework continues to
+  read `MBFC1`. An older framework version cannot load `MBFC2`. A save without a
+  connection order does not change.
+
+### Owner test
+
+Use a disposable republic with maintenance on. Use the storage test building
+from the [resource flow test](#resource-flow-test) with the current building
+files. If the item `9100000035` exists, copy the new `mbf.building.jsonc` into it.
+Have a construction office, steel and mechanical components.
+
+1. **Default cost.** Open the installer for a dry bulk input. Check 10 workdays,
+   2 t steel and 0.3 t mechanical components. Install it. Check that the panel
+   shows the queued order, then the installation. Check the deliveries and the
+   work. Check the port at the selected spot after completion. Close the
+   building window before completion one time.
+2. **Custom cost.** Open the installer for a fluid output. Check 5 workdays and
+   1 t steel. Install it.
+3. **Free.** Install a conveyor input. The port must appear immediately.
+4. **Reload, queued.** Start an order while paused. Save and load. The order
+   must stay queued. Run it to completion.
+5. **Reload, active.** Save after a partial delivery. Load. Check the same job
+   and totals. Run it to completion. The port must appear one time.
+6. **Reload, complete.** Keep the line tool on the building until the job ends.
+   Save, load and check that the port appears.
+7. **Overlay and cancel.** During a job, click the overlay on the slot. Fund one job in the
+   reconstruction window. Then cancel a different job there. The framework must drop the order. No port
+   must appear. A new order must be possible.
+8. **Removal during an order.** Try to remove an installed connection while an
+   order runs. It must be blocked.
+9. **Queue.** During an order, install a second connection and a normal module.
+   Check the places. Check that the used spot and cell are not available. Try a
+   free type. It must be blocked. Cancel a queued connection.
+
+Look for `MBF connection order` in the loader log.
+
 ## Select a spot
 
 1. Select a module in the installer and select **Install**. The dialog closes.

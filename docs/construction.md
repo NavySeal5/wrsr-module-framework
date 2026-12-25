@@ -13,8 +13,8 @@ controls the cost and construction speed. If the funding check is
 unavailable, use the construction office.
 
 The **Install** button reserves one slot or a group of adjacent slots.
-Only one order can use a building at a time. Other buildings can have
-their own orders. The module has no effect until the game finishes the
+A building can have more than one order. See [Installation queue](#installation-queue).
+Other buildings have their own queues. The module has no effect until the game finishes the
 work and the framework accepts the inventory change. For a linked building, the
 framework keeps the completed order until the consumer confirms the
 inventory change. A busy consumer can delay activation. The setting does
@@ -58,6 +58,132 @@ rejects the registration. The optional fifth argument supplies installer
 details. The installer shows the numeric requirements in place of cost
 estimates when construction is on.
 
+## Installation queue
+
+Each building has one first-in, first-out queue for module orders and connection
+orders. The framework manages the queue. The game runs one job at a time.
+
+### Rules
+
+- The head is the started order. Without a started order, it is the oldest order.
+  Only the head can start.
+- A new order uses the inventory and the ports as they are after all earlier
+  orders. A queued order keeps its slot or spot. It counts for limits and
+  conflicts. A queued module satisfies a dependency of a later order.
+- The panel shows **Queued N** on each waiting slot. N is the place in the queue.
+  The cancel icon removes a queued order. Nothing is paid. You cannot cancel a
+  started order in the panel. Use the reconstruction window for that.
+- The framework drops a queued order if its dependency or its room is gone. This
+  can occur after a cancel, a lost job or a change of a linked inventory. Look for
+  `MBF installation dropped from queue`.
+- If a started job is lost or cancelled, only that order stops. The next order
+  waits until the building is free.
+- A busy building, or maintenance that is off, makes the queue wait.
+- Removal of a module and free installation wait until the queue is empty.
+  Without `ModuleConstruction=1`, no order can join a queue.
+- A replacement of an installed module is also an order. It holds the cells of
+  the larger of the two modules. The old module stays active until the order is
+  complete. The framework drops a queued replacement if the old module is gone,
+  if the exchange does not fit or if it breaks a dependency. A started
+  replacement stays. If its old module is gone at the completion, the new module
+  goes to another free cell, and no module is removed. See
+  [replacement](building-modules.md#replace-a-module).
+- A completed module uses a different slot if its slot is in use. It does not
+  take the slot of a queued order if a different slot is free.
+
+### Priority
+
+1. The active job. The framework does not stop it.
+2. Reconstruction of the building by the game (job kind 18).
+3. Machine replacement by the game (job kind 19).
+4. The queued orders.
+
+Before it starts the head, the framework finds the construction offices that want
+the building. It uses the options, thresholds and wear values of the game. The
+order waits while such an office has not scanned. A scan without a job releases
+that office. The log shows `MBF installation hold` with the reason. The panel
+shows the reason below the queue line.
+
+The hold ends after 240 seconds of real time. Pauses do not count. This limit stops a
+permanent block by an office that cannot take the building.
+
+The game refuses all offices at zero wear. A scan at zero wear does not release an
+office. The order then waits for the wear or for the time limit.
+
+The game starts reconstruction or machine replacement. The framework does not
+start them. If an assigned office waits for reconstruction and the game starts
+machine replacement, the framework changes that start to reconstruction. This
+occurs only for a building with a module order. A start with the player button
+does not change.
+
+During a hold for machine replacement, the game needs wear above zero. If the
+wear is zero and the collected wear is not, the framework calls the game function
+1C0470 with zero seconds. This adds no wear.
+
+### Limits
+
+- The first order waits until the framework has read all buildings one time. It
+  reads 1024 buildings in each step of 250 ms.
+- The hold uses the scan timer of the office. It does not know the distance or
+  the capacity of the office.
+- If the priority bindings do not match, the queue works without the priority.
+  The log shows `MBF native priority disabled`. An active game job still blocks
+  the next order.
+- A save keeps the queue order of each building. An older framework version
+  keeps one module order for each building and drops the other queued orders. It cannot
+  load a save with an open connection order.
+
+### Evidence
+
+All values are hexadecimal RVAs on build 26953348. Building +EC8 is the
+structural wear and +EB8 the deferred wear. 1C31B0 returns the machine wear.
+A construction office has type 0xC at definition +368. It has progress +604,
+demolition +EA8, range +FC8, scan timer +FC0, reconstruction option +11BD,
+machine option +11BC (0 is enabled) and thresholds +E50 and +E54. The checked
+code is at 15EC34, 15EC3E, 15EC4D, 15EC5B, 15F73F and 1622F0. The world building
+list is at +11BB8, the game speed at +5CC and the maintenance setting at +5E4.
+The assigned offices of a building are at +880. The normal reconstruction start
+returns to 1C1B01. `./scripts/binding-check.ps1` compares the bytes with the game file.
+
+### Wear during an active order
+
+The game function 1C0470 adds wear. If it adds one day of wear or more, it calls
+1C12F0 at 1C05D0. That function calculates the bill of an active job of kind 18 again
+from the wear. It changes the required amounts and adds the missing materials. A module
+order also uses kind 18. Without a correction, the reconstruction bill replaces the
+module bill and the order is lost.
+
+The framework hooks 1C12F0 and does not call the original for an active module order.
+The wear itself still increases. An ordinary reconstruction keeps the game behaviour.
+For such a job, the new bill does not contain the extra repair cost of installed modules
+for the materials that the game changes. This is a known limit.
+
+The game completes a job at 0.9999 of the work. The framework uses the same limit for
+workdays. Materials must be complete.
+
+### Owner test in a disposable republic
+
+The game tests for the queue are not done. Use a building with three free slots
+and a construction office with materials and workers.
+
+1. Start the game. Check for `MBF native priority ready`.
+2. Pause. Install five modules. Check **Queued 1** to **Queued 5** and the text line.
+3. Cancel a queued order with the cancel icon. Cancel one that a later order needs.
+   Check that the later order goes.
+4. Run the simulation. Check that the orders complete one at a time and in order.
+5. Save and reload with a queue, one time paused and one time during a job.
+6. During a module job, let the building wear above the office threshold. Check
+   that the module completes and the reconstruction starts next.
+7. Repeat for machine replacement. Then make both due. Check that reconstruction
+   starts first.
+8. Disable automatic search at the office. Check that the queue does not wait.
+9. Keep an office that wants the building busy. Check the status text. Pause for
+   some minutes. Check that the pause does not end the hold.
+10. During a module job, increase the wear with the wear button of the game. Check
+    that the module job continues and that the log shows no `MBF installation lost`.
+11. Press the replacement button of the game on a building with a queue. Check
+    that the game does what the button says.
+
 ## Save and reload
 
 The MBFI2 header records each building anchor, type, module ID, slot,
@@ -89,8 +215,10 @@ framework and module plugins enabled when you reload an active order.
 
 ## Implementation limits
 
-At zero structural wear, the order waits for positive wear. The framework
-does not change wear to start work. The native worker limit uses whole
+The order starts if the stored wear (+EC8) or the collected wear (+EB8) is more
+than zero. If both are zero, the order starts after 5 seconds. The game then
+refuses an office until the wear is more than zero. Funding is possible. The
+framework does not change wear to start work. The native worker limit uses whole
 workdays. The bill keeps fractional workdays.
 
 The adapter calls 1C1A50 with search enabled on the input refresh path.
@@ -459,3 +587,38 @@ Call `cancel` before activation to release the reservation. The offline model co
 Use [inventory restoration](inventory-restore.md) for all panels. Obtain the current requirements from the adapter before restoration. An order snapshot omits session handles. Do not retain a panel or order pointer after changes. Obtain a new revision after each successful operation.
 
 The [tests](../tests/construction.cpp) use synthetic resources. The current model delays consumption until a stage ends. Test this assumption against native construction before connecting a resource ledger. Native delivery, recycling, cancellation, simultaneous jobs, initial building construction and paid purchase require further checks. The public service and the game cannot initiate these offline orders.
+
+## Order overlay on the slot
+
+While a module installation order exists, the affected slot shows the icon of the
+module, a dark overlay and a band. The band shows **Queued N** for a waiting order
+and **In progress** for a started order. A large module marks all its slots.
+
+Click the overlay to open the vanilla reconstruction window. Use that window to
+fund or cancel the order. A queued order has no job, so only its cancel icon
+reacts. The overlay also does not react while the module installer is open.
+An ordinary reconstruction shows no overlay.
+
+At start, the framework compares the two vanilla call sites. If a comparison
+fails, the overlay shows but does not react. Check the loader log for
+`ModularFramework order overlay ready`. If it is disabled, the line names the call site.
+After a change to a pattern, run `./scripts/binding-check.ps1`. It compares each pattern
+with the game file. The unit tests cannot find a wrong pattern.
+
+### Evidence
+
+All values are hexadecimal RVAs on build 26953348. The vanilla gates are world
++5E4, window +248, building +EB2 and 1C2A40 (7B28A8 to 7B28E3). Vanilla opens the
+window with 7242F0 (7B2BEC). The owner used this call in the game on
+24 December 2026 through the previous heading button.
+
+### Owner test in a disposable republic
+
+1. Start the game. Check the loader log for `ModularFramework order overlay ready`.
+2. Pause the game. Start a module installation. Check that only the selected slot changes.
+3. Run the simulation. Check that the band changes from **Queued 1** to **In progress**.
+4. Check the position of the band text at different UI scales.
+5. Point to the overlay. Check the tooltip. Click it. The reconstruction window must open.
+6. Fund the order in that window. Check that the module replaces the overlay.
+7. Start a second order. Cancel it in the reconstruction window. The slot must become free.
+8. Repeat with a connection module and with a module that uses more than one slot.

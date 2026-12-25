@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -51,6 +52,29 @@ inline constexpr std::array<Type, 16> types{{
      L"Pipe out"},
 }};
 inline constexpr unsigned typeCount = static_cast<unsigned>(types.size());
+// Default construction cost: workdays and tonnes. 0 means that the type does not use the material.
+struct DefaultCost {
+    float days, steel, concrete, mcomponents, ecomponents;
+};
+// Same order as 'types'.
+inline constexpr std::array<DefaultCost, typeCount> defaultCosts{{
+    {6, 0.5F, 0, 0, 0.2F},
+    {12, 1.5F, 0, 0, 0.5F},
+    {4, 0.5F, 0, 0, 0},
+    {8, 1.5F, 0, 0, 0},
+    {8, 1.2F, 0, 0.1F, 0},
+    {8, 1.2F, 0, 0.1F, 0},
+    {4, 0.4F, 0.5F, 0, 0},
+    {4, 0.4F, 0.5F, 0, 0},
+    {5, 0.3F, 1, 0, 0},
+    {5, 0.3F, 1, 0, 0},
+    {10, 2, 0, 0.3F, 0},
+    {10, 2, 0, 0.3F, 0},
+    {10, 2, 0, 0.3F, 0},
+    {10, 2, 0, 0.3F, 0},
+    {6, 0.8F, 0, 0.1F, 0},
+    {6, 0.8F, 0, 0.1F, 0},
+}};
 inline constexpr unsigned none = std::numeric_limits<unsigned>::max();
 // The cableway build tool uses a port index on the definition list without a count check.
 // An added port is past the end of that list. Do not add ports to these buildings.
@@ -307,4 +331,44 @@ struct Layout {
                ports.removal(cells[cell], last).block == Block::none;
     }
 };
+// The cell of a new port. A free saved cell has priority. A reserved cell is the last choice.
+inline unsigned free_cell(const std::vector<unsigned>& cells, unsigned saved,
+                          const std::vector<unsigned>& reserved) {
+    if (saved < cells.size() && cells[saved] == none)
+        return saved;
+    for (const bool avoid : {true, false})
+        for (unsigned c = 0; c < cells.size(); ++c)
+            if (cells[c] == none &&
+                !(avoid && std::find(reserved.begin(), reserved.end(), c) != reserved.end()))
+                return c;
+    return none;
+}
+// One order that waits for its port.
+struct Waiting {
+    unsigned cell{}, spot{none}, type{};
+};
+// The spots and cells as they are after the orders. 'cells' has the cell of each order, or 'none'.
+struct Projection {
+    Slots slots;
+    Layout layout;
+    std::vector<unsigned> cells;
+};
+inline Projection project(const Slots& slots, const Layout& layout, const std::vector<Waiting>& orders) {
+    Projection out{slots, layout, {}};
+    for (size_t i = 0; i < orders.size(); ++i) {
+        const auto& order = orders[i];
+        std::vector<unsigned> later;
+        for (size_t j = i + 1; j < orders.size(); ++j)
+            later.push_back(orders[j].cell);
+        unsigned cell = none;
+        if (out.slots.can_add(order.spot, order.type))
+            cell = free_cell(out.layout.cells, order.cell, later);
+        if (cell != none) {
+            out.slots = out.slots.added(order.spot, order.type);
+            out.layout.cells[cell] = order.spot;
+        }
+        out.cells.push_back(cell);
+    }
+    return out;
+}
 } // namespace mbf::transformer

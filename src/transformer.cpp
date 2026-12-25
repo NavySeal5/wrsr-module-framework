@@ -1,5 +1,5 @@
 #include "transformer.hpp"
-#include "jsonc_reader.hpp"
+#include "bill_reader.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -101,7 +101,26 @@ Spot spot(Reader& r, bool general) {
             r.fail("Attachment points do not match voltage");
     return s;
 }
+// "FREE" or a bill object.
+grid::Recipe cost(Reader& r) {
+    if (!r.at_string())
+        return jsonc::bill(r);
+    const auto at = r.position();
+    if (r.string() != "FREE")
+        r.error_at(at, "Expected FREE or a bill");
+    return {};
+}
 } // namespace
+Building mirrored(Building building) {
+    for (auto& spot : building.spots) {
+        spot.position.z = -spot.position.z;
+        spot.direction.z = -spot.direction.z;
+        for (auto& points : spot.contacts)
+            for (auto& point : points)
+                point.z = -point.z;
+    }
+    return building;
+}
 Building read_building(std::string_view file, std::string_view text) {
     Reader r(file, text);
     r.skip();
@@ -134,6 +153,8 @@ Building read_building(std::string_view file, std::string_view text) {
             out.push_back(std::move(s));
         });
     };
+    // A spot can follow the costs. Check the accepted types at the end.
+    std::array<size_t, typeCount> costAt{};
     r.object([&](const std::string& key, size_t at) {
         if (key == "$schema")
             r.label();
@@ -148,7 +169,21 @@ Building read_building(std::string_view file, std::string_view text) {
             add(b.spots, false);
         else if (key == "connections")
             add(general, true);
-        else
+        else if (key == "connectionCosts") {
+            r.object([&](const std::string& name, size_t start) {
+                if (name == "DEFAULT") {
+                    b.defaultCost = cost(r);
+                    return;
+                }
+                unsigned type = 0;
+                while (type < typeCount && types[type].name != name)
+                    ++type;
+                if (type == typeCount)
+                    r.error_at(start, "Unknown connection cost key");
+                costAt[type] = start;
+                b.typeCosts[type] = cost(r);
+            });
+        } else
             r.error_at(at, "Unknown building field");
     });
     r.end();
@@ -156,6 +191,10 @@ Building read_building(std::string_view file, std::string_view text) {
     std::move(general.begin(), general.end(), std::back_inserter(b.spots));
     if (b.spots.empty())
         r.fail("Supply at least one connection");
+    for (unsigned type = 0; type < typeCount; ++type)
+        if (b.typeCosts[type] &&
+            std::none_of(b.spots.begin(), b.spots.end(), [&](const Spot& s) { return has(s.accepts, type); }))
+            r.error_at(costAt[type], "No spot accepts this connection type");
     if (!b.moduleSlots)
         b.moduleSlots = static_cast<unsigned>(std::min<size_t>(128, b.spots.size()));
     return b;

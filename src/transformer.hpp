@@ -1,7 +1,9 @@
 #pragma once
 #include "connection_spots.hpp"
+#include "install_recipe.hpp"
 #include <array>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 namespace mbf::transformer {
@@ -31,6 +33,9 @@ struct Spot {
 struct Building {
     unsigned moduleSlots{};
     std::vector<Spot> spots;
+    // Construction costs of the file. A recipe without workdays is free.
+    std::array<std::optional<grid::Recipe>, typeCount> typeCosts;
+    std::optional<grid::Recipe> defaultCost;
     Slots slots(unsigned permanent) const {
         Profile rules;
         for (auto& spot : spots)
@@ -39,5 +44,8 @@ struct Building {
     }
 };
 Building read_building(std::string_view file, std::string_view text);
+// The building of the mirrored twin. Local Z of each position, direction point and attachment point is
+// negated. The order and the IDs do not change.
+Building mirrored(Building building);
 bool workshop_asset(std::string_view asset) noexcept;
 } // namespace mbf::transformer

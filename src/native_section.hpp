@@ -36,6 +36,10 @@ struct Controls {
     Byte* base{};
     const grid::View* gridView{};
     const TsmHost* host{};
+    // Set only while the building has an active module order.
+    const Byte* building{};
+    // Why the queue waits. Null if there is no reason to show.
+    const wchar_t* status{};
 };
 
 // This probe stores no inventory or native object to dereference on a later frame.
@@ -44,6 +48,9 @@ struct WindowState {
     int selected = -1;
     uint64_t revision{};
     bool error{};
+    // The queued order of the cancel popup. 0 if the popup is closed.
+    uint64_t cancel{};
+    bool cancelConnection{};
 };
 
 void configure_removal(const TsmHost&) noexcept;
@@ -58,6 +65,15 @@ void start_installation(const TsmHost&, bool) noexcept;
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;
 void sample_construction(uint64_t) noexcept;
+// True while the building has an active module installation order.
+bool module_order_active(const Byte* building) noexcept;
+// Why the queued orders of a building wait, or null.
+const wchar_t* queue_status(const grid::Site&, const Byte* building) noexcept;
+// The vanilla reconstruction window of an order. It has the funding and cancel buttons.
+void start_order_actions(const TsmHost&) noexcept;
+bool can_open_order_window(const Byte* context, const Byte* window, const Byte* building) noexcept;
+void open_order_window(Byte* context, Byte* window, const Byte* building) noexcept;
+void order_window_tooltip(Byte* context) noexcept;
 void retry_inventory(uint64_t now) noexcept;
 // True if the world initialization, load, save and release hooks are installed.
 bool inventory_ready();

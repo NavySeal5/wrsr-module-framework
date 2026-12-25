@@ -121,3 +121,34 @@ TEST_CASE("Framework profiles display the linked inventory only at its active lo
     REQUIRE(inv->close(handle) == MBF_OK);
     CHECK_FALSE(building_rows(spec.asset, 81, 10, 20)->live);
 }
+
+TEST_CASE("A mirrored building shares the rows profile and has its own link") {
+    const auto& api = equipment_service();
+    const auto* buildings = mbfBuildings(&api);
+    REQUIRE(buildings);
+    const MbfBuildingGroup group{"mirrorrows:unit", "Units", 2, 0, nullptr};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 81, "mirror_rows", 1, &group};
+    REQUIRE(buildings->registerProfile(&spec) == MBF_OK);
+    constexpr auto twin = "MIRRORZ_mirror_rows";
+    CHECK(building_rows(twin, 81, 10, 20));
+    CHECK_FALSE(has_building_profile(twin));
+    CHECK_FALSE(building_rows("MIRRORZ_mirror_none", 81, 10, 20));
+    const MbfSlotGroup slots[]{{sizeof(MbfSlotGroup), 2, "mirrorrows:unit"}};
+    const MbfInventorySpec inventory{sizeof(MbfInventorySpec), 1, 802, 4, slots, 0, nullptr};
+    uint64_t handle{};
+    REQUIRE(api.inventory->create(&inventory, &handle) == MBF_OK);
+    buildings->reset(spec.asset, 2);
+    REQUIRE(buildings->link(twin, 2, 10, 20, handle) == MBF_OK);
+    CHECK(building_rows(twin, 81, 10, 20)->live);
+    CHECK_FALSE(building_rows(spec.asset, 81, 30, 20)->live);
+    // Reset of the mirrored name uses the same profile as link.
+    buildings->reset(twin, 3);
+    CHECK_FALSE(building_rows(twin, 81, 10, 20)->live);
+    CHECK(buildings->link(spec.asset, 2, 10, 20, handle) == MBF_STALE);
+    // An explicit mirrored profile wins.
+    const MbfBuildingProfile own{sizeof(MbfBuildingProfile), 82, twin, 1, &group};
+    REQUIRE(buildings->registerProfile(&own) == MBF_OK);
+    CHECK_FALSE(building_rows(twin, 81, 10, 20));
+    CHECK(building_rows(twin, 82, 10, 20));
+    REQUIRE(api.inventory->close(handle) == MBF_OK);
+}

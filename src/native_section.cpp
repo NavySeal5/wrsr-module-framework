@@ -120,8 +120,11 @@ float body(const TsmBuildingFrame* f, void* data) {
     if (!rows && !power)
         return 0;
     float y = f->y;
+    const auto* building = static_cast<const Byte*>(f->building);
+    const auto* orderBuilding = module_order_active(building) ? building : nullptr;
     auto render = [&](const std::shared_ptr<const grid::View>& model) {
-        const Controls controls{f->print, f->manager, f->font, host.exeBase, model.get(), &host};
+        const Controls controls{f->print,    f->manager, f->font,       host.exeBase,
+                                model.get(), &host,      orderBuilding, queue_status(model->site, building)};
         static std::array<std::array<WindowState, 32>, 2> windows{};
         auto& states = windows[model->power ? 1 : 0];
         auto* state = &states.front();
@@ -207,9 +210,10 @@ void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, b
     if (!input)
         host.log(
             "ModularFramework input refresh unavailable. Inventory retries on building display and save.");
-    if (moduleConstruction)
+    if (moduleConstruction) {
         start_installation(host, input);
-    else
+        start_order_actions(host);
+    } else
         start_repair_bill(host);
     start_removal(host);
     if (wasteBuilding >= 0)

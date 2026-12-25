@@ -212,10 +212,12 @@ TEST_CASE("A plugin profile and an earlier package have priority for an asset") 
     package(f.roots[0], "2", "asset.rows", "dll_rows");
     package(f.roots[0], "3", "asset.first", "shared_asset");
     package(f.roots[0], "4", "asset.second", "shared_asset");
+    // The duplicate check is exact. A mirrored asset can have its own profile.
+    package(f.roots[0], "5", "asset.twin", "MIRRORZ_dll_grid");
     PackageLoader loader;
-    CHECK(loader.prepare(f.roots, {}).accepted == 4);
+    CHECK(loader.prepare(f.roots, {}).accepted == 5);
     const auto result = loader.commit();
-    CHECK(ids(*result) == std::vector<std::string>{"asset.first"});
+    CHECK(ids(*result) == std::vector<std::string>{"asset.first", "asset.twin"});
     CHECK(mentions(result->messages, "asset.grid", "already has a profile of a plugin"));
     CHECK(mentions(result->messages, "asset.rows", "already has a profile of a plugin"));
     CHECK(mentions(result->messages, "asset.second", "already has a profile of package asset.first"));
@@ -347,6 +349,33 @@ TEST_CASE("Saved modules survive the removal of a package") {
     grid::restore(other, {}, others);
     CHECK_FALSE(grid::view({"gone_asset", 3, 3}, 6));
     CHECK(save::decode_equipment(grid::capture({}, others)).at("gone:1").records().at(0).id == "gone:b");
+    grid::clear();
+}
+
+TEST_CASE("The loader registers the replacement bills of a package") {
+    const Folder f("swap");
+    const auto folder = f.roots[0] / "1" / "mbf";
+    write(folder / "manifest.jsonc", manifest("swp", {}, both));
+    write(folder / "equipment.jsonc", R"({"version":1,"equipment":[
+      {"id":"swp:a","category":"swp:unit","slots":1},{"id":"swp:b","category":"swp:unit","slots":1}]})");
+    write(folder / "buildings.jsonc",
+          buildings("swp_asset", "swp",
+                    module_entry("swp:a") + "," +
+                        module_entry("swp:b", R"(,"replacements":[{"equipment":"swp:a",
+                                     "bill":{"workdays":9,"materials":{"bricks":2}}}])"),
+                    R"(,"type":6)", R"(,"initial":{"equipment":"swp:a","count":1})"));
+    PackageLoader loader;
+    loader.prepare(f.roots, {});
+    REQUIRE(loader.commit()->accepted.size() == 1);
+    grid::enable_installation(true, true);
+    const auto view = grid::view({"swp_asset", 1, 1}, 6);
+    REQUIRE(view);
+    const auto& choices = view->groups.at(0).cells.at(0).choices;
+    REQUIRE(choices.size() == 1);
+    CHECK(choices[0].recipe == grid::parse_recipe("workdays:9,bricks:2"));
+    CHECK(mbfReplacement(&equipment_service())->configureReplacement("swp_asset", nullptr, 0, nullptr) ==
+          MBF_DUPLICATE);
+    grid::enable_installation(false);
     grid::clear();
 }
 

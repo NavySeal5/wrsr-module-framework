@@ -11,6 +11,17 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site&, uint32_t, 
 bool module_current(const grid::View&);
 // Removal uses the spot of the cell. An installation without a spot uses the automatic order.
 bool module_change(const grid::View&, unsigned, std::string_view, unsigned spot = transformer::none);
+// Replaces the installed module of the cell. The connection view has no replacement.
+bool module_replace(const grid::View&, unsigned, std::string_view);
+// Adds the port of a complete order. It keeps the order if it must try again.
+void activate_connection(const grid::Installation&, Byte* building) noexcept;
+// A queued order of a saved file.
+bool connection_can_start(const grid::Installation&) noexcept;
+// Module construction of the game. Defined in native_installation.cpp.
+bool construction_requested() noexcept;
+bool construction_available() noexcept;
+// Null if a construction office can work on this building.
+const wchar_t* construction_refusal(const Byte* building) noexcept;
 // Copied markers for the game view. 'type' is the chosen type in pick mode, or 'none' to show one cell.
 std::vector<transformer::Marker> spot_markers(const grid::View&, unsigned cell, unsigned type);
 } // namespace mbf::native

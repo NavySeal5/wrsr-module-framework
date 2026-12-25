@@ -18,6 +18,12 @@
                 "bill": {"workdays": 4, "materials": {"steel": 1.5, "mcomponents": 0.2}},
             },
             {
+                "equipment": "sample:turbine",
+                "details": "Output +30%. A larger drive.",
+                "replacements": [{"equipment": "sample:drive",
+                                  "bill": {"workdays": 3, "materials": {"mcomponents": 0.4}}}],
+            },
+            {
                 "equipment": "sample:control",
                 "details": "Output +5%. Requires the main drive.",
             },

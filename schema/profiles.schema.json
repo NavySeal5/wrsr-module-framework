@@ -12,6 +12,29 @@
   "$defs": {
     "id": {"type": "string", "maxLength": 127, "pattern": "^[a-z0-9._-]+:[a-z0-9._-]+$"},
     "quantity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000000},
+    "bill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workdays"],
+      "properties": {
+        "workdays": {"$ref": "#/$defs/quantity"},
+        "materials": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "steel": {"$ref": "#/$defs/quantity"},
+            "bricks": {"$ref": "#/$defs/quantity"},
+            "boards": {"$ref": "#/$defs/quantity"},
+            "prefabpanels": {"$ref": "#/$defs/quantity"},
+            "concrete": {"$ref": "#/$defs/quantity"},
+            "gravel": {"$ref": "#/$defs/quantity"},
+            "asphalt": {"$ref": "#/$defs/quantity"},
+            "mcomponents": {"$ref": "#/$defs/quantity"},
+            "ecomponents": {"$ref": "#/$defs/quantity"}
+          }
+        }
+      }
+    },
     "profile": {
       "type": "object",
       "additionalProperties": false,
@@ -59,26 +82,18 @@
           "maxItems": 2,
           "items": {"type": "string", "maxLength": 28, "pattern": "^[ -~]+$"}
         },
-        "bill": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["workdays"],
-          "properties": {
-            "workdays": {"$ref": "#/$defs/quantity"},
-            "materials": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "steel": {"$ref": "#/$defs/quantity"},
-                "bricks": {"$ref": "#/$defs/quantity"},
-                "boards": {"$ref": "#/$defs/quantity"},
-                "prefabpanels": {"$ref": "#/$defs/quantity"},
-                "concrete": {"$ref": "#/$defs/quantity"},
-                "gravel": {"$ref": "#/$defs/quantity"},
-                "asphalt": {"$ref": "#/$defs/quantity"},
-                "mcomponents": {"$ref": "#/$defs/quantity"},
-                "ecomponents": {"$ref": "#/$defs/quantity"}
-              }
+        "bill": {"$ref": "#/$defs/bill"},
+        "replacements": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 127,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["equipment", "bill"],
+            "properties": {
+              "equipment": {"$ref": "#/$defs/id"},
+              "bill": {"$ref": "#/$defs/bill"}
             }
           }
         }

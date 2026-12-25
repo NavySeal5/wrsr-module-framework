@@ -13,6 +13,7 @@ inline constexpr uint32_t anyType = std::numeric_limits<uint32_t>::max();
 // The game reports a type that differs from the type of the profile. One call for each asset.
 using ReportType = void (*)(const char* asset, uint32_t profile, uint32_t game) noexcept;
 void set_type_report(ReportType);
+// Exact name. The duplicate check of packages uses it. Other functions also serve a mirrored asset.
 [[nodiscard]] bool has_profile(std::string_view asset);
 // anyType if the asset has no profile or no type yet.
 [[nodiscard]] uint32_t bound_type(std::string_view asset);
@@ -41,22 +42,40 @@ struct Cell {
     InstanceId serial{};
     std::shared_ptr<const Part> installed;
     std::vector<Part> choices;
+    // Name of an installed module that depends on this one. If it is set, the player cannot remove this one.
+    std::wstring keep{};
 };
 struct Group {
     std::wstring name;
     std::vector<Cell> cells;
 };
 enum class Block { none, waiting, unavailable, snapshot, file, building };
+// One order in the queue of a building. Both order stores use it.
+struct Queued {
+    // The first cell of the order in this view. -1 if this view has no such cell.
+    int slot = -1;
+    unsigned slots = 1;
+    std::wstring name;
+    // 12 x 10 icon of the module. Empty if unknown.
+    std::string pixels;
+    uint64_t generation{};
+    bool connection{}, queued{};
+    // 1 is the head of the queue.
+    unsigned place{};
+    // Name of the module that a replacement order replaces. Empty for a usual order.
+    std::wstring previous{};
+    bool operator==(const Queued&) const = default;
+};
 struct View {
     Site site;
     uint64_t revision{};
     std::vector<Group> groups;
     bool blocked{}, pending{};
     Block reason{};
-    bool installing{}, queued{};
-    std::wstring installingName;
     bool power{};
     std::vector<std::wstring> spotStatus;
+    // All orders of the building, in queue order.
+    std::vector<Queued> queue;
 };
 using ReadRecipe = std::string (*)(const char*);
 void set_recipe_reader(ReadRecipe);
@@ -70,8 +89,21 @@ struct Installation {
     uint32_t type{};
     std::string module;
     Recipe recipe;
+    // Spot ID of a connection order. Empty for a normal module.
+    std::string spot;
+    // Position in the queue of the two order stores. A lower value is first.
+    uint64_t rank{};
+    // ID of the module that a replacement order replaces. Empty for a usual order.
+    std::string replaces{};
     bool operator==(const Installation&) const = default;
 };
+// A started order is always first.
+inline bool before(const Installation& a, const Installation& b) {
+    const bool first = a.phase != InstallPhase::queued, second = b.phase != InstallPhase::queued;
+    return first != second ? first : a.rank < b.rank;
+}
+// A new value is higher than all earlier values.
+uint64_t next_rank();
 void enable_installation(bool enabled, bool available = true);
 // Extra cost of a building reconstruction for the installed modules that follow building wear.
 struct RepairCost {
@@ -89,8 +121,23 @@ std::optional<Production> production(const Site&, uint32_t type, std::string_vie
 void set_production(uint64_t handle, const Production*) noexcept;
 // Empty when nothing applies. Does not create a store.
 RepairCost repair_cost(const Site&, uint32_t type, std::string_view anchor, double wear);
+// The head of each building. A building that waits for its consumer is not included.
 std::vector<Installation> installations();
+// The head of this store.
 std::unique_ptr<Installation> installation(const Site&);
+// The head of each building, with 'true' if the building waits for its consumer.
+std::vector<std::pair<Installation, bool>> heads();
+// All orders of this store.
+std::vector<Installation> orders_of_all();
+// The orders of both stores in queue order. The slot of a connection order is -1.
+std::vector<Queued> queue(const Site&);
+// Removes a queued order of this store. Then it drops the orders that depend on it.
+bool cancel(const Site&, uint64_t generation);
+// Orders that could not stay in the queue. Each call empties the list.
+std::vector<Installation> take_dropped();
+// Sets the ranks of one building again after a load. Each value of 'earlier' is for one connection order:
+// the number of grid orders in front of it. The result has the ranks of the connection orders.
+std::vector<uint64_t> merge_ranks(const Site&, const std::vector<uint64_t>& earlier);
 bool transition(const Installation&, InstallPhase);
 bool abandon(const Installation&);
 bool activate(const Installation&);
@@ -99,9 +146,14 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
 bool current(const View& view);
 using Deposit = bool (*)(const Site&, uint32_t, std::string_view, const Part&) noexcept;
 using PrepareRemoval = void (*)(Part&);
-void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr);
-bool deposit_bound(uint64_t handle, const std::string& id);
+// 'check' has the same result as 'callback', but it does not change the bin.
+void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr, Deposit check = nullptr);
+// A replacement of a module that this profile does not have gives no waste.
+bool deposit_bound(uint64_t handle, const std::string& id, bool replacement = false);
 bool change(const View& view, unsigned index, std::string_view install);
+// Replaces the installed module that covers this cell. The new module starts at the first cell of the old
+// one.
+bool replace(const View& view, unsigned index, std::string_view id);
 // The properties are the conditions of the linked inventory. Each call replaces the stored copy.
 void link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties = {});
 void sync(uint64_t handle, const Inventory& actual, const Properties& properties = {}) noexcept;
@@ -118,6 +170,9 @@ struct Inactive {
     std::string owners;
 };
 Inactive inactive();
+// Also clears the connection orders.
 void clear(Block reason = Block::none);
+// False while the saved inventory waits or is blocked.
+bool usable();
 bool supports(std::string_view asset, uint32_t type);
 } // namespace mbf::grid

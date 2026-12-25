@@ -14,6 +14,17 @@
             ],
         },
         {
+            "id": "sample:turbine",
+            "category": "sample:machine",
+            "name": "Turbine drive",
+            "slots": 2,
+            "limit": 1,
+            "effects": [
+                {"id": "sample:turbine_boost", "property": "mbf:production_rate", "group": "mbf:additive",
+                 "value": 0.3, "electricity": "scale"}
+            ],
+        },
+        {
             "id": "sample:control",
             "category": "sample:machine",
             "name": "Drive control",

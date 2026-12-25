@@ -25,6 +25,8 @@ void start_installation(const TsmHost&, bool) noexcept;
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;
 std::string building_anchor(const unsigned char*, std::string_view, uint32_t);
+bool module_order_active(const unsigned char*) noexcept;
+const wchar_t* queue_status(const mbf::grid::Site&, const unsigned char*) noexcept;
 } // namespace mbf::native
 
 namespace {
@@ -55,6 +57,11 @@ std::list<std::vector<B>> stageMemory;
 // Native builder settings.
 int kind = 18, stageCount = 1;
 bool noBricks{}, noGrow{}, twoWork{};
+// The machine flag of the last builder call.
+B builderMachines{};
+float machineWear{};
+int flushes{};
+double flushSeconds = -1;
 
 template <class T> void put(B* at, size_t offset, const T& value) {
     std::memcpy(at + offset, &value, sizeof(value));
@@ -92,7 +99,8 @@ void grow(Vector* list, size_t additional) {
     list->capacity = list->first + next.size() * sizeof(Item);
 }
 // Each call returns new stages with work 5.5 and 1 t steel. No spare capacity.
-int native_build(B*, B*, B, B* output) {
+int native_build(B*, B*, B machines, B* output) {
+    builderMachines = machines;
     auto& memory = stageMemory.emplace_back(0x21b8 * static_cast<size_t>(stageCount));
     for (int i = 0; i < stageCount; ++i) {
         auto* stage = memory.data() + 0x21b8 * static_cast<size_t>(i);
@@ -108,6 +116,24 @@ int native_build(B*, B*, B, B* output) {
     return 5;
 }
 void void_stub() {}
+int increases{};
+// The game calculates the ordinary reconstruction amounts again in the live bill.
+void native_increase(B*, B* b) {
+    ++increases;
+    Vector stages, list;
+    std::memcpy(&stages, b + 0x610, sizeof(stages));
+    std::memcpy(&list, reinterpret_cast<B*>(stages.first) + 8, sizeof(list));
+    auto* items = reinterpret_cast<Item*>(list.first);
+    items[0].required = 5.5F;
+    items[1].required = 1;
+}
+float native_machine_wear(B*, B*) {
+    return machineWear;
+}
+void native_wear_flush(B*, B*, double seconds) {
+    ++flushes;
+    flushSeconds = seconds;
+}
 
 size_t emit(size_t at, std::initializer_list<B> bytes) {
     std::memcpy(exe + at, bytes.begin(), bytes.size());
@@ -120,7 +146,9 @@ template <class Fn> void jump(size_t at, Fn target) {
 struct Fixture {
     TsmHost host{};
     std::vector<B> building = std::vector<B>(0x1000), definition = std::vector<B>(0xb00);
-    std::array<B*, 1> buildings{};
+    std::vector<B> office = std::vector<B>(0x1200), officeDefinition = std::vector<B>(0xb00);
+    std::array<B*, 2> buildings{};
+    std::array<B*, 1> links{};
     grid::Site site{"plant", 12, -30};
     B* world{};
     B* object{};
@@ -145,6 +173,10 @@ struct Fixture {
                 *previous = reinterpret_cast<void*>(&native_build);
                 detour = reinterpret_cast<Build>(replacement);
                 jump(0x1c0a30, replacement); // The synthetic start calls this entry.
+            }
+            if (static_cast<B*>(entry) == exe + 0x1c12f0) {
+                *previous = reinterpret_cast<void*>(&native_increase);
+                jump(0x1c12f0, replacement); // The synthetic wear increase calls this entry.
             }
             return 1;
         };
@@ -173,6 +205,13 @@ struct Fixture {
                         0xc8, 0x0e, 0, 0});
         emit(0x1c23df, {0xe8, 0x9c, 0xe4, 0xff, 0xff});
         emit(0x1c2096, {0xe8, 0x65, 0x42, 0x05, 0});
+        // Wear increase: undo the prologue, then jump to the test function.
+        at = emit(0x1c12f0, {0x48, 0x8b, 0xc4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48,
+                             0x83, 0xec, 0x50});
+        at = emit(at, {0x48, 0x83, 0xc4, 0x50, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5f});
+        jump(at, &native_increase);
+        // The call of the wear function at 1C05D0, with a stack frame around it.
+        emit(0x1c05cc, {0x48, 0x83, 0xec, 0x28, 0xe8, 0x1b, 0x0d, 0, 0, 0x48, 0x83, 0xc4, 0x28, 0xc3});
         // Start: the original entry, then set +879 and call the builder at the verified site.
         at = emit(0x1c1a50, {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08, 0x55, 0x56,
                              0x57, 0x41, 0x54});
@@ -200,8 +239,47 @@ struct Fixture {
         put(world, 0x5e4, 1);
         put(world, 0x11bb8, buildings.data());
         put(world, 0x11bc0, buildings.data() + 1);
+        put(world, 0x5cc, 1);
         put(world, 0xc368, labour);
         mbf::native::start_inventory(host);
+    }
+    // The bytes of the native priority. 'wrong' changes one of them.
+    void priority_bindings(bool wrong = false) {
+        emit(0x1c31b0, {0x0f, 0x57, 0xdb, 0x48, 0x85, 0xd2, 0x74, 0x5f, 0x48, 0x8b,
+                        0x82, 0x18, 0x03, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x74, 0x53});
+        emit(0x1c0470, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20,
+                        0x83, 0xb9, 0xe4, 0x05, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xda});
+        emit(0x15ec34, {0x41, 0x80, 0xbd, 0xbc, 0x11, 0x00, 0x00, 0x00});
+        emit(0x15ec3e, {0x41, 0x0f, 0x2f, 0xad, 0x54, 0x0e, 0x00, 0x00});
+        emit(0x15ec4d, {0x41, 0x80, 0xbd, 0xbd, 0x11, 0x00, 0x00, 0x00});
+        emit(0x15ec5b, {0xf3, 0x41, 0x0f, 0x10, 0x85, 0x50, 0x0e, 0x00, 0x00});
+        emit(0x15f73f, {0xf3, 0x0f, 0x58, 0x86, 0xc0, 0x0f, 0x00, 0x00});
+        emit(0x1622f0,
+             {0x48, 0x83, 0xec, 0x28, 0x4c, 0x8b, 0xd2, 0x45, 0x32, static_cast<B>(wrong ? 0 : 0xdb)});
+    }
+    // A finished construction office that wants worn buildings. The world has two buildings.
+    void add_office() {
+        officeDefinition[0] = 'o';
+        put(officeDefinition.data(), 0x368, 0xcU);
+        auto* o = office.data();
+        put(o, 0, 1U);
+        put(o, 0x318, officeDefinition.data());
+        put(o, 0x604, 1.0F);
+        put(o, 0xfc0, 10.0F);
+        put(o, 0xe50, 0.3F);
+        put(o, 0xe54, 0.3F);
+        buildings[1] = o;
+        put(world, 0x11bc0, buildings.data() + 2);
+    }
+    void link_office(bool linked) {
+        links[0] = office.data();
+        const auto first = reinterpret_cast<uintptr_t>(links.data());
+        const auto end = first + (linked ? sizeof(B*) : 0);
+        put(object, 0x880, Vector{first, end, first + sizeof(B*)});
+    }
+    // The game starts a job with the machine replacement flag.
+    void machine_start() {
+        emit(0x1c1ae7 + 18, {0x41, 0xb0, 0x01});
     }
     // One installed boiler. Full wear adds a quarter of its installation cost.
     void equipment() {
@@ -228,6 +306,9 @@ struct Fixture {
         Vector output;
         const int days = detour(from ? from : world, object, machines, reinterpret_cast<B*>(&output));
         return read(output, days);
+    }
+    void increase_wear() {
+        reinterpret_cast<void (*)(B*, B*)>(exe + 0x1c05cc)(world, object);
     }
     std::pair<int, std::vector<Item>> start() {
         reinterpret_cast<Start>(exe + 0x1c1a50)(world, object, 0, 1);
@@ -263,6 +344,10 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     CHECK(f.start().second == repaired());
     CHECK(count("MBF repair cost id=0 wear=0.5 modules=1 workdays=+1 steel=+0.25t bricks=+0.5t") == 1);
     CHECK(count("\n") == 1);
+
+    // An ordinary reconstruction keeps the native behaviour after a wear increase.
+    f.increase_wear();
+    CHECK(increases == 1);
 
     // Each rejected or unrelated call keeps the native bill and return value.
     const auto unchanged = [&](std::pair<int, std::vector<Item>> result) {
@@ -305,16 +390,114 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     put(f.object, 0x879, static_cast<B>(0));
     const auto anchor = mbf::native::building_anchor(f.object, "plant", 7);
     REQUIRE(grid::change(*grid::view(f.site, 7, anchor), 1, "test:boiler"));
-    CHECK(f.preview().second == repaired()); // A queued module does not count.
+    CHECK(f.preview().second == repaired());                 // A queued module does not count.
+    CHECK_FALSE(mbf::native::module_order_active(f.object)); // Queued, not active.
     lines.clear();
     mbf::native::service_installation(1000);
     CHECK(count("MBF installation started") == 1);
     CHECK(count("MBF repair cost") == 0);
+    CHECK(mbf::native::module_order_active(f.object));
     Vector output;
     std::memcpy(&output, f.object + 0x610, sizeof(output));
     CHECK(f.read(output, 0).second == std::vector<Item>{{labour, 0, 8},
                                                         {reinterpret_cast<uintptr_t>(steel.data()), 0, 2},
                                                         {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}});
+
+    // The game starts the active order again. The module bill and the supplied amounts stay.
+    Vector live;
+    std::memcpy(&live, reinterpret_cast<B*>(output.first) + 8, sizeof(live));
+    auto* items = reinterpret_cast<Item*>(live.first);
+    items[0].supplied = 3;
+    items[1].supplied = 1;
+    lines.clear();
+    CHECK(f.start().second == std::vector<Item>{{labour, 3, 8},
+                                                {reinterpret_cast<uintptr_t>(steel.data()), 1, 2},
+                                                {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}});
+    CHECK(mbf::native::module_order_active(f.object));
+    CHECK(count("MBF installation bill kept") == 1);
+    CHECK(count("supplied work=3") == 1);
+    CHECK(count("MBF installation restart callers") == 1);
+    CHECK(count("MBF repair cost") == 0);
+    mbf::native::service_installation(2000);
+    CHECK(count("MBF installation stopped") == 0);
+    CHECK(mbf::native::module_order_active(f.object));
+
+    // A wear increase keeps the module bill and the supplied amounts.
+    const std::vector<Item> suppliedBill{{labour, 3, 8},
+                                         {reinterpret_cast<uintptr_t>(steel.data()), 1, 2},
+                                         {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}};
+    const auto liveBill = [&] {
+        Vector stages;
+        std::memcpy(&stages, f.object + 0x610, sizeof(stages));
+        return f.read(stages, 0).second;
+    };
+    lines.clear();
+    increases = 0;
+    f.increase_wear();
+    f.increase_wear();
+    CHECK(increases == 0);
+    CHECK(liveBill() == suppliedBill);
+    mbf::native::service_installation(2500);
+    CHECK(mbf::native::module_order_active(f.object));
+    CHECK(count("MBF installation bill kept after wear increase module=test:boiler id=0") == 1);
+    CHECK(count("\n") == 1);
+
+    // A cancelled order stops one time. The next start is an ordinary reconstruction.
+    put(f.object, 0x879, static_cast<B>(0));
+    mbf::native::service_installation(3000);
+    CHECK(count("MBF installation lost") == 1);
+    CHECK(count("MBF installation stopped") == 1);
+    CHECK_FALSE(mbf::native::module_order_active(f.object));
+    CHECK(f.start().second == repaired());
+    // The order is gone. The native function runs.
+    f.increase_wear();
+    CHECK(increases == 1);
+
+    // A new building has zero wear. The order waits five seconds, then starts.
+    const std::vector<Item> moduleBill{{labour, 0, 8},
+                                       {reinterpret_cast<uintptr_t>(steel.data()), 0, 2},
+                                       {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}};
+    const auto queue = [&](double deferred) {
+        put(f.object, 0x879, static_cast<B>(0));
+        put(f.object, 0xec8, 0.);
+        put(f.object, 0xeb8, deferred);
+        REQUIRE(grid::change(*grid::view(f.site, 7, anchor), 1, "test:boiler"));
+        lines.clear();
+    };
+    const auto installed = [&] {
+        Vector stages;
+        std::memcpy(&stages, f.object + 0x610, sizeof(stages));
+        return f.read(stages, 0).second;
+    };
+    queue(0);
+    mbf::native::service_installation(4000);
+    mbf::native::service_installation(8750);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(count("MBF installation waits for wear id=0 module=test:boiler") == 1);
+    CHECK(count("\n") == 1);
+    CHECK_FALSE(mbf::native::module_order_active(f.object));
+    mbf::native::service_installation(9000);
+    CHECK(count("MBF installation started") == 1);
+    CHECK(count("MBF installation starts at zero wear id=0") == 1);
+    CHECK(installed() == moduleBill);
+    CHECK(mbf::native::module_order_active(f.object));
+
+    // Cancel. Then deferred wear starts the next order at the first service call.
+    put(f.object, 0x879, static_cast<B>(0));
+    mbf::native::service_installation(10000);
+    CHECK(count("MBF installation stopped") == 1);
+    queue(.25);
+    mbf::native::service_installation(11000);
+    CHECK(count("MBF installation started") == 1);
+    CHECK(count("zero wear") == 0);
+    CHECK(count("waits for wear") == 0);
+    CHECK(installed() == moduleBill);
+    CHECK(mbf::native::module_order_active(f.object));
+    double wear{}, deferred{};
+    std::memcpy(&wear, f.object + 0xec8, sizeof(wear));
+    std::memcpy(&deferred, f.object + 0xeb8, sizeof(deferred));
+    CHECK(wear == 0); // The service never writes wear.
+    CHECK(deferred == .25);
 }
 
 // Runs in its own process: module construction is off.
@@ -328,4 +511,160 @@ TEST_CASE("The repair cost works without module construction", "[.off]") {
     CHECK(count("MBF installation office search") == 0);
     CHECK(f.preview().second == repaired());
     CHECK(f.start().second == repaired());
+}
+
+namespace {
+std::wstring status_text(Fixture& f) {
+    const auto* text = mbf::native::queue_status(f.site, f.object);
+    return text ? text : L"";
+}
+std::string anchor_of(Fixture& f) {
+    return mbf::native::building_anchor(f.object, "plant", 7);
+}
+size_t orders(Fixture& f) {
+    return grid::queue(f.site).size();
+}
+} // namespace
+
+// Runs in its own process: the priority bindings are correct.
+TEST_CASE("Native reconstruction and machine replacement go before a queued module", "[.priority]") {
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.priority_bindings();
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(detour);
+    CHECK(count("MBF native priority ready") == 1);
+    jump(0x1c31b0, &native_machine_wear);
+    jump(0x1c0470, &native_wear_flush);
+    f.add_office();
+    auto* office = f.office.data();
+    const auto view = [&] { return grid::view(f.site, 7, anchor_of(f)); };
+    const auto stop = [&] {
+        put(f.object, 0x879, static_cast<B>(0));
+        uint64_t next = 0;
+        while (auto ticket = grid::installation(f.site)) {
+            REQUIRE(grid::abandon(*ticket));
+            REQUIRE(++next < 10);
+        }
+    };
+    uint64_t now = 1000;
+    const auto tick = [&](float timer) {
+        put(office, 0xfc0, timer);
+        mbf::native::service_installation(now += 1000);
+    };
+    REQUIRE(grid::change(*view(), 1, "test:boiler"));
+    REQUIRE(grid::change(*view(), 2, "test:boiler"));
+    lines.clear();
+    tick(10);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(count("MBF installation hold id=0 for building reconstruction") == 1);
+    CHECK(status_text(f) == L"Waiting for building reconstruction.");
+
+    // A busy building waits. The queue stays.
+    f.link_office(true);
+    tick(11);
+    f.link_office(false);
+    put(f.object, 0x879, static_cast<B>(1));
+    tick(12);
+    CHECK(status_text(f) == L"Native job in progress.");
+    put(f.object, 0x879, static_cast<B>(0));
+    put(f.world, 0x5e4, 0);
+    tick(13);
+    CHECK(status_text(f) == L"Maintenance is off.");
+    put(f.world, 0x5e4, 1);
+    put(f.object, 0x604, 0.5F);
+    tick(13);
+    put(f.object, 0x604, 1.0F);
+    CHECK(count("MBF installation stopped") == 0);
+    CHECK(orders(f) == 2);
+
+    // The office scans and takes no job. The module starts.
+    tick(14);
+    CHECK(count("MBF installation started") == 0);
+    tick(1);
+    CHECK(count("MBF installation hold ends id=0") == 1);
+    CHECK(count("at the time limit") == 0);
+    CHECK(count("MBF installation started id=0 slot=1") == 1);
+    CHECK(status_text(f).empty());
+    CHECK(flushes == 0);
+
+    // Only the started order stops. The next one waits for machine replacement.
+    put(office, 0x11bd, static_cast<B>(1));
+    machineWear = 0.5F;
+    put(f.object, 0xec8, 0.);
+    put(f.object, 0xeb8, .25);
+    put(f.object, 0x879, static_cast<B>(0));
+    lines.clear();
+    tick(2);
+    CHECK(count("MBF installation stopped") == 1);
+    CHECK(orders(f) == 1);
+    tick(3);
+    CHECK(count("for machine replacement") == 1);
+    CHECK(status_text(f) == L"Waiting for machine replacement.");
+    CHECK(flushes == 1);
+    CHECK(flushSeconds == 0);
+    put(f.object, 0xec8, .5);
+
+    // The time limit. A paused game does not count.
+    put(f.world, 0x5cc, 0);
+    for (int i = 0; i < 300; ++i)
+        tick(3);
+    CHECK(count("MBF installation started") == 0);
+    put(f.world, 0x5cc, 1);
+    for (int i = 0; i < 230; ++i)
+        tick(3);
+    CHECK(count("MBF installation started") == 0);
+    for (int i = 0; i < 15; ++i)
+        tick(3);
+    CHECK(count("MBF installation hold ends id=0 at the time limit") == 1);
+    CHECK(count("MBF installation started") == 1);
+    stop();
+
+    // Machine replacement changes to reconstruction only with a queue and a waiting office.
+    f.machine_start();
+    put(office, 0x11bd, static_cast<B>(0));
+    f.link_office(true);
+    lines.clear();
+    f.start();
+    CHECK(builderMachines == 1); // No queue.
+    REQUIRE(grid::change(*view(), 1, "test:boiler"));
+    f.link_office(false);
+    f.start();
+    CHECK(builderMachines == 1); // The player button has no office.
+    f.link_office(true);
+    put(office, 0xe50, 0.9F);
+    f.start();
+    CHECK(builderMachines == 1); // The office waits only for the machines.
+    put(office, 0xe50, 0.3F);
+    CHECK(count("Reconstruction goes before") == 0);
+    CHECK(f.start().second == repaired());
+    CHECK(builderMachines == 0);
+    CHECK(count("MBF installation priority id=0") == 1);
+}
+
+// Runs in its own process: one priority binding is wrong.
+TEST_CASE("A wrong priority binding disables only the priority", "[.nopriority]") {
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.priority_bindings(true);
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(detour);
+    CHECK(count("MBF module construction ready") == 1);
+    CHECK(count("MBF native priority disabled") == 1);
+    f.add_office();
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    // A native job still has its turn.
+    put(f.object, 0x879, static_cast<B>(1));
+    mbf::native::service_installation(1000);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(orders(f) == 1);
+    put(f.object, 0x879, static_cast<B>(0));
+    mbf::native::service_installation(2000);
+    CHECK(count("MBF installation started") == 1);
+    f.machine_start();
+    f.link_office(true);
+    f.start();
+    CHECK(builderMachines == 1);
 }

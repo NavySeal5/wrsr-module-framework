@@ -84,10 +84,11 @@ Use a disposable republic.
    Gaps in the display can close. Queue demolition. Check that removal
    stays blocked until the cable is gone.
 
-The test uses the normal grid, installer and removal dialog. Changes
-are immediate and free, even with `ModuleConstruction=1`. No separate
-equipment record, construction bill, waste or Heating Rework registration
-is necessary.
+The test uses the normal grid, installer and removal dialog. With
+`ModuleConstruction=1`, an installation has a
+[construction cost](connection-types.md#construction-cost). Set
+`ModuleConstruction=0` for immediate steps in this test. Removal is immediate.
+No equipment record, waste or Heating Rework registration is necessary.
 
 Look for `MBF transformer test ready` in the loader log. A successful
 change logs `MBF transformer test verified` and the module ID

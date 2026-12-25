@@ -2,6 +2,11 @@
   // Storage for fluids, gravel goods (conveyor) and dry bulk. All spots are module spots.
   "format": 1,
   "moduleSlots": 9,
+  // PIPE_OUTPUT has its own bill. CONVEYOR_INPUT is free. The other types use the defaults.
+  "connectionCosts": {
+    "PIPE_OUTPUT": { "workdays": 5, "materials": { "steel": 1 } },
+    "CONVEYOR_INPUT": "FREE"
+  },
   "connections": [
     // The four fluid positions come from the stock oil storage.
     { "id": "pipe_in_south", "accepts": ["PIPE_INPUT"],

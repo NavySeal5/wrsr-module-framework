@@ -1,5 +1,5 @@
 #include "profiles.hpp"
-#include "jsonc_reader.hpp"
+#include "bill_reader.hpp"
 #include "transformer.hpp"
 #include <algorithm>
 #include <map>
@@ -8,6 +8,7 @@
 
 namespace mbf {
 namespace {
+using jsonc::bill;
 using jsonc::Reader;
 
 // The module window accepts printable ASCII only.
@@ -42,39 +43,6 @@ std::string asset_name(Reader& reader) {
     if (!vanilla && !transformer::workshop_asset(name))
         reader.error_at(at, "Expected a game asset name or <item>/<folder> of at most 63 bytes");
     return name;
-}
-
-// Check the range before the conversion to float. The recipe rules check the name.
-float quantity(Reader& reader) {
-    const auto at = reader.position();
-    const auto n = reader.number();
-    if (!(n > 0 && n <= 1000000 && static_cast<float>(n) > 0))
-        reader.error_at(at, "Expected a positive number of at most 1000000");
-    return static_cast<float>(n);
-}
-
-grid::Recipe bill(Reader& reader) {
-    const auto start = reader.position();
-    grid::Recipe recipe;
-    reader.object([&](const std::string& field, std::size_t key) {
-        if (field == "workdays")
-            recipe.days = quantity(reader);
-        else if (field == "materials") {
-            reader.object([&](const std::string& name, std::size_t at) {
-                const grid::Material material{name, quantity(reader)};
-                try {
-                    grid::check_recipe({1, {material}});
-                } catch (const std::invalid_argument&) {
-                    reader.error_at(at, "Unknown material");
-                }
-                recipe.materials.push_back(material);
-            });
-        } else
-            reader.error_at(key, "Unknown bill property");
-    });
-    if (recipe.days == 0)
-        reader.error_at(start, "A bill requires workdays");
-    return recipe;
 }
 
 InitialModules initial_modules(Reader& reader) {
@@ -119,6 +87,24 @@ ProfileGroup group(Reader& reader) {
     return result;
 }
 
+ProfileReplacement replacement_entry(Reader& reader) {
+    const auto start = reader.position();
+    ProfileReplacement result;
+    result.location = reader.location(start);
+    result.position = start;
+    reader.object([&](const std::string& field, std::size_t key) {
+        if (field == "equipment")
+            result.equipment = reader.id();
+        else if (field == "bill")
+            result.bill = bill(reader);
+        else
+            reader.error_at(key, "Unknown replacement property");
+    });
+    if (result.equipment.empty() || !result.bill)
+        reader.error_at(start, "A replacement requires equipment and bill");
+    return result;
+}
+
 ProfileModule module_entry(Reader& reader) {
     const auto start = reader.position();
     ProfileModule result;
@@ -138,11 +124,26 @@ ProfileModule module_entry(Reader& reader) {
                 reader.error_at(key, "Empty effects");
         } else if (field == "bill")
             result.bill = bill(reader);
-        else
+        else if (field == "replacements") {
+            reader.array([&] {
+                if (result.replacements.size() == 127)
+                    reader.fail("More than 127 replacements");
+                result.replacements.push_back(replacement_entry(reader));
+            });
+            if (result.replacements.empty())
+                reader.error_at(key, "Empty replacements");
+        } else
             reader.error_at(key, "Unknown module property");
     });
     if (result.equipment.empty() || result.details.empty())
         reader.error_at(start, "A module requires equipment and details");
+    Names old;
+    for (const auto& item : result.replacements) {
+        if (item.equipment == result.equipment)
+            reader.error_at(item.position, "A module cannot replace itself");
+        if (!old.insert(item.equipment).second)
+            reader.error_at(item.position, "Duplicate replacement");
+    }
     return result;
 }
 
@@ -179,6 +180,10 @@ BuildingProfile profile(Reader& reader) {
     });
     if (result.asset.empty() || result.groups.empty() || result.modules.empty())
         reader.error_at(start, "A profile requires asset, groups and modules");
+    for (const auto& m : result.modules)
+        for (const auto& item : m.replacements)
+            if (!equipment.contains(item.equipment))
+                reader.error_at(item.position, "The old module is not in the module list");
     return result;
 }
 
@@ -299,6 +304,16 @@ std::vector<std::string> check_profiles(const std::vector<BuildingProfile>& prof
             if (!name.empty() && !printable(name, 35))
                 reject(m.location,
                        "the name of " + m.equipment + " must have at most 35 bytes of printable ASCII text");
+        }
+        // Plugin equipment has no category here. The check occurs when the plugin has registered.
+        for (const auto& m : item.modules) {
+            const auto* definition = catalog.find(m.equipment);
+            for (const auto& entry : m.replacements) {
+                const auto* old = catalog.find(entry.equipment);
+                if (definition && old && definition->category != old->category)
+                    reject(entry.location,
+                           entry.equipment + " belongs to a different category than " + m.equipment);
+            }
         }
         bool complete = true;
         for (const auto& g : item.groups) {

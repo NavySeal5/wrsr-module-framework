@@ -14,6 +14,33 @@ The standard plant starts with two standard coal boilers, four boiler slots and 
 The grid has four columns. Each cell measures 132 by 66 game units. The pitch is 140 by 72 units.
 The game scale applies to the grid. Removal keeps the other modules in their slots.
 
+## Replace a module
+
+You can replace an installed module with another module of the same slot group. There are no levels.
+
+- Select the module card or its corner icon. Select **Replace**. The installer window opens for this module. Select a module and then **Replace**. The window shows the waste of the old module.
+- The new module starts at the first cell of the old module. A larger module needs free cells after the old module. It never moves to a different cell.
+- The rules for a new choice apply without the old module. You cannot replace a module if another installed or ordered module then loses a dependency. The window shows `Required by` and a name.
+- With `ModuleConstruction=1`, the replacement is a queued order. The old module stays installed and active until the order is complete. A cancelled order changes nothing. While the order waits, its cells take no other order.
+- The old module goes to the bin with its removal recipe at the exchange. If the bin does not accept it, nothing changes. A completed order tries again.
+- While the building has an order, you cannot remove a module. You can replace other modules.
+- A profile can give a separate bill for a pair of old and new module. Else the usual bill of the new module applies.
+
+A simulation with a linked inventory must register `MbfReplacementApi` in [grid.h](../include/mbf/grid.h). Get it with `mbfReplacement(api)` and call `configureReplacement` for each asset. The callback replaces one unit with one inventory change that has the serial of the old item. Without the callback, a linked inventory has no replacement. An inventory without a link needs no call. If the old module of a paid order is no longer there, the framework asks the simulation to install the new module with the usual request.
+
+A save with a replacement order uses the order format `MBFI3`. A save without one keeps `MBFI2`. An older framework version cannot load `MBFI3`.
+
+### Owner test for replacement in a disposable republic
+
+1. Set `ModuleConstruction=0` and waste management on. Put a waste bin on a plant. Replace a module. Check the slot, the new module and the waste in the bin.
+2. Fill the bin. Replace a module. The old module must stay.
+3. Replace a one-slot module with a larger module, with and without free cells after it. Then replace a large module with a small module. Select the second cell of the large module.
+4. Set `ModuleConstruction=1`. Order a replacement. Check the overlay, the line `Replacing` and the old module in operation. Cancel the order. Nothing must change.
+5. Order a replacement again. Save and reload while it waits and while it is in progress. Complete it. Check that the bin gets the old module one time.
+6. Keep the bin full at the completion. Check that the order waits. Empty the bin. The exchange must occur.
+7. With Heating Rework, start the trial and replace a boiler. Check that the simulation continues and uses the new boiler. Repeat with a full bin.
+8. Check the popup and the window at two UI scales.
+
 ## Consumer interface
 
 Pass the original v2 service pointer to [mbfGrid](../include/mbf/grid.h).
@@ -40,7 +67,14 @@ Heating Rework supplies two coal boiler types, an efficiency module, a temperatu
 With `ModuleConstruction=1`, the construction office supplies materials and workers.
 Each building can have one order. The grid shows the installed module after completion.
 With `ModuleConstruction=0`, installation is immediate. The efficiency module requires an installed boiler
-at installation. Removing the last boiler leaves existing modules in place.
+at installation. You cannot remove the last boiler while the efficiency module is installed.
+
+You cannot remove a module while another installed module depends on it. The removal dialog shows
+`Required by` and the name of the first such module. Remove that module first. A dependency is a
+`requiredCategory` or an installation requirement that holds before the removal and not after it.
+For example, you can remove one of two modules if one is sufficient. Maximum limits, property conditions,
+`excludes`, inactive modules and requirements that are already broken do not block a removal.
+A change by a simulation through the linked inventory does not use this rule.
 Heating effects require the single-plant trial. The two-plant simulation has no grid link.
 The current asset profile cannot distinguish DLC generations that use the same name.
 
@@ -119,3 +153,12 @@ the namespaces of unregistered modules.
 5. Start the single-plant trial with a compatible layout. Check that the simulation uses the stored counts.
    Change a module, stop the trial and check the layout again.
 6. Repeat with other save plugins absent and present. Check the loader log for each chain.
+
+## Mirrored buildings
+
+The game puts `MIRRORZ_` before the asset name of a mirrored building. The framework tries the full name
+first, then the name without the prefix. One registration thus covers the two buildings. You can also
+register the prefixed name. That registration then has priority for the mirrored building.
+
+Callbacks receive the full name. Pass the full name to `link`, `counts` and the wear reader.
+`reset` with a prefixed name resets the shared profile if the prefixed name has no profile.

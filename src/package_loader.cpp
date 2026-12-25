@@ -121,6 +121,27 @@ void configure(const BuildingProfile& item) {
                : api->installer.configureInstaller(&spec, parts.data(), size, nullptr, info.data());
     if (status != MBF_OK)
         throw std::runtime_error("cannot register the profile of " + item.asset);
+    // Separate bills of replacements. A package profile has no linked simulation.
+    std::vector<std::vector<MbfConstructionMaterial>> swapMaterials;
+    std::vector<MbfReplacementBill> swaps;
+    for (const auto& m : item.modules)
+        for (const auto& entry : m.replacements) {
+            // The reader requires a bill.
+            if (!entry.bill)
+                throw std::logic_error("missing replacement bill");
+            const auto& recipe = *entry.bill;
+            auto& list = swapMaterials.emplace_back();
+            for (const auto& material : recipe.materials)
+                list.push_back({material.name.c_str(), material.tonnes});
+            swaps.push_back({entry.equipment.c_str(), m.equipment.c_str(), recipe.days,
+                             static_cast<std::uint32_t>(list.size()), list.data()});
+        }
+    if (swaps.empty())
+        return;
+    const auto* replacement = mbfReplacement(&equipment_service());
+    if (replacement->configureReplacement(item.asset.c_str(), nullptr,
+                                          static_cast<std::uint32_t>(swaps.size()), swaps.data()) != MBF_OK)
+        throw std::runtime_error("cannot register the replacement bills of " + item.asset);
 }
 } // namespace
 

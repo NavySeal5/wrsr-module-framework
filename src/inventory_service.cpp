@@ -242,9 +242,10 @@ uint32_t apply(uint64_t handle, uint64_t token) noexcept {
             return MBF_STALE;
         }
         const auto ticket = std::move(binding->pending);
-        const auto result =
-            status(binding->panel->apply(*ticket, Confirmation::normal, [handle](const std::string& id) {
-                return grid::deposit_bound(handle, id);
+        const bool replacement = ticket->change().kind != ChangeKind::remove;
+        const auto result = status(binding->panel->apply(
+            *ticket, Confirmation::normal, [handle, replacement](const std::string& id) {
+                return grid::deposit_bound(handle, id, replacement);
             }));
         if (result == MBF_OK)
             grid::sync(handle, binding->panel->inventory(), binding->panel->conditions());

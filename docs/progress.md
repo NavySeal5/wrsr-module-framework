@@ -1,5 +1,295 @@
 # Development log
 
+## Wear increase replaced the module bill, 24 December 2026
+
+Owner result with DLL `077F471B...`: on a worn building, a normal reconstruction replaced the active module job.
+
+- Cause. 1C0470 calls 1C12F0 after a wear increase of one day or more. 1C12F0 calculates the bill of an active job
+  of kind 18 again. It changed the module bill, and the framework stopped the order. The log shows this two times for
+  building 43. This probably also explains the earlier lost orders with an unknown cause.
+- Correction. A hook on 1C12F0 keeps the bill of an active module order. The log shows `bill kept after wear increase`.
+  If the binding is not correct, module construction is disabled. See
+  [Wear during an active order](construction.md#wear-during-an-active-order).
+- Second defect. A boiler order ended with 7.99998 of 8 workdays and was lost. The framework now uses the game limit
+  of 0.9999 for workdays. Materials stay exact.
+- The public interface did not change. Base ec675b4 and Heating Rework fc5c42c or later, with local changes.
+- Offline. `./scripts/verify.ps1` passed 32 of 32. The new wear test failed without the hook.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 43 of 43, with formatting and static analysis.
+  `./scripts/binding-check.ps1` passed. A separate check found the two new patterns in the game file.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 6` passed 134 of 134. It was not built again.
+- Installed at 20:43 while the game was closed. DLL SHA-256
+  `585607BCD55930D5BCD5E40E83EDF5D93ABC43DCD08876D54622DF32DE950086`. The INI did not change.
+  Backup: `build/backup-before-wear-bill-20261224204333`.
+- Known limit. A wear increase during an ordinary reconstruction can remove the extra repair cost of modules.
+- Not tested. No in-game check.
+- Next, the owner does step 10 of the queue test in [construction](construction.md#owner-test-in-a-disposable-republic).
+
+## Replace an installed module, 24 December 2026
+
+Owner decisions: replacement only, without levels. A module can replace any module of the same slot group. The full
+bill of the new module applies, or a separate bill from the author. Without levels, a separate bill belongs to a pair
+of modules. Heating Rework gets the function at the same time. See [Replace a module](building-modules.md#replace-a-module).
+
+- Interface. `mbfReplacement(api)` is an optional tail of construction v1 with `configureReplacement`. The version of
+  the framework is 0.2.0. JSONC profiles have the optional field `replacements` in a module.
+- Order. The old module stays active until the order is complete. The first cell does not change. The new module
+  has a new serial and full condition. A replacement can join the queue. Removal still waits for the queue.
+- Dependencies. A replacement is refused if another module then loses a dependency. The last boiler can now be
+  replaced directly.
+- Waste. The old module goes to the bin one time, at the exchange. With a full bin, a completed order waits and tries
+  again. The inventory service now also puts the old item of a linked replacement in the bin.
+- Save. Only a save with a replacement order uses `MBFI3`. An older DLL cannot load that save.
+- Window. A click on a module card opens the popup with **Replace**, **Remove** and **Cancel**.
+- Base ec675b4 and Heating Rework fc5c42c, both with local changes.
+- Offline. `./scripts/verify.ps1` passed 32 of 32 tests. The four schema scripts passed.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 43 of 43, with formatting and static analysis.
+  `./scripts/binding-check.ps1` passed.
+- Changed tests. In `tests/native_grid.cpp`, the popup title and two button positions are different.
+- Consumer. The Heating Rework `./scripts/verify.ps1 -Full -Preset Release` built against this version and passed
+  132 of 132. This includes the pipe and icon work of other sessions.
+- Installed at 18:51 while the game was closed. DLL SHA-256
+  `077F471B1A3F08797BF61F4F7A06DC89EEADCCAAE038DA446A93E55000829130`. The INI did not change.
+  Backup: `build/backup-before-replacement-20261224185107`.
+- Not tested. No in-game check. No automatic test covers the bin check before a linked replacement with a mock bin,
+  the full path from the window to Heating Rework, or a replacement in a mirrored building.
+- Next, the owner does the
+  [replacement test](building-modules.md#owner-test-for-replacement-in-a-disposable-republic).
+
+## Required modules cannot be removed, 24 December 2026
+
+Owner result with DLL `21210E79...`: the package test works in the game. The log shows 3 profiles, the
+installation of `mbfpkg:boost` and `mbfpkg:control`, and a load without inactive modules.
+
+- Defect found by the owner. The player could remove the boost while the control was installed. The grid
+  checked dependencies only at installation.
+- Owner decision. The player cannot remove a module while another installed module depends on it. This
+  applies to JSONC requirements and to `requiredCategory`. The dialog shows **Required by** and the module.
+- Changed behaviour in Heating Rework. The efficiency module blocks the removal of the last boiler. To
+  exchange that boiler, install the new boiler first. This replaces the earlier rule that the last boiler can go.
+- The public interface did not change. Base ec675b4 and Heating Rework fc5c42c, both with local changes.
+- Offline. `./scripts/verify.ps1` passed 32 of 32 tests. The new test failed on the old code.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 43 of 43, with formatting and static analysis.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 6` ran. The same 8 damaged programs did not
+  start (BAD_COMMAND). No other test failed. The consumer was not built for this change.
+- Installed at 18:08 while the game was closed. DLL SHA-256
+  `C137792499C83C8AF14177C5FAC70754CFCEEEBB7E2E48701555E0C0E3BB8DA9`. The INI did not change.
+  Backup: `build/backup-before-dependency-removal-20261224180839`.
+- Limits. Two modules that depend only on each other can block each other until the player installs another
+  suitable module. No known module does this. `EquipmentPanel` for consumer plugins has no such check.
+- In game. On 25 December 2026 the owner reported that the removal rule works. The report does not name the DLL.
+- Next, the owner does steps 11 to 13 of [the package test](package-scan.md#owner-test-procedure).
+
+## Module installation queue, 24 December 2026
+
+Owner decision: the framework manages one queue for each building. The active job finishes first. Then the
+order is: building reconstruction, machine replacement, queued modules. See
+[Installation queue](construction.md#installation-queue). The public interface did not change.
+
+- Queue. Module orders and connection orders share it. The slots show **Queued N** and a cancel icon.
+  A save keeps the order. Connection orders use the new `MBFC2` part. The framework also reads `MBFC1`.
+- Priority. The game keeps no repair request. Its offices scan each 30 or 90 seconds. The next module waits
+  while an office wants the building and has not scanned. The limit is 240 seconds without pauses.
+  The game starts the job with the higher wear. For a building with a queue, the framework changes
+  machine replacement to reconstruction if the assigned office also wants reconstruction.
+- Changed behaviour. A busy building or disabled maintenance makes an order wait. Before, the order stopped.
+- Base ec675b4 with local changes. The tree also contains the mirrored-building change.
+- Offline. `./scripts/verify.ps1` passed 32 of 32 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 43 of 43, with formatting and static analysis.
+  `./scripts/binding-check.ps1` found 10 of 10 patterns.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 8` passed 123 of 131. The other 8 programs did
+  not start. Their files contain only zeros after an interrupted Heating Rework build at 13:18. Build them
+  and repeat the tests. The consumer was not built for this change.
+- Installed at 13:21 while the game was closed. DLL SHA-256
+  `21210E790A1071D012DC88FEEA5E6E8C56CF6B7924210788BCDB9DAD07DDAFF6`. The INI did not change.
+  Backup: `build/backup-before-module-queue-20261224132141`.
+- Not tested. No in-game check of the queue. No automatic test calls `transformer_view` or
+  `activate_connection`. The cause of the lost orders below is still unknown.
+- Next, the owner does the owner test of the queue.
+
+## Mirrored buildings have a different name, 24 December 2026
+
+Corrected in the code. No in-game check.
+
+- The game makes a second definition for a building and names it `MIRRORZ_` plus the full name, for
+  example `MIRRORZ_3345767237/Smallcov`. The parser at 1267F0 does this. Saves keep the prefixed name.
+- Defect. All framework lookups used the exact name. A mirrored building got no profile, no modules, no
+  effects and no connection spots, unless a plugin registered the prefixed name.
+- Geometry. The game negates local Z of each port position, direction point and attachment point
+  in the list at definition +300 (134B30 to 134C14). It keeps the port order. It exchanges the
+  input and output flags only for one-way ports of kind 1, which the framework does not add.
+- Correction. Profile and production source lookups try the exact name, then the name without the
+  prefix. Registration and duplicate checks stay exact. A mirrored building uses the building file
+  of the usual building with local Z negated. Sites, anchors, saves and callbacks keep the full name.
+- Offline. `./scripts/verify.ps1` passed 32 of 32 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 43 of 43 tests, but the script stopped at the
+  formatting check of `tests/maintenance_turn.cpp`, a file of the parallel queue work. Static analysis
+  of the changed sources passed separately. The entry of the queue work gives the combined result.
+- Combined tree, reported by the queue session: 32 of 32 and 43 of 43, with formatting and static analysis.
+- Consumer. 123 of 131 Heating Rework tests passed. 8 programs did not start, because an interrupted
+  build left damaged files. Run them again after a Heating Rework build.
+- Installed at 13:21 with the queue work. DLL SHA-256 `21210E79...`. The installed hash was checked again.
+- Not tested. No automatic test covers the file search for a mirrored Workshop building.
+- Limit. The inventory scan ignores names of 64 bytes or more. The prefix uses 8 bytes. Thus a usual
+  name of 56 bytes or more does not work when mirrored.
+- Next, the owner places a mirrored test building with connection spots. Compare the markers with the
+  model, install a connection, connect a line, save and load.
+
+## Order overlay on the slot, 24 December 2026
+
+Owner decision: an overlay on the affected slot replaces the buttons on the **Modules** heading.
+A click opens the reconstruction window. See [Order overlay](construction.md#order-overlay-on-the-slot).
+
+- In game, DLL `BD50A0DD...`. The owner reported that the buttons work. The log shows an order funded
+  with rubles and activated at 12:27, and the start of a second order in the same slot at 12:28.
+  The log ended before the second order completed. No restart or lost line was recorded.
+- The framework no longer contains code for funding, prices or cancellation. Two vanilla call sites remain.
+- Offline. `./scripts/verify.ps1` passed 31 of 31 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 40 of 40, with formatting and static analysis.
+  `./scripts/binding-check.ps1` found 2 of 2 patterns.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 8` passed 130 of 130. It was not
+  built again. The public interface did not change.
+- Installed at 12:38 while the game was closed. DLL SHA-256
+  `96AAD5EA3E0BB579DEB4E8361F7F00B2A078E258B12B12EC6CD0AB3D4AAA8488`. The INI did not change.
+  Backup: `build/backup-before-slot-overlay-20261224123809`.
+- Not tested. No automatic test covers the overlay cell of a connection order. The overlay has no
+  in-game check. The zero wear start has no in-game check.
+- Next, the owner does the overlay test.
+
+## Lost and waiting module orders, 24 December 2026
+
+Owner test with DLL `C581B990...`. The first order in building 43 was correct: the buttons
+showed, the ruble funding worked, the order completed and the module activated (12:01).
+
+- Defect 1. The second order started at 12:02:00 and stopped at 12:03:01 with `native order
+  cancelled or changed`. The buttons disappeared. Republic MCP showed an active type 18 job with an
+  ordinary reconstruction bill of 29.9 workdays. The game caller that replaced the bill is not known.
+  Building 44 showed the same result at 11:42.
+- Correction 1. If the game starts an active order again through 1C1A50, the framework keeps the
+  module bill and the supplied amounts. The log shows `bill kept after native restart` and
+  the callers. A lost order writes `MBF installation lost` with the job data.
+- Defect 2. An order stayed queued at zero wear. New wear collects in +EB8 while the building
+  operates. It moves to +EC8 at certain times, for example during a save. The order read only +EC8.
+- Correction 2. The order starts if +EC8 or +EB8 is positive. If both are zero, it starts after
+  5 seconds. The framework does not write the wear.
+- Offline. `./scripts/verify.ps1` passed 31 of 31 tests. The restart test failed with the old code.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 40 of 40, with formatting and static
+  analysis. `./scripts/binding-check.ps1` found 10 of 10 patterns.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 12` passed 129 of 129. It was not
+  built again. The public interface did not change.
+- Installed at 12:19 while the game was closed. DLL SHA-256
+  `BD50A0DD845D7470577044ECF9150C7130FE31C5A312C72E47A6D695F76B3C1D`. The INI did not change.
+  Backup: `build/backup-before-order-fixes-20261224121932`.
+- Pending. No in-game check of the two corrections. Check also the office assignment after a start at
+  zero wear. The game refuses an office until the wear is more than zero.
+- Next, the owner installs two modules, one after the other, in the same building. If an order
+  stops, read the `lost` and `restart callers` lines.
+
+## Order buttons correction, 24 December 2026
+
+The owner saw no buttons on the Modules heading. Game log, 11:38: `order buttons disabled. Native
+binding unavailable`. DLL `A7F897CE...`.
+
+- Cause. The pattern for 7B28D7 in `src/native_actions.cpp` had two wrong bytes. The unit test had
+  the same wrong bytes, thus it passed. The review did not find the error.
+- Corrected. All 10 patterns agree with the game file. The new `./scripts/binding-check.ps1` makes this
+  comparison. The log line now names the call site that fails.
+- Offline. `./scripts/verify.ps1` passed 31 of 31 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 40 of 40 tests, formatting and static analysis.
+- Release DLL SHA-256 `C581B990B6D4DB36A5DF0F6F405D527455401013E7DB24D1D516AD8EFD71707B`.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 12` passed 128 of 128.
+- Installed on 24 December 2026 at 11:53. The game was closed. The INI did not change.
+  The previous DLL is in `build/backup-before-button-fix-20261224115300`.
+- Pending. No in-game check of the buttons.
+- Open question. The boiler order of building 44 started at 11:42:18 and stopped at 11:42:33 with
+  `native order cancelled or changed`. Later the building had an ordinary reconstruction of 29.4
+  workdays. The log does not show if the owner cancelled the order.
+- Next, the owner repeats the button test.
+
+## Construction cost for connection modules, 24 December 2026
+
+Owner decision: the 16 connection modules stay in the framework and have a default
+construction cost. A mod can change it, or make it free and immediate.
+See [Construction cost](connection-types.md#construction-cost).
+
+- `connectionCosts` in `mbf.building.jsonc` has priority over the module ID key in
+  `[ModuleInstallation]`. The default values are estimates. `FREE` and
+  `ModuleConstruction=0` keep the immediate installation.
+- A paid installation uses a construction office. A building can have one order in
+  total. Orders are saved in an `MBFC1` part in front of the grid data. A save without
+  an order does not change. An older DLL cannot load a save with an open connection order.
+- The order buttons of the **Modules** heading also apply to connection orders.
+- Offline. `./scripts/verify.ps1` passed 31 of 31. All 8 building examples passed
+  `mbf_validate --building` and the schema test.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 40 of 40, with formatting
+  and static analysis. The public headers did not change. No consumer build was run.
+- Consumer. The Heating Rework `ctest --test-dir build/Release -j 12` passed 128 of 128 after the
+  merge. The consumer was not built again.
+- Installed while the game was closed. DLL SHA-256
+  A7F897CEBA16C1FC577F735BEE0970DA375475B975CE139FDF210A34DC5E0CE9.
+  Backup: `build/install-backup-20261224112417`. The settings did not change.
+- Pending. No test runs the native code of connection orders. The owner must do the
+  owner test in the same document.
+
+## Order buttons on the Modules heading, 24 December 2026
+
+The owner asked for the vanilla construction buttons on the Modules heading. While a module
+order is active, the heading shows: open reconstruction window, fund with rubles, fund with
+dollars. After funding, cancel contract replaces the two fund buttons.
+See [the buttons](construction.md#buttons-on-the-modules-heading). The public interface did not change.
+
+- Code. `src/native_actions.cpp` draws the buttons. `src/native_canvas.hpp` has the draw helper from
+  `src/native_grid.cpp`. `module_order_active` is in `src/native_installation.cpp`.
+- Rules. Prices, tooltips and limits are those of vanilla. If a vanilla call site is different, only
+  the buttons are disabled.
+- Framework base ec675b4 and Heating Rework base fc5c42c, both with local changes.
+- Offline. `./scripts/verify.ps1` passed 30 of 30 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 39 of 39 tests, formatting and
+  static analysis. The new test uses mock native functions.
+- Consumer. `ctest --test-dir build/Release -j 6` passed 128 of 128. The consumer was not built again.
+- Installed on 24 December 2026 at 11:10. The game was closed. The INI did not change.
+  The previous DLL is in `build/backup-before-order-buttons-20261224111029`.
+  Release DLL SHA-256 `FD95502AAB015B8425158259FEC3846BF8D7ED5CDF12954D9A085A67D65132D6`.
+- Limits. The buttons do not show while the Modules section is collapsed. The UI extender does not
+  call the framework for a collapsed section. The power connection view has no buttons.
+- Pending. No in-game check. Check the tooltips and the button positions first.
+- Next, the owner does [the button test](construction.md#owner-test-in-a-disposable-republic-1).
+
+## Autosave investigation, 24 December 2026
+
+Investigation only. No code change, no build and no installation. The installed DLL was `C581B990...`.
+
+- Passed in the game, folder autosaves. `autosave1` loaded at 12:01:07 with 5 supported buildings and
+  0 inactive records. The game then wrote `autosave2` at 12:03:53. The log shows `inventory saved in autosave2`.
+- Passed offline. The checksum, folder, content digest and timestamps matched in all 19 inventory files,
+  which include `autosave1` to `autosave5`.
+- Native path. The routine at 333975 writes `save/autosave%d` to world +A20 before it calls 450F50 at
+  3339C9, then restores the previous path. Thus a new republic without a manual save also has a valid path.
+- Open defect, ZIP saves. If `AUTOSAVE_TO_ZIP` is not 0, 450F50 changes the path to `terrain_reload`,
+  writes the files there and makes the archive before it returns. No monitored folder changes, so the hook
+  logs `inventory skipped` and the archive has no inventory. Manual ZIP saves use the same flag (+14DEE).
+  This comes from disassembly. No ZIP save was tested in the game. The setting is 0 on the owner's computer.
+- Next, the owner selects a ZIP solution: a warning, or an inventory file for each archive.
+
+## First in-game check of the package scan, 24 December 2026
+
+The owner ran the game with DLL `F3789634...` and `PackageScan=1`. Source: `tesmioloader.log`,
+07:44 to 07:49. The game was still open.
+
+- Passed. The game started with item 9100000036, which has no building. The log has no game error for it.
+- Passed. The scan read 1 package and rejected 0. The commit occurred at the first world
+  initialization, 07:45:08: 3 equipment definitions and 1 profile.
+- Passed. The save `autosave4` loaded at 07:47:19 with 74 buildings, 3 supported and 0 inactive records.
+- Not tested. The log has no module installation, no save and no placeholder.
+- Test package defect. The profile uses `brick_factory`. The log shows build tooltips only for
+  `brick_factory_v2` and `DLC3_brick_factory_small`. A profile applies to one exact asset name, so
+  these two buildings get no package modules.
+- Corrected. `scripts/package-test.ps1` now makes profiles for `brick_factory`, `brick_factory_v2` and
+  `DLC3_brick_factory_small`. `mbf_validate` accepted 3 equipment definitions and 3 profiles.
+  `-Force` replaces an installed test item.
+- Installed on 24 December 2026 with `./scripts/package-test.ps1 -Install -Force`. The game was closed.
+  `mbf_validate` accepted the installed files. They are the same as the build output.
+- Next, the owner repeats the test from step 3 of the owner test procedure.
+
 ## Save protection, JSONC building profiles and package scan, 24 December 2026
 
 The owner approved this order: save protection, building profiles, package scan. The public

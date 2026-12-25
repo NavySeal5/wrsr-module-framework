@@ -1,4 +1,5 @@
 #include "production.hpp"
+#include "mirrored_asset.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -32,7 +33,7 @@ uint32_t Sources::add(const char* asset, MbfProductionQuery query) noexcept {
         const std::lock_guard lock(guard_);
         if (sealed_.load())
             return MBF_DENIED;
-        if (find(asset))
+        if (exact(asset))
             return MBF_DUPLICATE;
         const auto count = count_.load();
         if (count == capacity)
@@ -47,9 +48,15 @@ uint32_t Sources::add(const char* asset, MbfProductionQuery query) noexcept {
     }
 }
 MbfProductionQuery Sources::find(const char* asset) const noexcept {
+    if (!asset)
+        return nullptr;
+    const auto query = exact(asset);
+    return query || !is_mirrored(asset) ? query : exact(base_asset(asset));
+}
+MbfProductionQuery Sources::exact(std::string_view asset) const noexcept {
     const auto count = count_.load(std::memory_order_acquire);
-    for (std::size_t i = 0; asset && i < count; ++i)
-        if (std::strcmp(sources_[i].asset.data(), asset) == 0)
+    for (std::size_t i = 0; i < count; ++i)
+        if (asset == sources_[i].asset.data())
             return sources_[i].query;
     return nullptr;
 }

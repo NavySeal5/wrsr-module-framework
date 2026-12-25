@@ -60,8 +60,20 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `details` | Required in a module. Use 1 to 59 bytes of printable ASCII. |
 | `effects` | Optional. Give one or two texts of 1 to 28 bytes. These texts do not change the game values. Equipment files give the effects. |
 | `bill` | Optional. Give `workdays` and, optionally, `materials` in tonnes. Each number is more than 0 and at most 1,000,000. |
+| `replacements` | Optional nonempty array in a module. Each entry gives the old module in `equipment` and a `bill` for the replacement of the old module with this module. Both fields are required. |
 
 The material names are `steel`, `bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and `ecomponents`.
+
+## Replacement bills
+
+The player can replace an installed module with each other module of the same category. Without `replacements`, the usual bill of the new module applies.
+
+```jsonc
+{"equipment": "sample:turbine", "details": "A larger drive.",
+ "replacements": [{"equipment": "sample:drive", "bill": {"workdays": 2, "materials": {"steel": 0.5}}}]}
+```
+
+The old module must be a different module of the profile with the same category. Give each old module one time.
 
 ## Rules between files
 
@@ -80,6 +92,7 @@ The validator cannot check that an asset exists or that its type is correct. At 
 
 ## In the game
 
+- A mirrored building uses the profile of the usual building. The game puts `MIRRORZ_` before its name. A vanilla building can have a different profile for the mirrored building: use the prefixed name in `asset`.
 - The module name is the `name` of the equipment. Without a name, the framework makes one from the ID, with at most 35 bytes.
 - The limit of each module is the `limit` of the equipment, from 1 to 4,096.
 - Without `effects`, the module window shows `See module details`.

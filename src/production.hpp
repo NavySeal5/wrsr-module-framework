@@ -3,6 +3,7 @@
 #include <atomic>
 #include <mbf/production.h>
 #include <mutex>
+#include <string_view>
 
 namespace mbf::production {
 // Append only registry. Lookups need no lock.
@@ -10,6 +11,7 @@ class Sources {
   public:
     static constexpr std::size_t capacity = 64;
     [[nodiscard]] uint32_t add(const char* asset, MbfProductionQuery query) noexcept;
+    // A mirrored asset without its own source uses the source of its base asset.
     [[nodiscard]] MbfProductionQuery find(const char* asset) const noexcept;
     // Refuse later registrations.
     void seal() noexcept;
@@ -22,6 +24,7 @@ class Sources {
         std::array<char, 128> asset{};
         MbfProductionQuery query{};
     };
+    [[nodiscard]] MbfProductionQuery exact(std::string_view asset) const noexcept;
     std::array<Source, capacity> sources_{};
     std::atomic<std::size_t> count_{};
     std::atomic<bool> sealed_{};

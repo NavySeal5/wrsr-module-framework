@@ -154,6 +154,24 @@ TEST_CASE("A native bill needs all work and each material") {
     CHECK(state() == Status::other);
 }
 
+TEST_CASE("A native bill has the native labour limit and exact materials") {
+    using namespace mbf::native::installation;
+    mbf::grid::Recipe recipe{8, {{"steel", 2}}};
+    Bill bill{{5, 0, 8}, {7, 2, 2}};
+    auto state = [&]() {
+        return inspect(bill, 5, recipe,
+                       [](uintptr_t id, const std::string& name) { return id == 7 && name == "steel"; });
+    };
+    CHECK(state() == Status::working);
+    bill[0].supplied = 7.99998474F;
+    CHECK(state() == Status::finished);
+    bill[0].supplied = 7.99F;
+    CHECK(state() == Status::working);
+    bill[0].supplied = 8;
+    bill[1].supplied = 1.99998474F;
+    CHECK(state() == Status::working);
+}
+
 TEST_CASE("Native funded completion accepts only one currency and the same finished work") {
     using namespace mbf::native::installation;
     const JobKey job{14, 21, 33};

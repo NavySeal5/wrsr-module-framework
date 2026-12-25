@@ -1,3 +1,4 @@
+#include "mirrored_asset.hpp"
 #include "native_section.hpp"
 #include "native_transformer.hpp"
 #include <filesystem>
@@ -89,6 +90,8 @@ const grid::Cell* find(const grid::View& model, unsigned slot) {
     return nullptr;
 }
 bool window(Dialog& d, const grid::Cell& cell) {
+    // The window replaces the module of an installed cell.
+    const bool swap = cell.installed != nullptr;
     const auto screen = ImGui::GetIO().DisplaySize;
     const auto s = (std::min)({screen.x / 960.F, screen.y / 640.F, (std::max)(1.F, screen.y / 1080.F)});
     if (s <= 0)
@@ -108,12 +111,12 @@ bool window(Dialog& d, const grid::Cell& cell) {
     Panel p{ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), s};
     p.box(0, 0, 920, 600, cream);
     p.box(0, 0, 920, 48, red);
-    p.label(18, 10, L"Install a module", IM_COL32_WHITE, 25);
+    p.label(18, 10, swap ? L"Replace " + cell.installed->name : L"Install a module", IM_COL32_WHITE, 25);
     bool keep = !p.button("close", 871, 5, 40, 38, L"X", true, true);
     p.box(0, 48, 920, 46, IM_COL32(251, 228, 199, 255));
     p.label(18, 60,
             d.group + L"    /    Slot " + std::to_wstring(d.number) + L" of " + std::to_wstring(d.capacity));
-    const auto& asset = d.model.site.asset;
+    const auto asset = base_asset(d.model.site.asset);
     std::wstring title(asset.begin(), asset.end());
     std::replace(title.begin(), title.end(), L'_', L' ');
     if (!title.empty() && title.front() >= L'a' && title.front() <= L'z')
@@ -164,18 +167,21 @@ bool window(Dialog& d, const grid::Cell& cell) {
             p.label(316, 259 + delta, part.cost[i]);
         p.label(316, 456 + delta, part.effects[i]);
     }
+    if (swap)
+        p.label(316, 510, L"Old module: " + removal_label(*cell.installed), ink, 17);
     p.box(0, 534, 920, 1, line);
     p.bounded(18, 556,
               d.error          ? L"Change unavailable. Try again."
-              : part.available ? L"Ready to install"
+              : part.available ? (swap ? L"Ready to replace" : L"Ready to install")
                                : part.reason,
               !d.error && part.available ? green : red, 19, 590, 40);
     if (p.button("cancel", 624, 546, 128, 42, L"Cancel"))
         keep = false;
-    if (p.button("install", 766, 546, 138, 42, L"Install", part.available, true)) {
+    if (p.button("install", 766, 546, 138, 42, swap ? L"Replace" : L"Install", part.available, true)) {
         // A connection building selects the spot in the game view. Without it, the order is automatic.
-        d.error = !(d.model.power && begin_pick(d.model, d.slot, part.id, part.name)) &&
-                  !module_change(d.model, d.slot, part.id);
+        d.error = swap ? !module_replace(d.model, d.slot, part.id)
+                       : !(d.model.power && begin_pick(d.model, d.slot, part.id, part.name)) &&
+                             !module_change(d.model, d.slot, part.id);
         keep = d.error;
     }
     ImGui::PopFont();
@@ -191,10 +197,15 @@ bool open_installer(const TsmHost* host, const grid::View& model, unsigned slot)
             const auto& cell = group.cells[i];
             if (cell.index != slot)
                 continue;
-            if (cell.installed || cell.choices.empty() || (host && !attach_overlay(*host)))
+            // An installed cell has choices only for a replacement.
+            if (cell.choices.empty() || (host && !attach_overlay(*host)))
                 return false;
+            // A large module shows the number of its first cell.
+            auto number = i;
+            while (number && cell.serial && group.cells[number - 1].serial == cell.serial)
+                --number;
             std::lock_guard lock(guard);
-            dialog.emplace(Dialog{model, slot, group.name, i + 1, group.cells.size()});
+            dialog.emplace(Dialog{model, slot, group.name, number + 1, group.cells.size()});
             return true;
         }
     }

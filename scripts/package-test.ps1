@@ -1,16 +1,35 @@
 #requires -Version 7.2
-# Make a private package item. It adds JSONC modules to the vanilla brick factory. No DLL is necessary.
+# Make a private package item. It adds JSONC modules to three brick factories. No DLL is necessary.
+# -Force replaces the files of an installed test item.
 [CmdletBinding()]
-param([string]$Media = 'D:\SteamLibrary\steamapps\common\SovietRepublic\media_soviet', [switch]$Install)
+param([string]$Media = 'D:\SteamLibrary\steamapps\common\SovietRepublic\media_soviet', [switch]$Install, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 if ($Install -and (Get-Process SOVIET64 -ErrorAction SilentlyContinue)) { throw 'Close the game first.' }
 $id = '9100000036'
 $root = if ($Install) { Join-Path $Media 'workshop_wip' } else { Join-Path $PSScriptRoot '../build/package-test' }
 $path = Join-Path $root $id
-if ($Install -and (Test-Path -LiteralPath $path)) { throw "Item $id already exists. Keep the existing files." }
-$stock = Join-Path $Media 'buildings_types/brick_factory.ini'
-if (!(Test-Path -LiteralPath $stock -PathType Leaf)) { throw "Missing $stock" }
-if ((Get-Content -Raw -LiteralPath $stock) -notmatch '(?m)^\$TYPE_FACTORY\s*$') { throw 'Check the stock brick factory.' }
+if ($Install -and (Test-Path -LiteralPath $path)) {
+    if (!$Force) { throw "Item $id already exists. Use -Force to replace the test files." }
+    $old = Join-Path $path 'mbf/manifest.jsonc'
+    if (!(Test-Path -LiteralPath $old) -or (Get-Content -Raw -LiteralPath $old) -notmatch '"id": "mbfpkg"') {
+        throw "Item $id is not the test package. Keep the existing files."
+    }
+}
+# Asset name in the game and its definition file.
+$assets = [ordered]@{
+    'brick_factory' = 'buildings_types/brick_factory.ini'
+    'brick_factory_v2' = 'buildings_types/brick_factory_v2.ini'
+    'DLC3_brick_factory_small' = 'dlc3/buildings/brick_factory_small/building.ini'
+}
+foreach ($asset in @($assets.Keys)) {
+    $stock = Join-Path $Media $assets[$asset]
+    if (!(Test-Path -LiteralPath $stock -PathType Leaf)) {
+        # A player can have the game without the DLC.
+        if ($asset -like 'DLC3_*') { Write-Warning "Skip $asset. The DLC is missing."; $assets.Remove($asset); continue }
+        throw "Missing $stock"
+    }
+    if ((Get-Content -Raw -LiteralPath $stock) -notmatch '(?m)^\$TYPE_FACTORY\s*$') { throw "Check the type of $asset." }
+}
 
 $folder = Join-Path $path 'mbf'
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
@@ -42,11 +61,9 @@ New-Item -ItemType Directory -Force -Path $folder | Out-Null
 }
 '@ | Set-Content -LiteralPath "$folder/equipment.jsonc" -Encoding ascii
 # No "type". The framework takes the native type at the first use.
-@'
+$template = @'
 {
-    "version": 1,
-    "profiles": [{
-        "asset": "brick_factory",
+        "asset": "@ASSET@",
         "groups": [{"category": "mbfpkg:line", "label": "Package line", "capacity": 4}],
         "modules": [
             {"equipment": "mbfpkg:boost", "details": "Output +20%. Electricity use goes up.",
@@ -57,9 +74,15 @@ New-Item -ItemType Directory -Force -Path $folder | Out-Null
             {"equipment": "mbfpkg:manual", "details": "Output +10%. Not with the line control.",
              "effects": ["Output +10%", "Electricity unchanged"]}
         ]
-    }]
+    }
+'@
+$profiles = @($assets.Keys | ForEach-Object { $template.Replace('@ASSET@', $_) }) -join ', '
+@"
+{
+    "version": 1,
+    "profiles": [$profiles]
 }
-'@ | Set-Content -LiteralPath "$folder/buildings.jsonc" -Encoding ascii
+"@ | Set-Content -LiteralPath "$folder/buildings.jsonc" -Encoding ascii
 @"
 `$ITEM_ID $id
 `$OWNER_ID 0

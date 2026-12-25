@@ -8,6 +8,7 @@
 #include <fstream>
 #include <imgui.h>
 #include <tesmio_api.h>
+#include <vector>
 #include <windows.h>
 namespace mbf::native {
 void start_inventory(const TsmHost&);
@@ -246,8 +247,11 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
 
     REQUIRE(grid::view(site, 70)->groups[0].cells[1].installed);
     frame(118, 40);
-    frame(360, 119);
-    CHECK(shown(L"Remove Boiler?"));
+    // The module has replacement choices. The title is its name, and the popup has three buttons.
+    frame(426, 119);
+    CHECK(shown(L"Boiler"));
+    CHECK(shown(L"Replace"));
+    CHECK_FALSE(shown(L"Remove Boiler?"));
     CHECK(shown(L"No waste. Management off."));
     put(world + 0x5e0, 2);
     const auto model = grid::view(site, 70);
@@ -258,9 +262,20 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     put(world + 0x5e0, 0);
     CHECK(shown(L"Remove"));
     CHECK(shown(L"Cancel"));
+    // 'Replace' opens the window of the cell. All choices are blocked, and it shows the reasons.
+    frame(118, 40);
+    frame(198, 119);
+    REQUIRE(installer_open());
+    CHECK(state.selected == -1);
+    render(0, 0, false);
+    click(840, 584);
+    CHECK(installer_open());
+    click(680, 584);
+    REQUIRE_FALSE(installer_open());
+    CHECK_FALSE(state.error);
     REQUIRE(grid::view(site, 70)->groups[0].cells[0].installed);
     frame(118, 40);
-    frame(200, 119);
+    frame(312, 119);
     REQUIRE_FALSE(grid::view(site, 70)->groups[0].cells[0].installed);
     CHECK(messages.find("removal without waste module=mock:boiler management=off") != std::string::npos);
     frame(66, 59);
@@ -370,4 +385,305 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
          {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin", "ModularFramework.inventory"})
         fs::remove(slotPath / nameToRemove);
     fs::remove(slotPath);
+}
+
+namespace {
+alignas(4096) Byte overlayImage[0xae9000];
+Byte overlayContext[0x15000], overlayWindow[0x700], overlayBuilding[0x1000];
+int windowsOpened{};
+bool overlayJob{true};
+struct Text {
+    std::wstring value;
+    float x, y;
+};
+std::vector<Text> texts;
+void overlayPrint(void*, void*, float x, float y, unsigned, const wchar_t* format, ...) {
+    va_list args;
+    va_start(args, format);
+    texts.push_back({va_arg(args, const wchar_t*), x, y});
+    va_end(args);
+}
+bool fundingJob(Byte*, Byte*) {
+    return overlayJob;
+}
+void* openWindow(Byte*, int, Byte*, int, int, int, int, const wchar_t*, Byte*) {
+    ++windowsOpened;
+    return nullptr;
+}
+void playSound(Byte*, const char*, bool) {}
+const wchar_t* overlayLabel(void*, int) {
+    return L"Window";
+}
+template <class Fn> void jump(size_t at, Fn target) {
+    const Byte code[]{0xff, 0x25, 0, 0, 0, 0};
+    std::memcpy(overlayImage + at, code, sizeof(code));
+    put(overlayImage + at + 6, target);
+}
+} // namespace
+
+TEST_CASE("The order overlay covers only the ordered cells and opens the window") {
+    DWORD old{};
+    REQUIRE(VirtualProtect(overlayImage, sizeof(overlayImage), PAGE_EXECUTE_READWRITE, &old));
+    auto* base = overlayImage;
+    static TsmHost host{};
+    host.exeBase = base;
+    host.exeSize = sizeof(overlayImage);
+    host.log = quiet;
+    host.readablePtr = [](const void*, size_t) { return 1; };
+    constexpr Byte active[]{0x48, 0x8b, 0xd6, 0xe8, 0x61, 0x01, 0xa1, 0xff, 0x44, 0x0f, 0xb6, 0xf0};
+    constexpr Byte opening[]{0xe8, 0x9d, 0x02, 0xc7, 0xff, 0x4c, 0x89, 0x7c, 0x24, 0x40, 0x4c, 0x89, 0x74,
+                             0x24, 0x38, 0x44, 0x89, 0x74, 0x24, 0x30, 0xc7, 0x44, 0x24, 0x28, 0x21, 0x00,
+                             0x00, 0x00, 0x44, 0x89, 0x74, 0x24, 0x20, 0x45, 0x33, 0xc9, 0x4c, 0x8b, 0xc6,
+                             0x41, 0x8d, 0x51, 0x02, 0x48, 0x8b, 0xcf, 0xe8, 0xff, 0x16, 0xf7, 0xff};
+    std::memcpy(base + 0x7b28d7, active, sizeof(active));
+    std::memcpy(base + 0x7b2bbe, opening, sizeof(opening));
+    jump(0x1c2a40, &fundingJob);
+    jump(0x7242f0, &openWindow);
+    jump(0x422e60, &playSound);
+    put(base + 0x8b1930, &overlayLabel);
+    start_order_actions(host);
+
+    Byte vtable[0x100]{}, texture[16]{};
+    put(texture, vtable);
+    put(
+        vtable + 0x70, +[](void*, unsigned, void*) {});
+    for (auto off : {0xb058, 0xb078, 0xb500, 0xb508})
+        put(overlayContext + off, texture);
+    put(base + 0x8b1940, setPosition);
+    put(base + 0x8b1948, dimensions);
+    put(
+        base + 0x8b1908, +[](void*, void* p) { return p; });
+    put(base + 0x8b18f0, hit);
+    put(
+        base + 0x8b1938, +[](void*, const void*) {});
+    put(
+        base + 0x8b1900, +[](void*, float, float, float, float, float, bool) {});
+    overlayWindow[0x20] = 1;
+    put(overlayContext + 0x5e4, 1);
+    overlayBuilding[0xeb2] = 1;
+
+    const auto& api = equipment_service();
+    const MbfEquipment single{sizeof(MbfEquipment), "over:a", "over:unit", 1};
+    const MbfEquipment wide{sizeof(MbfEquipment), "over:big", "over:unit", 2};
+    REQUIRE(api.registerEquipment(&single) == MBF_OK);
+    REQUIRE(api.registerEquipment(&wide) == MBF_OK);
+    const MbfBuildingGroup group{"over:unit", "Units", 3, 0, nullptr};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 7, "overlay_plant", 1, &group};
+    const MbfGridPart options[]{{single.id, "Small", "Small.", nullptr, 3},
+                                {wide.id, "Big", "Big.", nullptr, 3}};
+    REQUIRE(mbfGrid(&api)->configure(&spec, options, 2, nullptr) == MBF_OK);
+    grid::clear();
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:1"); });
+    grid::enable_installation(true, true);
+    const grid::Site site{"overlay_plant", 1, 1}, other{"overlay_plant", 2, 2};
+    const auto view = [&] { return grid::view(site, 7, "overlay"); };
+    REQUIRE(grid::change(*view(), 1, wide.id));
+    CHECK(view()->queue.at(0).slot == 1);
+    CHECK(view()->queue.at(0).slots == 2);
+
+    WindowState state;
+    // The order line is above the group heading. The cells start at 52.
+    constexpr float emptyCell = 66, first = 206, second = 346, middle = 85;
+    float at = middle;
+    const auto frame = [&](float x, const grid::View& model, const Byte* ordered = overlayBuilding,
+                           bool press = true) {
+        texts.clear();
+        std::memset(overlayContext + 0xd640, 0, 0x100);
+        mx = x;
+        my = at;
+        base[0xa9ef51] = press;
+        windowsOpened = 0;
+        const Controls controls{overlayPrint, nullptr, nullptr, base, &model, nullptr, ordered};
+        float height = 0;
+        draw_grid(controls, overlayContext, overlayWindow, state, 0, height, 1);
+        return height;
+    };
+    const auto labelled = [&](std::wstring_view value) {
+        std::vector<std::pair<float, float>> at;
+        for (const auto& text : texts)
+            if (text.value == value)
+                at.emplace_back(text.x, text.y);
+        return at;
+    };
+    const auto tip = [] { return std::wstring(reinterpret_cast<const wchar_t*>(overlayContext + 0xd640)); };
+
+    // A queued order. The section does not pass the building, and the overlay does not react.
+    for (const Byte* ordered :
+         {static_cast<const Byte*>(nullptr), static_cast<const Byte*>(overlayBuilding)}) {
+        frame(first, *view(), ordered);
+        CHECK(labelled(L"Queued 1") == std::vector<std::pair<float, float>>{{161.F, 93.F}, {301.F, 93.F}});
+        CHECK(labelled(L"1 waiting.").size() == 1);
+        CHECK(labelled(L"In progress").empty());
+        CHECK(windowsOpened == 0);
+        CHECK(tip().empty());
+    }
+
+    // The cancel icon of a waiting order opens the popup. 'Keep' closes it.
+    constexpr float cancelIcon = 140 + 118, iconLine = 66;
+    const auto press = [&](std::wstring_view label, const grid::View& shown) {
+        frame(0, shown, overlayBuilding, false);
+        const auto found = labelled(label);
+        REQUIRE(found.size() == 1);
+        at = found[0].second + 8;
+        frame(found[0].first + 20, shown);
+        at = middle;
+    };
+    const auto ask = [&] {
+        at = iconLine;
+        frame(cancelIcon, *view());
+        at = middle;
+        CHECK(state.cancel == view()->queue.at(0).generation);
+    };
+    ask();
+    frame(0, *view(), overlayBuilding, false);
+    CHECK(labelled(L"Cancel the order for Big?").size() == 1);
+    press(L"Keep", *view());
+    CHECK(state.cancel == 0);
+    CHECK(view()->queue.size() == 1);
+    ask();
+    press(L"Cancel order", *view());
+    CHECK(view()->queue.empty());
+    REQUIRE(grid::change(*view(), 1, wide.id));
+
+    // A popup does not act on a different order.
+    ask();
+    const auto stale = state.cancel;
+    REQUIRE(grid::cancel(site, stale));
+    REQUIRE(grid::change(*view(), 1, wide.id));
+    frame(0, *view(), overlayBuilding, false);
+    CHECK(state.cancel == 0);
+    CHECK(labelled(L"Cancel order").empty());
+
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
+    const auto model = view();
+    const float height = frame(0, *model, overlayBuilding, false);
+    CHECK(labelled(L"In progress") == std::vector<std::pair<float, float>>{{150.F, 93.F}, {290.F, 93.F}});
+    auto plain = *model;
+    plain.queue.at(0).slot = -1;
+    CHECK(frame(0, plain) == height);
+    CHECK(labelled(L"In progress").empty());
+
+    for (const float x : {first, second}) {
+        frame(x, *model);
+        CHECK(windowsOpened == 1);
+        CHECK(tip() == L"Window");
+    }
+    frame(first, *model, overlayBuilding, false);
+    CHECK(windowsOpened == 0);
+    // A free cell stays open for the queue.
+    frame(emptyCell, *model);
+    CHECK(windowsOpened == 0);
+    CHECK(tip().empty());
+    CHECK(installer_open());
+    close_installer();
+    CHECK(state.selected == -1);
+    // No building, or a failed gate.
+    frame(first, *model, nullptr);
+    CHECK(windowsOpened == 0);
+    overlayJob = false;
+    frame(first, *model);
+    CHECK(windowsOpened == 0);
+    CHECK(tip().empty());
+    overlayJob = true;
+
+    const auto unordered = grid::view(other, 7, "other");
+    REQUIRE(open_installer(nullptr, *unordered, 0));
+    frame(first, *model);
+    CHECK(windowsOpened == 0);
+    CHECK(tip().empty());
+    close_installer();
+    frame(first, *model);
+    CHECK(windowsOpened == 1);
+
+    // A module that another module requires has no Remove button.
+    const MbfEquipment follow{sizeof(MbfEquipment), "over:follow", "over:unit", 1};
+    REQUIRE(api.registerEquipment(&follow) == MBF_OK);
+    const MbfBuildingProfile kept{sizeof(MbfBuildingProfile), 7, "kept_plant", 1, &group};
+    const MbfGridPart pair[]{{single.id, "Small", "Small.", nullptr, 3},
+                             {follow.id, "Follow", "Follow.", nullptr, 3}};
+    const MbfInstallation info[]{{single.id, {"Cost", nullptr}, "Slot", nullptr, {"Effect", nullptr}},
+                                 {follow.id, {"Cost", nullptr}, "Slot", "over:unit", {"Effect", nullptr}}};
+    REQUIRE(mbfInstaller(&api)->configureInstaller(&kept, pair, 2, nullptr, info) == MBF_OK);
+    grid::enable_installation(false);
+    const grid::Site keptSite{"kept_plant", 3, 3};
+    const auto keptView = [&] { return grid::view(keptSite, 7, "kept"); };
+    REQUIRE(grid::change(*keptView(), 0, single.id));
+    REQUIRE(grid::change(*keptView(), 1, follow.id));
+    const auto ask_removal = [&](int cell) {
+        frame(0, *keptView(), nullptr, false);
+        state.selected = cell;
+        frame(0, *keptView(), nullptr, false);
+    };
+    ask_removal(0);
+    // With replacement choices, the title is the name of the module.
+    CHECK(labelled(L"Cannot remove Small").empty());
+    CHECK(labelled(L"Replace").size() == 1);
+    CHECK(labelled(L"Required by Follow").size() == 1);
+    CHECK(labelled(L"Remove").empty());
+    CHECK(labelled(L"Cancel").empty());
+    press(L"Close", *keptView());
+    CHECK(state.selected == -1);
+    ask_removal(1);
+    CHECK(labelled(L"Remove Follow?").empty());
+    CHECK(labelled(L"Replace").size() == 1);
+    CHECK(labelled(L"Remove").size() == 1);
+    CHECK(labelled(L"Cancel").size() == 1);
+    state.selected = -1;
+
+    // A replacement through the popup and the window.
+    grid::clear();
+    grid::enable_installation(false);
+    REQUIRE(grid::change(*view(), 0, single.id));
+    REQUIRE(grid::change(*view(), 2, single.id));
+    grid::enable_installation(true, true);
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {960, 640};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int atlasWidth{}, atlasHeight{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &atlasWidth, &atlasHeight);
+    const auto render = [&](float x, float y, bool down) {
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        draw_installer();
+        ImGui::Render();
+    };
+    // The card opens the popup, also without the corner icon.
+    at = 40;
+    frame(40, *view());
+    CHECK(state.selected == 0);
+    at = middle;
+    frame(0, *view(), overlayBuilding, false);
+    press(L"Replace", *view());
+    REQUIRE(installer_open());
+    render(0, 0, false);
+    render(840, 584, false);
+    render(840, 584, true);
+    render(840, 584, false);
+    REQUIRE_FALSE(installer_open());
+    ImGui::DestroyContext(gui);
+    REQUIRE(view()->queue.size() == 1);
+    CHECK(view()->queue.at(0).previous == L"Small");
+    CHECK(view()->queue.at(0).slots == 2);
+    // The overlay covers the installed cell and the cell of the larger module.
+    frame(0, *view(), overlayBuilding, false);
+    CHECK(labelled(L"Queued 1").size() == 2);
+    // Another module can join the queue. Its popup has no 'Remove'.
+    state.selected = 2;
+    frame(0, *view(), overlayBuilding, false);
+    CHECK(labelled(L"Replace").size() == 1);
+    CHECK(labelled(L"Remove").empty());
+    CHECK(labelled(L"Cancel").size() == 1);
+    state.selected = -1;
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
+    frame(0, *view(), overlayBuilding, false);
+    CHECK(labelled(L"Replacing Small with Big.").size() == 1);
+    CHECK(labelled(L"In progress").size() == 2);
+
+    grid::set_recipe_reader(nullptr);
+    grid::enable_installation(false);
+    grid::clear();
 }

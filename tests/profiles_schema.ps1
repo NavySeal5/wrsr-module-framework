@@ -38,6 +38,16 @@ $cases=@(
 foreach($name in 'steel','bricks','boards','prefabpanels','concrete','gravel','asphalt','mcomponents','ecomponents'){
     $cases+=,@("material $name", $true,('{"version":1,"profiles":[{"asset":"a","groups":[{"category":"a:b","label":"B","capacity":1}],"modules":[{"equipment":"a:c","details":"C","bill":{"workdays":1,"materials":{"'+$name+'":1}}}]}]}'))
 }
+function New-Replacement([string]$List){
+    return '{"version":1,"profiles":[{"asset":"a","groups":[{"category":"a:b","label":"B","capacity":1}],"modules":[{"equipment":"a:c","details":"C"},{"equipment":"a:d","details":"D","replacements":'+$List+'}]}]}'
+}
+$old='{"equipment":"a:c","bill":{"workdays":1,"materials":{"steel":1}}}'
+$cases+=,@('replacement', $true,(New-Replacement "[$old]"))
+$cases+=,@('no replacements', $false,(New-Replacement '[]'))
+$cases+=,@('replacement without bill', $false,(New-Replacement '[{"equipment":"a:c"}]'))
+$cases+=,@('replacement without equipment', $false,(New-Replacement '[{"bill":{"workdays":1}}]'))
+$cases+=,@('replacement field', $false,(New-Replacement '[{"equipment":"a:c","bill":{"workdays":1},"level":1}]'))
+$cases+=,@('replacement workdays', $false,(New-Replacement '[{"equipment":"a:c","bill":{"workdays":0}}]'))
 foreach($case in $cases){
     $actual=Test-ProfileExample $case[2]
     if($actual -ne $case[1]){throw "Unexpected schema result for $($case[0])"}

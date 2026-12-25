@@ -77,18 +77,19 @@ If you remove a package that was the only profile of a building, you see no plac
 
 Use a disposable republic. Keep a copy of the current `ModularFramework.ini`.
 
-1. Close the game. Install the new framework DLL. Run `./scripts/package-test.ps1 -Install`. It makes item 9100000036 in `workshop_wip`. The item has no building of its own.
+1. Close the game. Install the new framework DLL. Run `./scripts/package-test.ps1 -Install`. Add `-Force` to replace an installed test item. It makes item 9100000036 in `workshop_wip`. The item has no building of its own.
 2. Set `PackageScan=1`. Start the game. Check that the game accepts the item without a building.
-3. Start or load the disposable republic. Check the log: `packages read accepted=1`, then `package mbfpkg 1.0.0 accepted equipment=3 profiles=1`.
-4. Build a brick factory (`brick_factory`). Open its Modules window. Check the group `Package line` with 4 slots.
+3. Start or load the disposable republic. Check the log: `packages read accepted=1`, then `package mbfpkg 1.0.0 accepted equipment=3 profiles=3`.
+4. Build a brick factory (`brick_factory_v2` or `DLC3_brick_factory_small`). The old asset `brick_factory` also has a profile. Open its Modules window. Check the group `Package line` with 4 slots.
 5. Check the bills. `Package line boost`: 4 workdays, steel 1.5 t, mechanical components 0.2 t. The other two modules: 2 workdays, steel 0.2 t.
 6. Before you install the boost, check the reason of `Package line control`: `Install the line boost first`.
 7. Install the boost, then the control. Check the reason of `Package manual post`: `Conflicts with Package line control`.
-8. Check the production rate and the electricity use against the module texts.
-9. Save and load. Check that the modules stay.
-10. Close the game. Move folder `9100000036` out of `workshop_wip`. Load the save. The brick factory has no Modules window. Check the log line `Inactive modules=` with the owner `mbfpkg`.
-11. Save with a new name. Close the game. Put the folder back. Load that save. Check that the same modules are in the same slots.
-12. To check a placeholder, remove only the `control` entry from the modules in `mbf/buildings.jsonc` and from `mbf/equipment.jsonc`. Load the save. Check the inactive placeholder. Then restore both files.
+8. Open the removal dialog of the boost. Check `Cannot remove Package line boost` and `Required by Package line control`, and no `Remove` button. Remove the control. Check that you can now remove the boost. Then install both again.
+9. Check the production rate and the electricity use against the module texts.
+10. Save and load. Check that the modules stay.
+11. Close the game. Move folder `9100000036` out of `workshop_wip`. Load the save. The brick factory has no Modules window. Check the log line `Inactive modules=` with the owner `mbfpkg`.
+12. Save with a new name. Close the game. Put the folder back. Load that save. Check that the same modules are in the same slots.
+13. To check a placeholder, remove only the `control` entry from the modules in `mbf/buildings.jsonc` and from `mbf/equipment.jsonc`. Load the save. Check the inactive placeholder. Then restore both files.
 
 ## Open points
 

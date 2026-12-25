@@ -1,3 +1,4 @@
+#include "connection_orders.hpp"
 #include "grid.hpp"
 #include "inventory_service.hpp"
 #include "native_transformer.hpp"
@@ -228,7 +229,8 @@ void save_game(Byte* world) {
         dir = slot(native_path());
         before = observe_slots(dir);
         const auto live = anchors();
-        payload = grid::capture(live, other_buildings());
+        const auto others = other_buildings();
+        payload = connections::encode(live, others) + grid::capture(live, others);
     } catch (...) {
         host->log("ModularFramework inventory capture refused");
     }
@@ -401,9 +403,12 @@ void retry_inventory(uint64_t now) noexcept {
     try {
         ScanCounts counts{};
         const auto live = anchors(&counts);
+        stage = "read connection orders";
+        std::string_view payload = queued;
+        auto orders = connections::decode(payload);
         // An order row always belongs to a building. The equipment decoder does not accept order rows.
-        const bool expected =
-            !counts.entries && (queued.starts_with("MBFI") || !save::decode_equipment(queued).empty());
+        const bool expected = !counts.entries && (!orders.empty() || payload.starts_with("MBFI") ||
+                                                  !save::decode_equipment(payload).empty());
         if (counts.unstable || expected) {
             if (!nextCheck)
                 host->log(
@@ -416,7 +421,11 @@ void retry_inventory(uint64_t now) noexcept {
                   "complete=%zu supported=%zu",
                   counts.entries, counts.incomplete, counts.missingDefinition, counts.complete, live.size());
         stage = "restore module grid";
-        grid::restore(queued, live, other_buildings());
+        const auto others = other_buildings();
+        grid::restore(payload, live, others);
+        stage = "restore connection orders";
+        for (const auto& line : connections::restore(std::move(orders), live, others, connection_can_start))
+            host->log("%s", line.c_str());
         const auto idle = grid::inactive();
         host->log("ModularFramework inventory loaded. Inactive modules=%zu buildings=%zu orders=%zu",
                   idle.modules, idle.buildings, idle.orders);

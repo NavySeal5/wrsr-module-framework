@@ -234,6 +234,36 @@ TEST_CASE("Cross checks connect the profile with the equipment rules") {
             "conflict with demo:drive", rules);
 }
 
+TEST_CASE("Replacement bills name another module of the same category") {
+    const auto entry = [](const std::string& old) {
+        return R"({"equipment":")" + old + R"(","bill":{"workdays":2,"materials":{"steel":0.5}}})";
+    };
+    const auto with = [](const std::string& module, const std::string& list) {
+        return change(module_of(module), "}", R"(,"replacements":[)" + list + "]}");
+    };
+    const auto drive = module_of("demo:drive");
+    const auto good = file(group_text, drive + "," + with("demo:control", entry("demo:drive")));
+    const auto result = parse(good);
+    REQUIRE(result[0].modules[1].replacements.size() == 1);
+    CHECK(result[0].modules[1].replacements[0].equipment == "demo:drive");
+    CHECK(result[0].modules[1].replacements[0].bill->days == 2);
+    CHECK(check(good).empty());
+    const auto control = [&](const std::string& list) {
+        return file(group_text, drive + "," + with("demo:control", list));
+    };
+    bad(control(""));
+    bad(control(entry("demo:control")));
+    bad(control(entry("demo:drive") + "," + entry("demo:drive")));
+    bad(control(entry("demo:none")));
+    bad(control(R"({"equipment":"demo:drive"})"));
+    bad(control(R"({"bill":{"workdays":2}})"));
+    bad(control(change(entry("demo:drive"), "}}", "},\"other\":1}")));
+    const auto tools = change(group_text, "demo:machine", "demo:tools");
+    const auto items = catalog(R"(,{"id":"demo:tool","category":"demo:tools","slots":1})");
+    refused(file(group_text + "," + tools, drive + "," + with("demo:tool", entry("demo:drive"))),
+            "different category", items);
+}
+
 TEST_CASE("The module window limits the equipment name") {
     const auto named = [](const std::string& name) {
         return catalog(R"(,{"id":"demo:named","category":"demo:machine","slots":1,"name":")" + name + "\"}");

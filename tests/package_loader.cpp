@@ -4,6 +4,7 @@
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "inventory_service.hpp"
+#include "resource_requests.hpp"
 #include "save_codec.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <mbf/effects.h>
 #include <mbf/grid.h>
+#include <mbf/wear.h>
 
 namespace {
 using namespace mbf;
@@ -197,6 +199,64 @@ TEST_CASE("One incorrect file leaves all registries unchanged") {
     CHECK_FALSE(has_building_profile("multi_asset"));
 }
 
+TEST_CASE("A commit binds the wear of accepted packages only") {
+    const Folder f("wear");
+    const auto machine = std::string(R"(,"wear":{"input":"machine","repairShare":0.5})");
+    const auto item = [&](const std::string& number, const std::string& id, const std::string& extra) {
+        const auto folder = f.roots[0] / number / "mbf";
+        write(folder / "manifest.jsonc", manifest(id, {}, R"("definitions":["equipment.jsonc","b.jsonc"])"));
+        write(folder / "equipment.jsonc", equipment(id + ":a", extra));
+        write(folder / "b.jsonc", equipment(id + ":b", R"(,"wear":{"input":"building"})"));
+        return folder;
+    };
+    item("1", "worn.ok", machine);
+    // The second file fails at the commit. The first file is correct.
+    write(item("2", "worn.bad", machine) / "b.jsonc", equipment("worn.bad:a"));
+    PackageLoader loader;
+    loader.prepare(f.roots, {});
+    CHECK_FALSE(registered("worn.ok:a"));
+    // Nothing is bound before the commit.
+    const auto result = loader.commit();
+    CHECK(ids(*result) == std::vector<std::string>{"worn.ok"});
+    CHECK(grid::bind_wear("worn.ok:a", .5, WearSource::native) == MBF_OK);
+    CHECK(grid::bind_wear("worn.ok:a", .5) == MBF_DUPLICATE);
+    CHECK(grid::bind_wear("worn.ok:a", .25, WearSource::native) == MBF_DUPLICATE);
+    const auto* rules = mbfWearRules(&equipment_service());
+    REQUIRE(rules);
+    CHECK(rules->bindBuilding("worn.ok:a", .5) == MBF_DUPLICATE);
+    CHECK(rules->bindBuilding("worn.ok:b", .25) == MBF_OK);
+    CHECK(rules->bindBuilding("worn.ok:b", .5) == MBF_DUPLICATE);
+    // A rejected package leaves no binding. A first binding with other values is possible.
+    CHECK_FALSE(registered("worn.bad:a"));
+    CHECK(grid::bind_wear("worn.bad:a", .9) == MBF_OK);
+}
+
+TEST_CASE("A commit applies the base production of accepted packages only") {
+    const Folder f("base");
+    const auto item = [&](const std::string& number, const std::string& id, const std::string& asset) {
+        package(f.roots[0], number, id, asset);
+        write(f.roots[0] / number / "mbf" / "buildings.jsonc",
+              buildings(asset, id, module_entry(id + ":a"), R"(,"type":17,"baseProduction":0)"));
+    };
+    item("1", "base.ok", "base_ok_plant");
+    item("2", "base.bad", "base_bad_plant");
+    // This package fails at the commit.
+    write(f.roots[0] / "2" / "mbf" / "equipment.jsonc", equipment("base.bad:other"));
+    PackageLoader loader;
+    // The equipment has no production effect. The base alone needs the hooks.
+    CHECK(loader.prepare(f.roots, {}).production);
+    CHECK_FALSE(grid::has_profile("base_ok_plant"));
+    const auto result = loader.commit();
+    CHECK(ids(*result) == std::vector<std::string>{"base.ok"});
+    CHECK_FALSE(grid::has_profile("base_bad_plant"));
+    grid::clear();
+    const auto value = grid::production({"base_ok_plant", 1, 2}, 17, "a");
+    REQUIRE(value);
+    CHECK(value->amount == 0);
+    CHECK(value->electricity == 0);
+    CHECK_FALSE(grid::production({"base_bad_plant", 1, 2}, 17, "a"));
+}
+
 TEST_CASE("A plugin profile and an earlier package have priority for an asset") {
     const MbfEquipment part{sizeof(MbfEquipment), "dll:a", "dll:unit", 1};
     REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
@@ -377,6 +437,48 @@ TEST_CASE("The loader registers the replacement bills of a package") {
           MBF_DUPLICATE);
     grid::enable_installation(false);
     grid::clear();
+}
+
+std::vector<std::string> requested;
+void collect(const char* name) noexcept {
+    requested.emplace_back(name);
+}
+
+TEST_CASE("The first stage requests the materials of the bills of accepted packages") {
+    const Folder f("materials");
+    const auto folder = f.roots[0] / "1" / "mbf";
+    write(folder / "manifest.jsonc", manifest("mat", {}, both));
+    write(folder / "equipment.jsonc", R"({"version":1,"equipment":[
+      {"id":"mat:a","category":"mat:unit","slots":1},{"id":"mat:b","category":"mat:unit","slots":1}]})");
+    write(folder / "buildings.jsonc",
+          buildings("mat_asset", "mat",
+                    module_entry("mat:a", R"(,"bill":{"workdays":1,"materials":{"mat_bill":1,"steel":1}})") +
+                        "," + module_entry("mat:b", R"(,"replacements":[{"equipment":"mat:a",
+                                     "bill":{"workdays":9,"materials":{"mat_swap":2}}}])"),
+                    R"(,"type":6)"));
+    // A profile without a bill uses the recipe settings.
+    const auto plain = f.roots[0] / "2" / "mbf";
+    write(plain / "manifest.jsonc", manifest("set", {}, both));
+    write(plain / "equipment.jsonc", equipment("set:a"));
+    write(plain / "buildings.jsonc", buildings("set_asset", "set", module_entry("set:a")));
+    // A rejected package requests nothing.
+    const auto bad = f.roots[0] / "3" / "mbf";
+    write(bad / "manifest.jsonc", manifest("bad", needs("missing"), both));
+    write(bad / "equipment.jsonc", equipment("bad:a"));
+    write(bad / "buildings.jsonc",
+          buildings("bad_asset", "bad",
+                    module_entry("bad:a", R"(,"bill":{"workdays":1,"materials":{"mat_bad":1}})")));
+    grid::set_recipe_reader([](const char* id) {
+        return std::string(std::string_view(id) == "set:a" ? "workdays:1,mat_setting:1" : "workdays:1");
+    });
+    resources::set_sink(collect);
+    PackageLoader loader;
+    CHECK(loader.prepare(f.roots, {}).accepted == 2);
+    CHECK_FALSE(registered("mat:a"));
+    std::sort(requested.begin(), requested.end());
+    CHECK(requested == std::vector<std::string>{"mat_bill", "mat_setting", "mat_swap"});
+    resources::set_sink(nullptr);
+    grid::set_recipe_reader(nullptr);
 }
 
 TEST_CASE("Conversion supplies names, limits, texts and bills") {

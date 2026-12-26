@@ -7,6 +7,7 @@
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "local_input.hpp"
+#include "resource_requests.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -71,6 +72,22 @@ std::string readable(std::string_view id) {
     return name;
 }
 
+// The requests close before the commit of the packages.
+void request_materials(const BuildingProfile& item) {
+    const bool billed = std::any_of(item.modules.begin(), item.modules.end(),
+                                    [](const auto& m) { return m.bill.has_value(); });
+    for (const auto& m : item.modules) {
+        // Without a bill in the profile, the recipe setting of the module applies.
+        if (!billed)
+            grid::request_setting(m.equipment);
+        else if (m.bill)
+            resources::request(*m.bill);
+        for (const auto& entry : m.replacements)
+            if (entry.bill)
+                resources::request(*entry.bill);
+    }
+}
+
 // A DLL and a JSONC file use the same configure functions.
 void configure(const BuildingProfile& item) {
     const auto registry = registered_catalog();
@@ -115,10 +132,8 @@ void configure(const BuildingProfile& item) {
                          static_cast<std::uint32_t>(materials[i].size()), materials[i].data()});
     }
     const auto size = static_cast<std::uint32_t>(count);
-    const auto* api = mbfConstruction(&equipment_service());
-    const auto status =
-        billed ? api->configureConstruction(&spec, parts.data(), size, nullptr, info.data(), bills.data())
-               : api->installer.configureInstaller(&spec, parts.data(), size, nullptr, info.data());
+    const auto status = grid::configure_package(&spec, parts.data(), size, info.data(),
+                                                billed ? bills.data() : nullptr, item.baseProduction);
     if (status != MBF_OK)
         throw std::runtime_error("cannot register the profile of " + item.asset);
     // Separate bills of replacements. A package profile has no linked simulation.
@@ -236,12 +251,17 @@ PreparedResult PackageLoader::prepare(std::span<const fs::path> roots, const Nam
             }
             for (const auto& name : manifest.buildings) {
                 const auto part = read_part(folders[index], name);
-                for (auto& item : read_profiles(part.first, part.second))
+                for (auto& item : read_profiles(part.first, part.second)) {
+                    // A base other than 1 needs the hooks also without a production effect.
+                    production = production || item.baseProduction != 1;
                     package.profiles.push_back(std::move(item));
+                }
             }
             check_assets(package.profiles);
             result.production = result.production || production;
             ready.insert(id);
+            for (const auto& item : package.profiles)
+                request_materials(item);
             packages_.push_back(std::move(package));
         } catch (const std::exception& e) {
             reject(manifest.file + ": " + id + ": " + e.what());

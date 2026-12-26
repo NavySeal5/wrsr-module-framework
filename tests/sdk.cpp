@@ -1,11 +1,14 @@
 #include "native_section.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <construction_resources_api.h>
 #include <mbf/api.h>
+#include <mbf/grid.h>
 #include <mbf/production.h>
 #include <mbf/wear.h>
 #include <tesmio_api.h>
 #include <vanilla_ui_extender_api.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -285,4 +288,64 @@ TEST_CASE("The package scan reads local items and waits for the world hook") {
     CHECK(published->findEquipment("sdk.pack:a") == nullptr);
     scanValue = nullptr;
     disabledValue = nullptr;
+}
+
+namespace {
+std::vector<std::string> enabledNames;
+int enable_resource(const char* resource, const char* mod) {
+    if (std::strcmp(mod, "ModularFramework") != 0)
+        return 0;
+    enabledNames.emplace_back(resource);
+    return std::strcmp(resource, "sdk_refused") == 0 ? 0 : 1;
+}
+const ConstructionResourcesApi resourcesApi{sizeof(ConstructionResourcesApi), enable_resource,
+                                            [](const char*) { return 1; }};
+// A consumer plugin registers one building with one material.
+void consumer_building(const char* asset, const char* id, const char* material) {
+    const MbfEquipment part{sizeof(MbfEquipment), id, "sdkres:unit", 1};
+    REQUIRE(published->registerEquipment(&part) == MBF_OK);
+    const MbfBuildingGroup group{"sdkres:unit", "Units", 1, 0, nullptr};
+    const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), 7, asset, 1, &group};
+    const MbfGridPart option{id, "Unit", "Unit", nullptr, 1};
+    const MbfConstructionMaterial item{material, 1};
+    const MbfConstructionBill bill{id, 1, 1, &item};
+    REQUIRE(mbfConstruction(published)->configureConstruction(&profile, &option, 1, nullptr, nullptr,
+                                                              &bill) == MBF_OK);
+}
+} // namespace
+
+TEST_CASE("Start requests the materials of consumers before and after it") {
+    auto host = mock_host();
+    host.consume = [](const char* name, unsigned version) -> const void* {
+        return std::strcmp(name, CONSTRUCTION_RESOURCES_SERVICE) == 0 && version == 1 ? &resourcesApi
+                                                                                      : nullptr;
+    };
+    TsmPluginInfo info{};
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    // This consumer started first. Nothing goes out before Start of the framework.
+    consumer_building("sdk_early", "sdkres:early", "sdk_early");
+    consumer_building("sdk_refuse", "sdkres:refused", "sdk_refused");
+    CHECK(enabledNames.empty());
+    logged.clear();
+    REQUIRE(TsmPluginStart() == 0);
+    CHECK(enabledNames == std::vector<std::string>{"sdk_early", "sdk_refused"});
+    CHECK(logged_text("requested construction resources: sdk_early"));
+    CHECK(logged_text("Construction Resources refused: sdk_refused"));
+    consumer_building("sdk_late", "sdkres:late", "sdk_late");
+    CHECK(enabledNames.back() == "sdk_late");
+    CHECK(logged_text("requested construction resources: sdk_late"));
+}
+
+TEST_CASE("Without Construction Resources one line names the materials") {
+    auto host = mock_host();
+    TsmPluginInfo info{};
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    consumer_building("sdk_alone", "sdkres:alone", "sdk_alone");
+    logged.clear();
+    REQUIRE(TsmPluginStart() == 0);
+    consumer_building("sdk_alone_late", "sdkres:alone_late", "sdk_alone_late");
+    CHECK(std::count_if(logged.begin(), logged.end(), [](const std::string& line) {
+              return line.find("Install or enable Construction Resources") != std::string::npos;
+          }) == 1);
+    CHECK(logged_text("offices cannot deliver: sdk_alone."));
 }

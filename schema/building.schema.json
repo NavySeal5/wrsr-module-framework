@@ -56,18 +56,9 @@
             "workdays": { "$ref": "#/definitions/tonnes" },
             "materials": {
               "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "steel": { "$ref": "#/definitions/tonnes" },
-                "bricks": { "$ref": "#/definitions/tonnes" },
-                "boards": { "$ref": "#/definitions/tonnes" },
-                "prefabpanels": { "$ref": "#/definitions/tonnes" },
-                "concrete": { "$ref": "#/definitions/tonnes" },
-                "gravel": { "$ref": "#/definitions/tonnes" },
-                "asphalt": { "$ref": "#/definitions/tonnes" },
-                "mcomponents": { "$ref": "#/definitions/tonnes" },
-                "ecomponents": { "$ref": "#/definitions/tonnes" }
-              }
+              "maxProperties": 9,
+              "propertyNames": { "pattern": "^(?!(workdays|workers|eletric|heat|vehicles|trains)$)[A-Za-z0-9_.-]{1,31}$" },
+              "additionalProperties": { "$ref": "#/definitions/tonnes" }
             }
           }
         }

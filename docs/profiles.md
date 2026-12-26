@@ -50,6 +50,7 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `profiles` | Required. Give one or more profiles. |
 | `asset` | Required. Give a game asset name with `A-Z`, `a-z`, digits, `_`, `.` and `-`, or a Workshop asset `<item>/<folder>`. Use at most 63 bytes. |
 | `type` | Optional native building type from 0 to 4,294,967,295. Without it, the profile takes the type of the game at its first use. If you give a type that the game does not report, the modules do not show. The log then gives both numbers. |
+| `baseProduction` | Optional number from 0 to 1. The default is 1. It is the value of `mbf:production_rate` before the module effects, for production and for electricity. With 0, a power plant gives no output without modules. See [native application](effects.md#native-application). |
 | `groups` | Required. Give 1 to 32 slot groups. |
 | `category` | Required in a group. Give the slot category ID. Use each category one time in a profile. |
 | `label` | Required in a group. Use 1 to 31 bytes of printable ASCII. |
@@ -62,7 +63,7 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `bill` | Optional. Give `workdays` and, optionally, `materials` in tonnes. Each number is more than 0 and at most 1,000,000. |
 | `replacements` | Optional nonempty array in a module. Each entry gives the old module in `equipment` and a `bill` for the replacement of the old module with this module. Both fields are required. |
 
-The material names are `steel`, `bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and `ecomponents`.
+A bill has at most nine materials. The offices deliver `steel`, `bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and `ecomponents`. Other names, also of mods, are possible. See [other materials](construction.md#other-materials). `mbf_validate` gives a warning for a name that the framework does not know.
 
 ## Replacement bills
 

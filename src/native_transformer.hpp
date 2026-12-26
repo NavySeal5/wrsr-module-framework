@@ -18,6 +18,11 @@ void activate_connection(const grid::Installation&, Byte* building) noexcept;
 // A queued order of a saved file.
 bool connection_can_start(const grid::Installation&) noexcept;
 // Module construction of the game. Defined in native_installation.cpp.
+// True only if the game setting is readable and maintenance is off.
+bool maintenance_off() noexcept;
+// ModuleConstruction is on. It does not depend on the game setting.
+bool construction_enabled() noexcept;
+// True if a change needs a construction order.
 bool construction_requested() noexcept;
 bool construction_available() noexcept;
 // Null if a construction office can work on this building.

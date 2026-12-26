@@ -10,6 +10,8 @@ plant with an empty list of nearby stands. The diagnostic is optional. Keep
 The framework reads the republic's waste management setting when you
 confirm removal. When the setting is off, the module disappears without
 waste. This works even if the building has no bin or the recipe is invalid.
+A linked removal also succeeds for an unknown module, or if the framework
+does not know the building type yet. It does not call the deposit.
 When the setting is on, the confirmation window shows the total in tonnes.
 The framework checks the setting again when a linked removal commits.
 

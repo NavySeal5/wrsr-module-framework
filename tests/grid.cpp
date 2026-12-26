@@ -287,8 +287,66 @@ TEST_CASE("Grid production uses stored, initial and linked inventories") {
     grid::clear();
 }
 
+TEST_CASE("A base production applies before the module effects and while module data is blocked") {
+    auto& api = equipment_service();
+    constexpr char package[] = R"({"version":1,"equipment":[
+{"id":"base:turbine","category":"base:unit","slots":1,"effects":[{"id":"base:turbine_rate",
+ "property":"mbf:production_rate","group":"mbf:flat","value":0.25,"electricity":"scale"}]},
+{"id":"base:plain","category":"base:unit","slots":1}]})";
+    REQUIRE(effect_service().loadEquipment("base", package, sizeof(package) - 1) == MBF_OK);
+    const MbfGridPart parts[]{{"base:turbine", "Turbine", "Turbine", nullptr, 4},
+                              {"base:plain", "Plain", "Plain", nullptr, 4}};
+    const MbfInstallation info[]{{"base:turbine", {"None", nullptr}, "Free slot", nullptr, {"None", nullptr}},
+                                 {"base:plain", {"None", nullptr}, "Free slot", nullptr, {"None", nullptr}}};
+    const MbfBuildingGroup group{"base:unit", "Units", 4, 0, nullptr};
+    const auto add = [&](const char* asset, const MbfGridPart* list, const MbfInstallation* texts,
+                         uint32_t count, double base) {
+        const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), 0x11, asset, 1, &group};
+        return grid::configure_package(&profile, list, count, texts, nullptr, base);
+    };
+    CHECK(add("base_bad", parts, info, 2, -.5) == MBF_INVALID);
+    CHECK(add("base_bad", parts, info, 2, 1.5) == MBF_INVALID);
+    CHECK_FALSE(grid::has_profile("base_bad"));
+    REQUIRE(add("base_zero", parts, info, 2, 0) == MBF_OK);
+    REQUIRE(add("base_one", parts, info, 2, 1) == MBF_OK);
+    // No module of this profile has a production effect.
+    REQUIRE(add("base_plain", parts + 1, info + 1, 1, 0) == MBF_OK);
+    grid::clear();
+    const grid::Site zero{"base_zero", 1, 2}, one{"base_one", 1, 2}, plain{"base_plain", 1, 2};
+    const auto check = [&](const grid::Site& site, double amount, double electricity) {
+        const auto value = grid::production(site, 0x11, "a");
+        REQUIRE(value);
+        CHECK(value->amount == amount);
+        CHECK(value->electricity == electricity);
+    };
+    check(zero, 0, 0);
+    check(one, 1, 1);
+    check(plain, 0, 0);
+    REQUIRE(grid::change(*grid::view(plain, 0x11, "a"), 0, "base:plain"));
+    check(plain, 0, 0);
+    REQUIRE(grid::change(*grid::view(zero, 0x11, "a"), 0, "base:turbine"));
+    check(zero, .25, .25);
+    REQUIRE(grid::change(*grid::view(zero, 0x11, "a"), 1, "base:turbine"));
+    check(zero, .5, .5);
+    REQUIRE(grid::change(*grid::view(zero, 0x11, "a"), 0, {}));
+    REQUIRE(grid::change(*grid::view(zero, 0x11, "a"), 1, {}));
+    check(zero, 0, 0);
+    // Dormant records only.
+    grid::restore(
+        save::encode_equipment(
+            {{"a", Inventory({Installed{1, "gone:pump", "base:unit", 1, "Gone", .25, "0", ""}}, 1)}}),
+        {{zero, "a"}});
+    check(zero, 0, 0);
+    grid::clear(grid::Block::unavailable);
+    check(zero, 0, 0);
+    check(plain, 0, 0);
+    CHECK_FALSE(grid::production(one, 0x11, "a"));
+    CHECK_FALSE(grid::production(zero, 6, "a"));
+    grid::clear();
+}
+
 TEST_CASE("Construction recipes reject invalid quantities and names") {
-    for (auto text : {"steel:1", "workdays:0", "workdays:nan", "workdays:2,steel:inf", "workdays:2,coal:1",
+    for (auto text : {"steel:1", "workdays:0", "workdays:nan", "workdays:2,steel:inf", "workdays:2,heat:1",
                       "workdays:1,steel:-1", "workdays:1,steel:2,steel:3", "workdays:2,workdays:3"})
         REQUIRE_THROWS(grid::parse_recipe(text));
 }
@@ -1657,6 +1715,43 @@ TEST_CASE("Linked replacement uses its own callback and checks the bin first") {
     end_swap();
 }
 
+TEST_CASE("A linked removal without waste management needs no module and no building type") {
+    begin_swap(false);
+    static bool off{};
+    static int calls{};
+    off = false;
+    calls = 0;
+    const auto count = [](const grid::Site&, uint32_t, std::string_view, const grid::Part&) noexcept {
+        ++calls;
+        return false;
+    };
+    grid::set_deposit(count, nullptr, count, []() noexcept { return off; });
+    // The game did not use this profile, so it has no building type.
+    static bool configured{};
+    if (!configured) {
+        const MbfBuildingGroup group{"swap:unit", "Units", 1, 0, nullptr};
+        const MbfGridPart part{"swap:a", "A", "A", nullptr, 1};
+        const MbfInstallation info{"swap:a", {"Cost", nullptr}, "Slot", nullptr, {"Effect", nullptr}};
+        const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), grid::anyType, "swap_unbound", 1,
+                                         &group};
+        const auto* installer = mbfInstaller(&equipment_service());
+        REQUIRE(installer->configureInstaller(&profile, &part, 1, nullptr, &info) == MBF_OK);
+        configured = true;
+    }
+    const Inventory one({Installed{1, "swap:a", "swap:unit", 1, "A"}}, 1);
+    grid::link(swapLinked, 74, one);
+    grid::link({"swap_unbound", 1, 2}, 75, one);
+    (void)swap_view(swapLinked);
+    REQUIRE(grid::bound_type("swap_unbound") == grid::anyType);
+    CHECK_FALSE(grid::deposit_bound(74, "swap:gone"));
+    CHECK_FALSE(grid::deposit_bound(75, "swap:a"));
+    off = true;
+    CHECK(grid::deposit_bound(74, "swap:gone"));
+    CHECK(grid::deposit_bound(75, "swap:a"));
+    CHECK(calls == 0);
+    end_swap();
+}
+
 TEST_CASE("A linked replacement order calls the callback at its completion") {
     begin_swap(true);
     grid::link(swapLinked, 73, Inventory({Installed{1, "swap:a", "swap:unit", 1, "A"}}, 1));
@@ -1717,5 +1812,52 @@ TEST_CASE("Saved replacement orders keep the old module") {
     CHECK(at(0) == "swap:a");
     CHECK(at(1) == "swap:b");
     CHECK(binned.empty());
+    end_swap();
+}
+
+TEST_CASE("Without maintenance each change is free and immediate") {
+    begin_swap(true);
+    grid::enable_installation(true, false); // No construction office binding.
+    const auto paidView = swap_view();
+    CHECK_FALSE(cell_at(paidView, 0).choices.at(0).available);
+    CHECK(cell_at(paidView, 0).choices.at(0).reason == L"Construction unavailable");
+    grid::set_free(true);
+    CHECK_FALSE(grid::current(paidView));
+    CHECK_FALSE(grid::change(paidView, 0, "swap:a"));
+    const auto freeView = swap_view();
+    const auto& choice = cell_at(freeView, 0).choices.at(0);
+    CHECK(choice.available);
+    CHECK(choice.reason.empty());
+    CHECK(choice.requirements.empty());
+    CHECK(choice.cost[0] == L"No materials needed.");
+    CHECK(choice.cost[1] == L"Immediate installation.");
+    // The same value keeps the view.
+    grid::set_free(true);
+    CHECK(grid::current(freeView));
+    REQUIRE(grid::change(freeView, 0, "swap:a"));
+    CHECK_FALSE(grid::installation(swapSite));
+    CHECK(at(0) == "swap:a");
+    // This replacement has a bill.
+    CHECK(why(0, "swap:b").empty());
+    REQUIRE(swap_to(0, "swap:b"));
+    CHECK_FALSE(grid::installation(swapSite));
+    CHECK(at(0) == "swap:b");
+    // With maintenance, a change is a paid order again.
+    grid::enable_installation(true);
+    const auto before = swap_view();
+    grid::set_free(false);
+    CHECK_FALSE(grid::current(before));
+    CHECK_FALSE(cell_at(swap_view(), 1).choices.at(0).requirements.empty());
+    REQUIRE(put(1, "swap:a"));
+    REQUIRE(grid::installation(swapSite));
+    CHECK(at(1).empty());
+    // A load keeps the queued order.
+    const auto saved = grid::capture(swapAnchors);
+    grid::set_free(true);
+    grid::restore(saved, swapAnchors);
+    REQUIRE(grid::installation(swapSite));
+    CHECK(grid::installation(swapSite)->phase == grid::InstallPhase::queued);
+    CHECK(grid::take_dropped().empty());
+    grid::set_free(false);
     end_swap();
 }

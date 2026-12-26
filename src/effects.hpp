@@ -32,7 +32,7 @@ void validate_effects(const Catalog&);
 // True if a plugin registered a property for this namespace.
 [[nodiscard]] bool property_registered(std::string_view owner);
 // Empty if the catalog has no production modifier.
-std::optional<ProductionFactors> production_factors(const Catalog&, const EffectInputs&);
+std::optional<ProductionFactors> production_factors(const Catalog&, const EffectInputs&, double base = 1);
 // Give a linked inventory to the native production hooks.
 void bind_production(uint64_t handle, const char* asset, uint32_t type) noexcept;
 } // namespace mbf

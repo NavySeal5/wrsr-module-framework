@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,6 +15,25 @@
 
 namespace {
 using namespace mbf::local;
+// A name of another mod is valid. A warning helps to find a typing error.
+void check_names(const mbf::grid::Recipe& recipe, std::string_view where) {
+    for (const auto& item : recipe.materials)
+        if (!mbf::grid::is_vanilla_material(item.name))
+            std::cerr << "Warning: " << where << ": unknown material name '" << item.name
+                      << "'. Check the spelling, unless a mod supplies it.\n";
+}
+void check_names(const std::optional<mbf::grid::Recipe>& recipe, std::string_view where) {
+    if (recipe)
+        check_names(*recipe, where);
+}
+void check_names(const std::vector<mbf::BuildingProfile>& profiles) {
+    for (const auto& profile : profiles)
+        for (const auto& m : profile.modules) {
+            check_names(m.bill, m.location);
+            for (const auto& entry : m.replacements)
+                check_names(entry.bill, entry.location);
+        }
+}
 void equipment(const fs::path& file, std::string_view owner, mbf::Catalog& catalog) {
     catalog = mbf::read_definitions(utf8(file), read_input(file), owner, catalog);
 }
@@ -71,6 +91,9 @@ int validate(int argc, wchar_t** argv) {
         for (int i = 2; i < argc; ++i) {
             auto path = local_path(argv[i]);
             auto b = mbf::transformer::read_building(utf8(path), read_input(path));
+            for (const auto& cost : b.typeCosts)
+                check_names(cost, utf8(path));
+            check_names(b.defaultCost, utf8(path));
             std::cout << utf8(path) << "  " << b.spots.size() << " spots, " << b.moduleSlots
                       << " module slots\n";
         }
@@ -85,6 +108,7 @@ int validate(int argc, wchar_t** argv) {
         for (int i = 2; i < argc; ++i)
             buildings(local_path(argv[i]), profiles);
         mbf::check_assets(profiles);
+        check_names(profiles);
         std::cout << "Checked " << profiles.size() << " building profiles.\n";
         std::cout << "Unverified: equipment IDs, categories, capacity and installation rules, package "
                      "dependencies, asset existence and native building types.\n";
@@ -155,6 +179,7 @@ int validate(int argc, wchar_t** argv) {
         profiles.insert(profiles.end(), own.begin(), own.end());
     }
     mbf::check_assets(profiles);
+    check_names(profiles);
     std::cout << "Checked " << catalog.definitions().size() << " equipment definitions.\n";
     if (packages)
         std::cout << "Checked " << profiles.size() << " building profiles.\n";

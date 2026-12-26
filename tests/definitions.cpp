@@ -52,6 +52,36 @@ TEST_CASE("Production effects require an electricity choice") {
                              effect(rate, R"(,"electricity":1)"), effect("a:b", R"(,"electricity":"keep")")})
         CHECK_THROWS_AS(load(json), DefinitionError);
 }
+TEST_CASE("The wear field binds native wear with a repair share") {
+    const auto rule = [](std::string_view more) {
+        return load(package("1", more)).find("demo:one")->rules.repair;
+    };
+    CHECK(rule("").source == WearSource::exempt);
+    CHECK(rule(R"(,"wear":{"input":"machine"})") == RepairRule{WearSource::native, .25});
+    CHECK(rule(R"(,"wear":{"input":"building"})") == RepairRule{WearSource::building, .25});
+    CHECK(rule(R"(,"wear":{"repairShare":0,"input":"machine"})") == RepairRule{WearSource::native, 0});
+    CHECK(rule(R"(,"wear":{"input":"building","repairShare":1,},)") == RepairRule{WearSource::building, 1});
+    for (const auto* bad :
+         {R"(,"wear":{})", R"(,"wear":"machine")", R"(,"wear":{"repairShare":0.5})",
+          R"(,"wear":{"input":"use"})", R"(,"wear":{"input":1})",
+          R"(,"wear":{"input":"machine","share":0.5})", R"(,"wear":{"input":"machine","repairShare":-0.1})",
+          R"(,"wear":{"input":"machine","repairShare":1.1})",
+          R"(,"wear":{"input":"machine","repairShare":1e999})",
+          R"(,"wear":{"input":"machine","repairShare":"1"})",
+          R"(,"wear":{"input":"machine","input":"machine"})",
+          R"(,"wear":{"input":"machine","repairShare":1,"repairShare":1})",
+          R"(,"wear":{"input":"machine"},"wear":{"input":"machine"})"}) {
+        CHECK_THROWS_AS(load(package("1", bad)), DefinitionError);
+    }
+    try {
+        (void)load("{\"version\":1,\"equipment\":[{\"wear\":{\"input\":\"machine\",\n\"share\":1}}]}");
+        FAIL("Invalid package accepted");
+    } catch (const DefinitionError& e) {
+        CHECK(e.line == 2);
+        CHECK(e.column == 1);
+        CHECK(std::string(e.what()) == "parts.jsonc:2:1: Unknown wear field");
+    }
+}
 TEST_CASE("The example controls installation and operation with different rules") {
     std::ifstream input(MBF_DEFINITION_EXAMPLE, std::ios::binary);
     REQUIRE(input.good());

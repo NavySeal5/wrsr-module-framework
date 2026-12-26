@@ -84,7 +84,8 @@ The mod author can add `connectionCosts` to `mbf.building.jsonc`.
   this building without their own key.
 - A value is `"FREE"` or a bill. `"FREE"` means no materials, no workdays and
   immediate installation. A bill has `workdays` and optional `materials`, as in
-  [building profiles](profiles.md).
+  [building profiles](profiles.md). Materials of other mods are possible. See
+  [other materials](construction.md#other-materials).
 - The loader rejects the file if a key is unknown, a bill is invalid or no spot
   accepts the type.
 
@@ -119,8 +120,10 @@ A building file thus has priority over the player setting.
   changed. It drops all orders if the building is removed.
 - Removal is immediate. There is no refund.
 - A paid type is blocked if a construction office cannot work on the building:
-  the construction functions are not available, the building has no maintenance
-  (for example `$NO_LIFESPAN`) or maintenance is off. A free type stays available.
+  the construction functions are not available or the building has no maintenance
+  (for example `$NO_LIFESPAN`). A free type stays available.
+- If the maintenance setting of the game is off, all types are free and immediate. See
+  [Maintenance off](construction.md#maintenance-off).
 - The order starts immediately if the building has wear. If not, it starts after 5 seconds.
 - The port appears at the selected spot. While the line tool uses the building, a
   complete order waits. If the spot is not free or is gone, the

@@ -267,6 +267,10 @@ TEST_CASE("Framework values give the electricity correction of each caller") {
     fallbackAmount = 0;
     CHECK(tick_amount(sources, object, 3, tickCall + 5, &ratio) == 0);
     CHECK(ratio == 1);
+    // Zero is a value. It also scales the electricity output row of the window.
+    fallbackElectricity = 0;
+    CHECK(shown_list(sources, object, plant.list(0x8C8), plant.output[0].resource)->first->amount == 0);
+    fallbackElectricity = 1.5;
     for (const double bad :
          {-1., 1e300, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
         for (const bool electricity : {false, true}) {

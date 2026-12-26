@@ -2,6 +2,7 @@
 #include "bill_reader.hpp"
 #include "transformer.hpp"
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <stdexcept>
 #include <utility>
@@ -157,7 +158,14 @@ BuildingProfile profile(Reader& reader) {
             result.asset = asset_name(reader);
         else if (field == "type")
             result.type = unsigned_value(reader);
-        else if (field == "groups") {
+        else if (field == "baseProduction") {
+            const auto at = reader.position();
+            bool exact = false;
+            const auto n = reader.number(&exact);
+            if (!std::isfinite(n) || n < 0 || n > 1)
+                reader.error_at(at, "Expected a number from 0 to 1");
+            result.baseProduction = n;
+        } else if (field == "groups") {
             reader.array([&] {
                 const auto at = reader.position();
                 if (result.groups.size() == 32)

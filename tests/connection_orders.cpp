@@ -64,7 +64,7 @@ TEST_CASE("The file type key has priority over the file default, the setting and
     CHECK(connections::resolve_cost(0, none, none, free).days == 0);
     CHECK(connections::parse_cost("free") == grid::Recipe{});
     CHECK(connections::parse_cost("workdays:5,steel:1") == grid::Recipe{5, {{"steel", 1}}});
-    for (const auto* bad : {"", "FREE", "steel:1", "workdays:0", "workdays:1,wood:1"})
+    for (const auto* bad : {"", "FREE", "steel:1", "workdays:0", "workdays:1,heat:1"})
         CHECK_THROWS_AS(connections::parse_cost(bad), std::invalid_argument);
 }
 

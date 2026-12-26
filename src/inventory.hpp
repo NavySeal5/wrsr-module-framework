@@ -60,6 +60,19 @@ struct DataEffect {
     double value = 0;
     bool scales_electricity = false;
 };
+enum class WearSource {
+    exempt,
+    native,
+    elapsed,
+    use,
+    building
+}; // native: machine wear; building: structure.
+// Binds a module to native wear for the repair cost. native or building. exempt binds nothing.
+struct RepairRule {
+    WearSource source = WearSource::exempt;
+    double share = .25; // Part of the installation cost that full wear adds to the native bill.
+    bool operator==(const RepairRule&) const = default;
+};
 struct Rules {
     std::uint32_t limit = std::numeric_limits<std::uint32_t>::max();
     std::string exclusive_group;
@@ -68,6 +81,7 @@ struct Rules {
     std::vector<Requirement> operation;
     std::string display_name;
     std::vector<DataEffect> effects;
+    RepairRule repair;
 };
 
 struct Definition {

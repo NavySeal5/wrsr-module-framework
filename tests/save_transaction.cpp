@@ -362,3 +362,56 @@ TEST_CASE("Only the blank terrain template starts without a save folder") {
     CHECK_FALSE(blank_template("terrainblank/other"));
     CHECK_FALSE(blank_template(""));
 }
+
+TEST_CASE("A map path is not player data") {
+    using mbf::save::map_template;
+    for (const auto* path : {"campaign_map", "campaign1", "terrain3", "terrain_svk",
+                             "dlc2/terrains/terrain_asia", "dlc2\\terrains\\terrain_asia", "tutorial_map7",
+                             "terrainblank", "saves/x", "../../workshop/content/784150/1/map", "maps/save"}) {
+        CAPTURE(path);
+        CHECK(map_template(path));
+    }
+    for (const auto* path :
+         {"", "save", "save/x", "save\\x", "SAVE/x", "save_cloud/1 - a", "save_cloud\\1 - a",
+          "save_terraineditor/1 - a", "saved_last", "terrain_reload", "terrain_reload/", "../x/save/y",
+          "..\\x\\Save\\y", "media_soviet/save/x", "./media_soviet\\save\\x", "./save/x", "/save/x"}) {
+        CAPTURE(path);
+        CHECK_FALSE(map_template(path));
+    }
+}
+
+TEST_CASE("Only the reload folder is recognized as the reload folder") {
+    using mbf::save::reload_folder;
+    CHECK(reload_folder("terrain_reload"));
+    CHECK(reload_folder("terrain_reload/"));
+    CHECK(reload_folder("terrain_reload\\"));
+    CHECK_FALSE(reload_folder("terrain_reload//"));
+    CHECK_FALSE(reload_folder("terrain_reload/other"));
+    CHECK_FALSE(reload_folder("save/terrain_reload"));
+    CHECK_FALSE(reload_folder("terrainblank"));
+    CHECK_FALSE(reload_folder(""));
+}
+
+TEST_CASE("The kept inventory serves one load of the same files") {
+    using mbf::save::ReloadSnapshot;
+    ReloadSnapshot kept;
+    CHECK_FALSE(kept.take(original));
+    kept.store(original, "payload");
+    CHECK(kept.take(original) == "payload");
+    CHECK_FALSE(kept.take(original));
+    kept.store(original, "payload");
+    CHECK_FALSE(kept.take(current));
+    CHECK_FALSE(kept.take(original));
+    kept.store(original, "payload");
+    CHECK_FALSE(kept.take({"other", original.native, original.generation}));
+    kept.store(original, "payload");
+    CHECK_FALSE(kept.take({original.slot, "other", original.generation}));
+    kept.store(original, "payload");
+    kept.clear();
+    CHECK_FALSE(kept.take(original));
+    kept.store(original, "payload");
+    kept.store(current, "newer");
+    CHECK(kept.take(current) == "newer");
+    kept.store(original, "");
+    CHECK_FALSE(kept.take(original));
+}

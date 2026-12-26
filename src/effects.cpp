@@ -366,15 +366,17 @@ uint32_t apply_production(uint64_t h, const char*, const MbfEffectResult* result
 void set_diagnostic(Diagnostic sink) noexcept {
     diagnostic = sink;
 }
-std::optional<ProductionFactors> production_factors(const Catalog& catalog, const EffectInputs& inputs) {
+std::optional<ProductionFactors> production_factors(const Catalog& catalog, const EffectInputs& inputs,
+                                                    double base) {
     auto used = collect(catalog);
     std::erase_if(used, [](const Modifier& m) { return m.property != rate_property; });
-    if (used.empty())
+    // A base other than 1 changes the building also without a production effect.
+    if (used.empty() && base == 1)
         return std::nullopt;
     const auto& rule = specs().find(rate_property)->second.rule;
     const auto resolve = [&] {
         PropertyCache cache(std::make_shared<ModifierPlan>(catalog, std::vector{rule}, used));
-        return cache.resolve(rate_property, 1, inputs.active, inputs.weights).value;
+        return cache.resolve(rate_property, base, inputs.active, inputs.weights).value;
     };
     ProductionFactors out;
     out.amount = resolve();

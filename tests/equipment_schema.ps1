@@ -29,7 +29,18 @@ $cases=@(
 @('invalid electricity', $false,$example.Replace('"electricity":"scale"','"electricity":"half"')),
 @('number electricity', $false,$example.Replace('"electricity":"scale"','"electricity":1')),
 @('misplaced electricity', $false,$example.Replace('mbf:production_rate','heat:tank_capacity')),
-@('other property', $true,$example.Replace('mbf:production_rate','heat:tank_capacity').Replace(',"electricity":"scale"',''))
+@('other property', $true,$example.Replace('mbf:production_rate','heat:tank_capacity').Replace(',"electricity":"scale"','')),
+@('building wear', $true,$example.Replace('"input": "machine"','"input": "building"')),
+@('default share', $true,$example.Replace(', "repairShare": 0.25','')),
+@('zero share', $true,$example.Replace('"repairShare": 0.25','"repairShare": 0')),
+@('full share', $true,$example.Replace('"repairShare": 0.25','"repairShare": 1')),
+@('unknown wear input', $false,$example.Replace('"input": "machine"','"input": "use"')),
+@('missing wear input', $false,$example.Replace('"input": "machine", ','')),
+@('unknown wear field', $false,$example.Replace('"repairShare"','"share"')),
+@('negative share', $false,$example.Replace('"repairShare": 0.25','"repairShare": -0.1')),
+@('large share', $false,$example.Replace('"repairShare": 0.25','"repairShare": 1.1')),
+@('text share', $false,$example.Replace('"repairShare": 0.25','"repairShare": "0.25"')),
+@('wear not object', $false,$example.Replace('{"input": "machine", "repairShare": 0.25}','"machine"'))
 )
 $report=foreach($case in $cases){
 $ok=Test-DefinitionSchema $case[2]

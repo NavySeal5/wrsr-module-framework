@@ -5,6 +5,7 @@
 #include "equipment.hpp"
 #include "identifier.hpp"
 #include "mirrored_asset.hpp"
+#include "resource_requests.hpp"
 #include "save_codec.hpp"
 #include <algorithm>
 #include <atomic>
@@ -43,6 +44,8 @@ struct Profile {
     Catalog catalog;
     // All registered rules. A new choice of the player must pass them.
     Catalog choices;
+    // Start value of the production factors. Only a package profile can change it.
+    double baseProduction = 1;
     std::vector<Range> groups;
     std::vector<Part> parts;
     MbfGridRequest request{};
@@ -92,8 +95,21 @@ uint64_t clockId{};
 Block failure{};
 Deposit deposit{};
 Deposit depositCheck{};
+WasteOff wasteOff{};
 PrepareRemoval prepareRemoval{};
 bool construction{}, canInstall{};
+// The game has no maintenance. Each change has no cost.
+bool freeChanges{};
+// True if a change needs materials, work and a construction office.
+bool paid() {
+    return construction && !freeChanges;
+}
+// The cost lines of a part without cost. The cost text of a module does not apply.
+void free_cost(Part& part) {
+    part.requirements.clear();
+    if (construction && freeChanges)
+        part.cost = {L"No materials needed.", L"Immediate installation."};
+}
 ReadRecipe readRecipe{};
 // The queue of each building, in queue order. A started order is first. A list is never empty.
 std::map<Site, std::vector<Installation>> orders;
@@ -102,7 +118,7 @@ std::atomic<uint64_t> ranks{};
 // Saved orders that cannot run now.
 std::vector<Installation> parked;
 // Startup bindings. A world change keeps them.
-std::map<std::string, double, std::less<>> wearShares;
+std::map<std::string, RepairRule, std::less<>> wearRules;
 ReportType reportType{};
 std::set<std::string, std::less<>> reportedTypes;
 // Call with the lock. A profile without a type takes the first native type.
@@ -259,15 +275,26 @@ void load_recipe(Part& item) {
         item.reason = L"Invalid installation recipe";
     }
 }
+// An unknown material stops a paid change. The other states only change the text.
+void show_supply(Part& part) {
+    if (!paid() || part.recipe.materials.empty())
+        return;
+    part.requirements = resources::describe(part.recipe);
+    if (resources::has_unknown(part.recipe))
+        part.reason = L"Unknown material";
+}
 uint32_t configureParts(const MbfBuildingProfile* spec, const MbfGridPart* opts, uint32_t count,
-                        MbfGridRequest request, const MbfInstallation* info,
-                        const MbfConstructionBill* bills) noexcept {
+                        MbfGridRequest request, const MbfInstallation* info, const MbfConstructionBill* bills,
+                        double baseProduction = 1) noexcept {
     try {
         if (!spec || spec->structSize < sizeof(*spec) || !spec->asset || !*spec->asset || !spec->groups ||
             !opts || !count || count > 128 || !spec->groupCount || spec->groupCount > 32)
             return MBF_INVALID;
+        if (!std::isfinite(baseProduction) || baseProduction < 0 || baseProduction > 1)
+            return MBF_INVALID;
         Profile p;
         p.type = spec->type;
+        p.baseProduction = baseProduction;
         p.request = request;
         unsigned offset = 0;
         for (uint32_t i = 0; i < spec->groupCount; ++i) {
@@ -334,7 +361,8 @@ uint32_t configureParts(const MbfBuildingProfile* spec, const MbfGridPart* opts,
         if (prepareRemoval)
             for (auto& part : p.parts)
                 prepareRemoval(part);
-        profiles.emplace(spec->asset, std::move(p));
+        for (const auto& part : profiles.emplace(spec->asset, std::move(p)).first->second.parts)
+            resources::request(part.recipe);
         return MBF_OK;
     } catch (...) {
         return MBF_INVALID;
@@ -410,6 +438,8 @@ uint32_t configureReplacement(const char* asset, MbfGridReplace request, uint32_
                 return MBF_INVALID;
         }
         p.bills.swap(staged);
+        for (const auto& entry : p.bills)
+            resources::request(entry.second);
         p.replace = request;
         p.replacementConfigured = true;
         for (auto& entry : stores)
@@ -647,15 +677,16 @@ std::vector<Part> replacements(const Profile& p, const Store& store, const Inven
             part.reason.clear();
         }
         // Without construction an invalid installation recipe does not block.
-        if (!construction && part.recipe.days <= 0)
+        if (!paid() && part.recipe.days <= 0)
             part.reason.clear();
         if (auto why = replace_refusal(p, store.properties, after, shown, taken, part, first, old.id);
             !why.empty())
             part.reason = std::move(why);
-        if (construction && !canInstall)
+        show_supply(part);
+        if (paid() && !canInstall)
             part.reason = L"Construction unavailable";
-        if (!construction)
-            part.requirements.clear();
+        if (!paid())
+            free_cost(part);
         part.available = part.reason.empty();
         result.push_back(std::move(part));
     }
@@ -800,12 +831,18 @@ std::optional<Production> calculate(const Profile& p, const Inventory& inventory
                           std::move(rules)));
     }
     // No component supplies properties here. A module that requires one stays inactive.
-    const auto factors = production_factors(catalog, {active_equipment(inventory, p.slots, catalog, {}), {}});
+    const auto factors = production_factors(catalog, {active_equipment(inventory, p.slots, catalog, {}), {}},
+                                            p.baseProduction);
     if (!factors)
         return std::nullopt;
     return Production{factors->amount, factors->electricity};
 }
 } // namespace
+uint32_t configure_package(const MbfBuildingProfile* spec, const MbfGridPart* parts, uint32_t count,
+                           const MbfInstallation* info, const MbfConstructionBill* bills,
+                           double baseProduction) noexcept {
+    return configureParts(spec, parts, count, nullptr, info, bills, baseProduction);
+}
 const MbfGridApi& service() noexcept {
     static constexpr MbfReplacementApi api{{{{sizeof(MbfReplacementApi), MBF_GRID_VERSION, configure, counts},
                                              MBF_INSTALLER_VERSION,
@@ -820,9 +857,13 @@ std::optional<Production> production(const Site& site, uint32_t type, std::strin
     try {
         std::lock_guard lock(guard);
         const auto found = lookup(site.asset);
-        if (blocked() || found == profiles.end() || !accepts(found->second, site.asset, type))
+        if (found == profiles.end() || (blocked() && found->second.baseProduction == 1) ||
+            !accepts(found->second, site.asset, type))
             return std::nullopt;
         auto& p = found->second;
+        // Without module data, a building must not get more than its base.
+        if (blocked())
+            return Production{p.baseProduction, p.baseProduction};
         // The same choice as capture(). A store of another building does not count.
         const auto it = stores.find(site);
         auto* store = it != stores.end() && (it->second.anchor.empty() || it->second.anchor == anchor)
@@ -956,7 +997,7 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                     if (def->category != g.id)
                         continue;
                     // Without construction an invalid installation recipe does not block.
-                    if (!construction && part.recipe.days <= 0)
+                    if (!paid() && part.recipe.days <= 0)
                         part.reason.clear();
                     const auto decision = choose(p, projected, part.id);
                     if (!fits(after, g, i, def->slots) || covers(shown, i, def->slots) ||
@@ -966,10 +1007,11 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                         part.reason = refusal(p, decision);
                     else if (missing(after, part))
                         part.reason = L"Missing dependency";
-                    if (construction && !canInstall)
+                    show_supply(part);
+                    if (paid() && !canInstall)
                         part.reason = L"Construction unavailable";
-                    if (!construction)
-                        part.requirements.clear();
+                    if (!paid())
+                        free_cost(part);
                     part.available = part.reason.empty();
                     cell.choices.push_back(std::move(part));
                 }
@@ -986,10 +1028,11 @@ bool current(const View& v) {
     const auto it = stores.find(v.site);
     return !blocked() && it != stores.end() && it->second.revision == v.revision && !it->second.pending;
 }
-void set_deposit(Deposit callback, PrepareRemoval prepare, Deposit check) {
+void set_deposit(Deposit callback, PrepareRemoval prepare, Deposit check, WasteOff off) {
     std::lock_guard lock(guard);
     deposit = callback;
     depositCheck = check;
+    wasteOff = off;
     prepareRemoval = prepare;
     if (prepare) {
         for (auto& entry : profiles)
@@ -1007,10 +1050,11 @@ bool settle_removal(const Site& site, const Profile& profile, const Store& store
     const auto* part = find_part(profile, id);
     if (!callback || (replacement && !part))
         return true;
-    // The building type is unknown until the game uses the profile.
-    if (profile.type == anyType)
-        return false;
-    return part && callback(site, profile.type, store.anchor, *part);
+    // The building type is unknown until the game uses the profile. The callback needs the type and the
+    // module. Without them, a removal is possible only if the game has no waste.
+    if (profile.type == anyType || !part)
+        return wasteOff && wasteOff();
+    return callback(site, profile.type, store.anchor, *part);
 }
 } // namespace
 bool deposit_bound(uint64_t handle, const std::string& id, bool replacement) {
@@ -1033,10 +1077,20 @@ void set_recipe_reader(ReadRecipe reader) {
     readRecipe = reader;
     for (auto& entry : profiles)
         if (!entry.second.explicitBills)
-            for (auto& part : entry.second.parts)
+            for (auto& part : entry.second.parts) {
                 load_recipe(part);
+                resources::request(part.recipe);
+            }
     for (auto& entry : stores)
         entry.second.cache.reset();
+}
+void request_setting(const std::string& id) noexcept {
+    try {
+        std::lock_guard lock(guard);
+        if (readRecipe)
+            resources::request(parse_recipe(readRecipe(id.c_str())));
+    } catch (...) { // NOLINT(bugprone-empty-catch): the registration shows an invalid recipe.
+    }
 }
 void enable_installation(bool enabled, bool available) {
     std::lock_guard lock(guard);
@@ -1045,18 +1099,31 @@ void enable_installation(bool enabled, bool available) {
     for (auto& entry : stores)
         entry.second.cache.reset();
 }
-uint32_t bind_wear(std::string_view id, double share) {
+void set_free(bool value) {
     std::lock_guard lock(guard);
-    const auto [it, added] = wearShares.try_emplace(std::string(id), share);
-    return added || it->second == share ? MBF_OK : MBF_DUPLICATE;
+    if (freeChanges == value)
+        return;
+    freeChanges = value;
+    // An open dialog can show the old cost. Make all views stale.
+    for (auto& entry : stores) {
+        entry.second.cache.reset();
+        entry.second.revision = ++clockId;
+    }
 }
-RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor, double wear) {
+uint32_t bind_wear(std::string_view id, double share, WearSource source) {
+    std::lock_guard lock(guard);
+    const RepairRule rule{source, share};
+    const auto [it, added] = wearRules.try_emplace(std::string(id), rule);
+    return added || it->second == rule ? MBF_OK : MBF_DUPLICATE;
+}
+RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor, double wear,
+                       WearSource source) {
     if (!(wear > 0 && wear <= 1) || !std::isfinite(site.x) || !std::isfinite(site.z))
         return {};
     std::lock_guard lock(guard);
     const auto found = lookup(site.asset);
     if (blocked() || found == profiles.end() || !accepts(found->second, site.asset, type) ||
-        wearShares.empty())
+        wearRules.empty())
         return {};
     const auto& p = found->second;
     // The same choice as capture(). A store of another building does not count.
@@ -1066,14 +1133,14 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
     std::vector<std::pair<std::string, double>> materials;
     unsigned modules{};
     for (const auto& item : (current ? it->second.inventory : p.initial).records()) {
-        const auto share = wearShares.find(item.id);
-        if (share == wearShares.end() || share->second == 0)
+        const auto rule = wearRules.find(item.id);
+        if (rule == wearRules.end() || rule->second.source != source || rule->second.share == 0)
             continue;
         const auto part = std::find_if(p.parts.begin(), p.parts.end(),
                                        [&](const Part& option) { return option.id == item.id; });
         if (part == p.parts.end() || !(part->recipe.days > 0))
             return {};
-        const double factor = wear * share->second;
+        const double factor = wear * rule->second.share;
         days += part->recipe.days * factor;
         for (const auto& material : part->recipe.materials) {
             auto sum = std::find_if(materials.begin(), materials.end(),
@@ -1255,7 +1322,7 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
             return false;
     }
     // Only a construction order can join a queue.
-    else if ((install.empty() || !construction) && (reserved(v.site) || !connections::queued(v.site).empty()))
+    else if ((install.empty() || !paid()) && (reserved(v.site) || !connections::queued(v.site).empty()))
         return false;
     const auto& profile = profile_of(v.site.asset);
     // The rules of a new order use the inventory after all orders.
@@ -1343,11 +1410,11 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
                 !add(profile, next, id, index))
                 return false;
         }
-        if (!ticket && construction) {
+        if (!ticket && paid()) {
             const bool linkable = replacing ? profile.replace != nullptr : profile.request != nullptr;
             const auto& recipe = recipe_of(profile, previous, *part);
             if ((store.handle && !linkable) || !canInstall || store.anchor.empty() || recipe.days <= 0 ||
-                profile.type == anyType)
+                profile.type == anyType || resources::has_unknown(recipe))
                 return false;
             const auto generation = ++clockId;
             orders[v.site].push_back({v.site,
@@ -1768,5 +1835,6 @@ void clear(Block reason) {
     parked.clear();
     dropped.clear();
     failure = reason;
+    resources::forget();
 }
 } // namespace mbf::grid

@@ -1,6 +1,7 @@
 #include "native_transformer.hpp"
 #include "connection_orders.hpp"
 #include "mirrored_asset.hpp"
+#include "resource_requests.hpp"
 #include "terrain_import.hpp"
 #include <tesmio_api.h>
 #define WIN32_LEAN_AND_MEAN
@@ -103,6 +104,7 @@ struct Entry {
     const wchar_t* refusal{};         // Why a construction office cannot work here.
     std::vector<grid::Queued> queue;  // The orders of the building at the last view.
     Projection projected;             // The spots and cells after the connection orders.
+    bool paid{};                      // A change needed a construction order at the last view.
 };
 struct Request {
     grid::Site site;
@@ -137,7 +139,7 @@ void read_settings(const TsmHost& host) {
         if (!*value)
             continue;
         try {
-            settings[type] = connections::parse_cost(value);
+            settings[type] = connections::setting_cost(value);
             host.log("MBF connection cost %s=%s", types[type].id, value);
         } catch (const std::exception&) {
             host.log("MBF invalid connection cost %s='%s', using the built-in default", types[type].id,
@@ -530,13 +532,14 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
     } else {
         auto recipe = cost(definition, type);
         const bool paid = construction_requested() && recipe.days > 0;
+        const bool unknown = paid && resources::has_unknown(recipe);
         if (paid) {
-            p.requirements = grid::describe(recipe);
+            p.requirements = resources::describe(recipe);
             p.recipe = std::move(recipe);
         }
         // A free connection cannot join a queue.
         const bool wait = ordered && !paid;
-        p.available = automatic != none && enabled(type) && !(paid && refusal) && !wait;
+        p.available = automatic != none && enabled(type) && !(paid && refusal) && !unknown && !wait;
         if (slots.sealed) {
             p.reason = L"Cableway buildings cannot use added connections.";
             p.details = p.reason;
@@ -551,6 +554,9 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
         } else if (paid && refusal) {
             p.reason = refusal;
             p.details = refusal;
+        } else if (unknown) {
+            p.reason = L"Unknown material";
+            p.details = L"The game does not know a material of the bill.";
         } else if (wait) {
             p.reason = L"Wait for the queue";
             p.details = L"A free connection cannot join the queue.";
@@ -680,7 +686,12 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
         }
         if (e.world.empty())
             marker_points(e, *definition);
-        e.refusal = construction_requested() ? construction_refusal(b) : nullptr;
+        // An open dialog can show the old cost.
+        if (const bool paid = construction_requested(); e.paid != paid) {
+            e.paid = paid;
+            e.revision = ++revision;
+        }
+        e.refusal = e.paid ? construction_refusal(b) : nullptr;
         auto queue = grid::queue(site);
         const auto orders = connections::queued(site);
         e.projected = project(snapshot.slots, e.layout, waiting(orders, *definition));
@@ -776,7 +787,8 @@ bool module_current(const grid::View& v) {
         return grid::current(v);
     std::lock_guard lock(guard);
     auto it = entries.find(v.site);
-    return ready && !pending && it != entries.end() && it->second.revision == v.revision;
+    return ready && !pending && it != entries.end() && it->second.revision == v.revision &&
+           it->second.paid == construction_requested();
 }
 std::vector<Marker> spot_markers(const grid::View& v, unsigned cell, unsigned type) {
     std::lock_guard lock(guard);
@@ -852,7 +864,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
     auto it = entries.find(v.site);
     bool add = !id.empty();
     if (!ready || !definition || pending || v.blocked || it == entries.end() ||
-        it->second.revision != v.revision)
+        it->second.revision != v.revision || it->second.paid != construction_requested())
         return false;
     auto& e = it->second;
     const bool ordered = !grid::queue(v.site).empty();
@@ -1029,7 +1041,8 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
 bool connection_can_start(const grid::Installation& ticket) noexcept {
     try {
         const auto* definition = find_definition(ticket.site.asset);
-        if (!construction_requested() || !construction_available() || !definition)
+        // The raw setting. Saved orders stay while the game has no maintenance.
+        if (!construction_enabled() || !construction_available() || !definition)
             return false;
         for (const auto& spot : definition->spots)
             for (unsigned type = 0; type < typeCount; ++type)

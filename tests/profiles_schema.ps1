@@ -17,6 +17,12 @@ $cases=@(
 @('workshop asset', $true,(Edit-Example 'coal_processing' '1234/My building')),
 @('type zero', $true,(Edit-Example '"type": 6' '"type": 0')),
 @('no type', $true,(Edit-Example '"type": 6,' '')),
+@('base zero', $true,(Edit-Example '"type": 6' '"type": 6, "baseProduction": 0')),
+@('base one', $true,(Edit-Example '"type": 6' '"type": 6, "baseProduction": 1')),
+@('base half', $true,(Edit-Example '"type": 6' '"type": 6, "baseProduction": 0.5')),
+@('base below', $false,(Edit-Example '"type": 6' '"type": 6, "baseProduction": -0.1')),
+@('base above', $false,(Edit-Example '"type": 6' '"type": 6, "baseProduction": 1.1')),
+@('base text', $false,(Edit-Example '"type": 6' '"type": 6, "baseProduction": "0"')),
 @('empty', $false,'{}'),
 @('no profiles', $false,'{"version":1,"profiles":[]}'),
 @('unknown', $false,(Edit-Example '"asset"' '"assets"')),
@@ -33,7 +39,11 @@ $cases=@(
 @('effect count', $false,(Edit-Example '["Output +20%"]' '["a","b","c"]')),
 @('workdays', $false,(Edit-Example '"workdays": 4' '"workdays": 0')),
 @('tonnes', $false,(Edit-Example '"steel": 1.5' '"steel": 1000001')),
-@('material', $false,(Edit-Example '"steel"' '"wood"'))
+@('other material', $true,(Edit-Example '"steel"' '"wood"')),
+@('material text', $false,(Edit-Example '"steel"' '"two words"')),
+@('material length', $false,(Edit-Example '"steel"' ('"'+('a'*32)+'"'))),
+@('not cargo', $false,(Edit-Example '"steel"' '"workers"')),
+@('ten materials', $false,(Edit-Example '"steel": 1.5' '"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"j":1'))
 )
 foreach($name in 'steel','bricks','boards','prefabpanels','concrete','gravel','asphalt','mcomponents','ecomponents'){
     $cases+=,@("material $name", $true,('{"version":1,"profiles":[{"asset":"a","groups":[{"category":"a:b","label":"B","capacity":1}],"modules":[{"equipment":"a:c","details":"C","bill":{"workdays":1,"materials":{"'+$name+'":1}}}]}]}'))

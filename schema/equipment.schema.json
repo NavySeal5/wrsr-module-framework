@@ -65,6 +65,14 @@
         "category": {
           "$ref": "#/$defs/id"
         },
+        "wear": {
+          "type": "object", "additionalProperties": false,
+          "required": ["input"],
+          "properties": {
+            "input": {"enum":["machine","building"]},
+            "repairShare": {"type":"number","minimum":0,"maximum":1}
+          }
+        },
         "name": {
           "$ref": "#/$defs/text"
         },

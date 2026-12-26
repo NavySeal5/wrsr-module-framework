@@ -95,6 +95,10 @@ void mbf::publish_definitions(const Catalog& combined) {
     }
     // Node transfer preserves both strings and all previously published C pointers.
     validate_effects(combined);
+    // A new ID cannot have an earlier binding of bindBuilding. That call needs a registered ID.
+    for (const auto& [id, entry] : pending)
+        if (entry.rules.repair.source != WearSource::exempt)
+            grid::bind_wear(id, entry.rules.repair.share, entry.rules.repair.source);
     entries.merge(pending);
 }
 

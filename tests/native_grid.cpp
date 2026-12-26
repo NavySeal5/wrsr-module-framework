@@ -380,7 +380,91 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     fs::remove(slotPath / "ModularFramework.inventory");
     loadCall();
     CHECK_FALSE(grid::view(site, 70)->blocked);
+    // Reload through the temporary folder, with the release and initialization of the world between.
+    const auto saveFolder = slotPath;
+    slotPath = saveFolder.parent_path().parent_path() / "terrain_reload";
+    fs::create_directories(slotPath);
+    const auto nativePath = [&](std::string_view value) {
+        std::memcpy(world + 0xa20, value.data(), value.size());
+        world[0xa20 + value.size()] = 0;
+    };
+    const auto reload = [&] {
+        messages.clear();
+        loadCall();
+        retry_inventory(GetTickCount64() + 1000);
+    };
+    nativePath("terrain_reload");
+    // A change from the initial state shows that the load restores the kept inventory.
+    REQUIRE(grid::change(*grid::view(site, 70), 0, {}));
+    saveCall(world);
+    CHECK(messages.find("inventory kept for reload") != std::string::npos);
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.inventory"));
     releaseCall();
+    reload();
+    CHECK_FALSE(grid::view(site, 70)->blocked);
+    CHECK_FALSE(grid::view(site, 70)->groups[0].cells[0].installed);
+    // One save serves one load. A blocked grid keeps nothing for the next one.
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    messages.clear();
+    saveCall(world);
+    CHECK(messages.find("capture refused") != std::string::npos);
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    // Files of a different world in the same folder, and a load from a different folder.
+    grid::clear();
+    saveCall(world);
+    std::ofstream(slotPath / "header.bin") << "extracted archive";
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    grid::clear();
+    saveCall(world);
+    nativePath("terrainblank");
+    reload();
+    nativePath("terrain_reload");
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    // A new republic without buildings does not wait.
+    grid::clear();
+    put(world + 0x11bc0, list);
+    saveCall(world);
+    reload();
+    CHECK(messages.find("inventory loaded") != std::string::npos);
+    CHECK_FALSE(grid::view(site, 70)->blocked);
+    put(world + 0x11bc0, list + 135);
+    // A new game on a map has an empty inventory that accepts changes. The default module shows it.
+    REQUIRE(grid::change(*grid::view(site, 70), 0, {}));
+    nativePath("campaign_map");
+    reload();
+    CHECK(messages.find("inventory new game on map campaign_map") != std::string::npos);
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->groups[0].cells[0].installed);
+    CHECK(grid::change(*grid::view(site, 70), 0, {}));
+    // A map folder with module data stays blocked.
+    const auto mapName = name + "_map";
+    const auto mapFolder = saveFolder.parent_path().parent_path() / mapName;
+    REQUIRE(fs::create_directories(mapFolder));
+    std::ofstream(mapFolder / "ModularFramework.inventory") << "unknown";
+    nativePath(mapName);
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    CHECK(messages.find(" path=" + mapName) != std::string::npos);
+    fs::remove(mapFolder / "ModularFramework.inventory");
+    fs::remove(mapFolder);
+    // An unknown player data path shows in the log. An empty path stays blocked.
+    nativePath("save_cloud/1\t- a");
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    CHECK(messages.find(" path=save_cloud/1?- a") != std::string::npos);
+    grid::clear();
+    nativePath("");
+    reload();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    releaseCall();
+    for (auto nameToRemove : {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin"})
+        fs::remove(slotPath / nameToRemove);
+    fs::remove(slotPath);
+    slotPath = saveFolder;
     for (auto nameToRemove :
          {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin", "ModularFramework.inventory"})
         fs::remove(slotPath / nameToRemove);
@@ -685,5 +769,42 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
 
     grid::set_recipe_reader(nullptr);
     grid::enable_installation(false);
+    grid::clear();
+}
+
+TEST_CASE("Native removal with waste management off needs no bin, recipe or known module") {
+    static TsmHost host{};
+    std::vector<Byte> image(0xae9000);
+    host.exeBase = image.data();
+    host.exeSize = image.size();
+    host.log = quiet;
+    host.structSize = sizeof(host);
+    host.configString = [](const char*, const char*, const char*, char* out, int size, const char*) {
+        return std::snprintf(out, static_cast<size_t>(size), "invalid");
+    };
+    start_removal(host);
+    const MbfEquipment part{sizeof(MbfEquipment), "mock:scrap", "mock:yard", 1};
+    REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
+    const MbfBuildingGroup group{part.category, "Yard", 1, 0, nullptr};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 70, "mock_yard", 1, &group};
+    const MbfGridPart option{part.id, "Scrap", "Scrap.", nullptr, 1};
+    const MbfInstallation info{part.id, {"Cost", nullptr}, "Slot", nullptr, {"Effect", nullptr}};
+    const auto* installer = mbfInstaller(&equipment_service());
+    REQUIRE(installer);
+    REQUIRE(installer->configureInstaller(&spec, &option, 1, nullptr, &info) == MBF_OK);
+    grid::link({"mock_yard", 5, 5}, 90, Inventory({Installed{1, part.id, part.category, 1, "Scrap"}}, 1));
+    auto* world = image.data() + 0xa1ef20;
+    // A known module goes through the recipe and the bin. An unknown module cannot.
+    put(world + 0x5e0, 2);
+    CHECK_FALSE(grid::deposit_bound(90, part.id));
+    CHECK_FALSE(grid::deposit_bound(90, "mock:gone"));
+    put(world + 0x5e0, 0);
+    CHECK(grid::deposit_bound(90, part.id));
+    CHECK(grid::deposit_bound(90, "mock:gone"));
+    // A setting that cannot be read is not 'off'.
+    host.exeSize = 0;
+    CHECK_FALSE(grid::deposit_bound(90, part.id));
+    CHECK_FALSE(grid::deposit_bound(90, "mock:gone"));
+    grid::set_deposit(nullptr);
     grid::clear();
 }

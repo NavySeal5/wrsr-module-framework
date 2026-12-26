@@ -80,6 +80,10 @@ std::string recipes(const char* id) {
         return "workdays:8,steel:2";
     if (name == "wear:pump")
         return "workdays:4,steel:1,bricks:2";
+    if (name == "wear:press")
+        return "workdays:8,steel:4";
+    if (name == "wear:roof")
+        return "workdays:4,bricks:2";
     if (name == "wear:control")
         return "workdays:100,steel:100";
     return "broken";
@@ -158,6 +162,36 @@ TEST_CASE("The repair cost uses the installed modules of one building") {
     CHECK(cost(.5).modules == 0);
     grid::clear();
     CHECK(cost(.5).modules == 10);
+    grid::set_recipe_reader(nullptr);
+}
+
+TEST_CASE("Each repair cost counts only the modules of its wear source") {
+    const auto* rules = mbfWearRules(&equipment_service());
+    profile(24, "wear_mixed", {"wear:press", "wear:roof"}, 0);
+    grid::clear();
+    grid::set_recipe_reader(recipes);
+    const grid::Site site{"wear_mixed", 1, 2};
+    const auto view = [&]() { return grid::view(site, 24, "m"); };
+    REQUIRE(grid::change(*view(), 0, "wear:press"));
+    REQUIRE(grid::change(*view(), 1, "wear:roof"));
+    const auto cost = [&](WearSource source) { return grid::repair_cost(site, 24, "m", 1, source); };
+
+    REQUIRE(grid::bind_wear("wear:press", .5, WearSource::native) == MBF_OK);
+    CHECK(cost(WearSource::building).modules == 0);
+    REQUIRE(rules->bindBuilding("wear:roof", .25) == MBF_OK);
+    CHECK(cost(WearSource::native).recipe == grid::Recipe{4, {{"steel", 2}}});
+    CHECK(cost(WearSource::native).modules == 1);
+    CHECK(cost(WearSource::building).recipe == grid::Recipe{1, {{"bricks", .5F}}});
+    CHECK(cost(WearSource::building).modules == 1);
+
+    // One ID follows one source with one share.
+    CHECK(grid::bind_wear("wear:press", .5, WearSource::native) == MBF_OK);
+    CHECK(grid::bind_wear("wear:press", .25, WearSource::native) == MBF_DUPLICATE);
+    CHECK(grid::bind_wear("wear:press", .5) == MBF_DUPLICATE);
+    CHECK(rules->bindBuilding("wear:press", .5) == MBF_DUPLICATE);
+    CHECK(grid::bind_wear("wear:roof", .25, WearSource::native) == MBF_DUPLICATE);
+    CHECK(cost(WearSource::native).modules == 1);
+    grid::clear();
     grid::set_recipe_reader(nullptr);
 }
 

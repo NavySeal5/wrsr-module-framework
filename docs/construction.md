@@ -3,7 +3,7 @@
 Set `ModuleConstruction=1` in the [framework INI](../config/ModularFramework.ini).
 Restart the game. Check for `MBF module construction ready` in the loader log.
 Use a disposable republic until the native tests below pass. Keep maintenance
-on. Use a completed building that supports reconstruction. Connect it to
+on for work orders. See [Maintenance off](#maintenance-off). Use a completed building that supports reconstruction. Connect it to
 a construction office. Enable reconstruction and automatic search at the
 office. Supply workers and all specified materials.
 
@@ -34,10 +34,11 @@ example:inspection=workdays:1
 ```
 
 Use a decimal point. Do not insert spaces. Specify workdays once.
-Use each material once at most. Use finite values greater than zero
-and at most 1000000. The material names are `steel`, `bricks`, `boards`,
-`prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and
-`ecomponents`. An invalid recipe prevents installation of that module.
+Use each material once at most, and at most nine materials. Use finite values
+greater than zero and at most 1000000. The construction offices deliver `steel`,
+`bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`,
+`mcomponents` and `ecomponents`. See [other materials](#other-materials). An
+invalid recipe prevents installation of that module.
 The built-in default is 2 workdays and 0.2 t of steel.
 
 For a new plugin, use the optional [construction API](../include/mbf/grid.h).
@@ -57,6 +58,73 @@ the data. Numeric bills take priority over the INI. An invalid bill
 rejects the registration. The optional fifth argument supplies installer
 details. The installer shows the numeric requirements in place of cost
 estimates when construction is on.
+
+## Other materials
+
+A bill can use each material name of 1 to 31 characters `A-Z`, `a-z`, `0-9`,
+`_`, `.` and `-`. Use the internal name of the game, for example `wood`,
+`plants` for crops or a resource of a mod. The names `workdays`, `workers`,
+`eletric`, `heat`, `vehicles` and `trains` are not materials.
+
+The offices deliver such a material only with the plugin Construction Resources.
+The framework requests all non-native materials of the registered bills, the
+recipe settings, the accepted packages, the connection settings and the building
+files of Workshop items. You do not have to change a setting of that plugin.
+Its requests close before the game loads the buildings. Thus a new material in a
+file or in the INI needs a game restart.
+
+| State of a material | Installer | Order |
+| --- | --- | --- |
+| Native, or Construction Resources delivers it | Usual line. | Usual. |
+| The game knows it, but the offices do not deliver it | `Aluminium 2 t (no delivery)` | Possible. Pay with currency. |
+| The game does not know it | `modstuff 2 t (unknown)` and `Unknown material` | Refused. |
+
+- With maintenance off, and with `ModuleConstruction=0`, the costs of an order do
+  not apply. Then no state blocks a change.
+- A saved order with an unknown material waits in the queue. The panel shows
+  `Unknown material. Cancel the order.` Restore the mod or cancel the order.
+- The repair cost of installed modules also uses the bills. The framework leaves
+  out each material that is unknown or that the offices do not deliver, so that
+  it does not stop the reconstruction.
+
+The loader log has these lines:
+
+- `ModularFramework  requested construction resources: <names>`
+- `ModularFramework  Construction Resources refused: <names>`
+- `ModularFramework  offices cannot deliver: <names>. Install or enable Construction Resources.`
+- `ModularFramework  building costs read files=<n> rejected=<n> ms=<n>`
+- `MBF installation waits, unknown material module=<id> id=<n>`
+
+The offline tests use a mock host and synthetic memory. No game test covers this
+function.
+
+## Maintenance off
+
+If the maintenance setting of the game is off, each installation, replacement and
+connection is free and immediate. The costs of the module definition, the INI and
+the building file do not apply. The reason is that the game does not give work to
+offices for a completed building with this setting off.
+
+- The framework reads the setting every 250 ms. You do not have to restart the game.
+- The rules for slots, dependencies, limits and waste do not change.
+- If you set maintenance to off while orders wait, the framework completes them in
+  queue order without cost. It starts 2 seconds after the change. A started order
+  also completes. The game cancels its job and releases the offices.
+- If you set maintenance to on again, new orders have their usual cost.
+- If the framework cannot read the setting, the usual costs apply.
+
+A building without maintenance, for example with `$NO_LIFESPAN`, does not get this
+rule while the setting is on.
+
+### Owner test
+
+1. Start a disposable republic with maintenance off. Install, replace and remove a
+   module that has a cost. Each change must be immediate. The installer must show no cost.
+2. Install a paid connection. The port must appear immediately.
+3. Set maintenance to on, if the game permits it. Order two modules and start the
+   first one. Set maintenance to off. The two modules must become active, and the
+   offices must become free. Set maintenance to on. No job must continue.
+4. Save and load with maintenance off. The modules must stay.
 
 ## Installation queue
 
@@ -78,7 +146,7 @@ orders. The framework manages the queue. The game runs one job at a time.
   `MBF installation dropped from queue`.
 - If a started job is lost or cancelled, only that order stops. The next order
   waits until the building is free.
-- A busy building, or maintenance that is off, makes the queue wait.
+- A busy building makes the queue wait.
 - Removal of a module and free installation wait until the queue is empty.
   Without `ModuleConstruction=1`, no order can join a queue.
 - A replacement of an installed module is also an order. It holds the cells of

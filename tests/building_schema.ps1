@@ -17,7 +17,13 @@ $cases=@(
 @('unknown text', $false,(New-Case '{"DEFAULT":"free"}')),
 @('no workdays', $false,(New-Case '{"DEFAULT":{}}')),
 @('zero workdays', $false,(New-Case '{"DEFAULT":{"workdays":0}}')),
-@('material', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"wood":1}}}')),
+@('other material', $true,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"wood":1,"my.mod-resource_2":1}}}')),
+@('long material', $true,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1}}}')),
+@('material length', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1}}}')),
+@('material text', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"two words":1}}}')),
+@('not cargo', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"eletric":1}}}')),
+@('nine materials', $true,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1}}}')),
+@('ten materials', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"j":1}}}')),
 @('tonnes', $false,(New-Case '{"DEFAULT":{"workdays":1,"materials":{"steel":1000001}}}')),
 @('bill property', $false,(New-Case '{"DEFAULT":{"workdays":1,"money":1}}'))
 )

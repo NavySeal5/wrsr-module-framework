@@ -39,6 +39,12 @@ struct Panel {
     void box(float x, float y, float w, float h, ImU32 color) const {
         list->AddRectFilled(pos(x, y), pos(x + w, y + h), color);
     }
+    // A long line gets a smaller font, so that it stays in its column.
+    void fitted(float x, float y, const std::wstring& value, float size, float width) const {
+        const auto text = utf8(value);
+        const auto used = ImGui::GetFont()->CalcTextSizeA(size * s, FLT_MAX, 0, text.c_str()).x;
+        label(x, y, value, ink, used > width * s ? size * width * s / used : size);
+    }
     void label(float x, float y, const std::wstring& value, ImU32 color = ink, float size = 19,
                float wrap = 0) const {
         if (value.empty())
@@ -154,9 +160,11 @@ bool window(Dialog& d, const grid::Cell& cell) {
         p.box(316, y + 26, 576, 1, line);
     };
     section(224, part.requirements.empty() ? L"Estimated installation cost" : L"Installation requirements");
+    // Four lines in each column. Fewer columns give more room for long names.
+    const auto column = 576 / static_cast<float>((std::max)(size_t{1}, (part.requirements.size() + 3) / 4));
     for (size_t i = 0; i < part.requirements.size(); ++i)
-        p.label(316 + 192 * static_cast<float>(i >> 2), 253 + 17 * static_cast<float>(i % 4),
-                part.requirements[i], ink, 15, 190);
+        p.fitted(316 + column * static_cast<float>(i >> 2), 253 + 17 * static_cast<float>(i % 4),
+                 part.requirements[i], 15, column - 2);
     section(325, L"Dependencies");
     section(421, L"Module effects");
     p.label(316, 362, part.dependency);

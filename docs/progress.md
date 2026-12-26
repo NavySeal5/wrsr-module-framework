@@ -1,5 +1,186 @@
 # Development log
 
+## Materials of Construction Resources, 26 December 2026
+
+Request: find the resources of all registered modules and enable them in the plugin Construction Resources.
+
+- Before, a bill accepted only the nine native materials. Now it accepts each valid resource name. See
+  [other materials](construction.md#other-materials).
+- `TsmPluginStart` requests each non-native material one time. The sources are the bills and replacement bills of
+  plugins, the recipes in the INI, the packages (before their commit), the connection settings and the
+  `mbf.building.jsonc` files. Construction Resources closes its list before the world starts, so a later request is lost.
+- The installer shows `(no delivery)` or `(unknown)` at a material. An unknown material refuses a paid order. A saved
+  order with an unknown material waits and writes one log line.
+- The repair cost leaves out a material that the offices do not deliver, so that it does not stop a reconstruction.
+- The framework works without Construction Resources. The public C headers did not change.
+- Offline. `./scripts/verify.ps1` passed 33 of 33. The four schema scripts passed.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 48 of 48, with formatting and static analysis.
+- Mutation checks. The request buffer, the request at the package read, the refusal of an unknown material and the
+  repair rule were disabled one at a time. A test failed in each case. The source was restored.
+- DLL SHA-256 `7F77E6F213CBF1233629365F871799D707B052E6EB8E282008D7427A2521FBB8`.
+- Revisions. Framework `b54c51a` with uncommitted changes. Construction Resources `14d0fd2` (0.4.0).
+- Installed at 06:48 while the game was closed. The installed hash is correct. The INI did not change.
+  Backup: `build/backup-before-construction-resources-20261226064834`.
+- Start in the game at 06:59, read from the loader log. Two packages and nine building files were read, none
+  rejected, in 14 ms. The world loaded, and the log has no framework error. No module of this installation has another
+  material, so there was no request. Construction Resources enabled eight resources from its other sources. The request
+  and the delivery are not verified in the game.
+- Next, the owner test in a disposable republic:
+  1. Add `,fabric:0.5` to the line `heating:plant.tank_control` in `[ModuleInstallation]`. Keep `fabric=0` in the
+     settings of Construction Resources. Start the game.
+  2. The log must show `requested construction resources: fabric` and `enabled resources:` with fabric.
+  3. Order the module. The office must deliver fabric from its fabric row, and the module must become active.
+  4. Set `Enabled=0` in Construction Resources. The installer must show `(no delivery)` at the fabric.
+  5. Use a wrong material name. The installer must refuse the module with `Unknown material`.
+
+## Free changes with maintenance off, 25 December 2026
+
+Owner rule: with the maintenance setting of the game off, each installation, replacement and connection is free and
+immediate. The cost of the module does not apply.
+
+- Change. `grid::set_free` follows the setting every 250 ms. Paid connections use the immediate path. A change of the
+  setting makes open dialogs stale. The installer shows `Immediate installation.`
+- Existing orders complete without cost after 2 seconds with the setting off. The game clears +879 of a started job
+  (1565E4 calls 179D70, which writes at 179DE3). This is not a lost order.
+- A load keeps saved orders. If the setting cannot be read, the usual costs apply. The public C headers did not change.
+  See [Maintenance off](construction.md#maintenance-off).
+- Offline. `./scripts/verify.ps1` passed 32 of 32.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 45 of 45, with formatting and static analysis.
+- Mutation check. Without the free state in `paid()`, `mbf_grid_test` failed. The source was restored.
+- No test covers the changes in `native_transformer.cpp`. No game check.
+- DLL SHA-256 `38B6C7705CD4627D146F54D07C8F21BFDF545392732C5603971D9FA0D10EF8C3`.
+- Installed at 14:11 while the game was closed. The installed hash is correct. The INI did not change.
+  Backup: `build/backup-before-maintenance-off-20261225141127`.
+- Next: the [owner test](construction.md#maintenance-off).
+
+## Orders with maintenance off, static check, 25 December 2026
+
+Question: can module orders use offices, workers and deliveries when the game maintenance setting is off? No code
+change. No game test. Static reading of the executable with SHA-256 `3EB4649C...`. Addresses are hexadecimal RVAs.
+
+- The setting has more than 200 uses. The world object is static at A1EF20. Thus some code reads the setting at A1F504
+  directly. A search for the offset +5E4 alone does not find these uses.
+- Two checks are not the only barrier. Office assignment (17A638), the job tests (1C2A40, 1C2AB0, 1C2B20), the office
+  scans (15EBB2, 15FED0, 1600AA), the delivery progress (165B76, 165D80, 1668EE, 166A6C, 166CA0), the workers (16C32D)
+  and the work step (171A71) read the setting separately.
+- The main update releases the job. At 1565E4 it reads the setting for a building with an active job. With the setting
+  off, it calls 179D70. That function then reads +604, which is 1 for a completed building, and starts the release.
+- Zero wear also blocks assignment at 17A653. The start (1C1A50) and the cleanup (1C2390) do not read the setting.
+- Candidate: keep the native setting on and stop the growth of wear. Building wear grows in 1C0470 and machine wear in
+  1C2980. The functions for vehicle wear are not known. The zero-wear check at 17A653 stays a problem.
+- Decision of the owner: with maintenance off, all changes are free and immediate. The candidate is not in use.
+
+## Removal with waste management off, 25 December 2026
+
+Owner rule: with waste management off, a removal must not make waste and must not fail because of waste storage.
+
+- Cause. The usual removal already obeyed the rule. A removal was denied before the read of the waste setting in two
+  cases: the profile had no building type yet, or a linked plugin removed a module that is not in the profile.
+- Change. These two cases succeed without a deposit when waste management is off. With waste management on, or with a
+  setting that cannot be read, they stay denied. See [removal settings](native-waste.md#configure-module-removal).
+- The public C headers did not change.
+- Offline. `./scripts/verify.ps1` passed 32 of 32.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 44 of 44, with formatting and static analysis.
+- Mutation check. The two cases always gave false. `mbf_grid_test` and `mbf_native_grid_test` failed. The source was
+  restored.
+- DLL SHA-256 `699C1EB0D29345FF84D09EE0FA0081B832AD0F9FB612EB96D82540BB33BB8F4E`.
+- Installed at 12:55 while the game was closed. The INI did not change.
+  Backup: `build/backup-before-waste-off-20261225125549`. No game check.
+
+## New game on a map, 25 December 2026
+
+Report: after the start of a campaign, the log showed `inventory rejected. Failed to resolve native save folder`. The
+module window stayed blocked for the session.
+
+- Cause. The native path of a new game is a map folder, for example `campaign_map`. The load accepted only
+  `terrainblank`, `saved_last`, `terrain_reload` and `save/<name>`.
+- Change. A path that is not a save folder or a reload folder starts with an empty inventory. The load stays blocked if
+  the map folder contains `ModularFramework.inventory`, or if the path is empty. The rejection log now shows the path.
+  See [storage](building-modules.md#storage). The save rules did not change.
+- Offline. `./scripts/verify.ps1` passed 32 of 32.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 44 of 44, with formatting and static analysis.
+- Mutation check. `map_template` gave false. `mbf_save_files_test` and `mbf_native_grid_test` failed. The source was
+  restored.
+- DLL SHA-256 `30CF1C40019D69AC27F98763790F3489DCEA88632E300ACAA16CB278D2D8A750`.
+- Installed at 12:14 while the game was closed. The INI did not change.
+  Backup: `build/backup-before-map-start-20261225121444`. No game check.
+
+## Base production of a profile, 25 December 2026
+
+Request: a power plant must give no output without modules, without a visible helper module.
+
+- Cause. The only method was a module with a flat value of -1. The player saw it and could remove it.
+- Change. A profile in `buildings.jsonc` has the optional field `baseProduction` from 0 to 1 (default 1). It is the
+  start value of `mbf:production_rate` for both factors. See [profiles](profiles.md) and
+  [native application](effects.md#native-application). A base other than 1 also installs the production hooks.
+- While the module data is blocked, a building with such a base gets the base and not its native values.
+- The public C headers did not change. A plugin profile has the base 1.
+- Offline. `./scripts/verify.ps1` passed 32 of 32.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 44 of 44, with formatting and static analysis.
+- Other checks. The four schema scripts passed.
+- Mutation check. The blocked case ignored the base. `mbf_grid_test` failed. The source was restored.
+- DLL SHA-256 `DF396FEDD673260FEB6BADF572D83C70AFB569915E7CE63CD7E8482918BB165E`.
+- Installed at 11:52 while the game was closed. The INI did not change.
+  Backup: `build/backup-before-base-production-20261225115244`.
+- No game check. Open: the behaviour of a native power plant with the recipe amount 0.
+
+## Machine wear repair costs, 25 December 2026
+
+Owner rule: a module that follows native machine wear adds installation cost × wear × share to the machine
+replacement bill. Only the building wear variant existed.
+
+- Cause. The framework had only the C function `bindBuilding`, and it changed only job kind 18.
+- Change. Equipment JSONC has the optional field `wear` with `input` (`machine` or `building`) and `repairShare`
+  (default 0.25). A package or `loadEquipment` binds it when it publishes the equipment. A kind 19 bill gets only the
+  machine modules with the machine wear from 1C31B0. A kind 18 bill gets only the building modules. The log shows
+  `MBF repair cost machines`. See [repair costs](wear.md#repair-costs).
+- The public C headers did not change. `bindBuilding` gives `MBF_DUPLICATE` for an ID with machine wear.
+- The check of the machine wear bytes now also occurs without module construction.
+- Limits. An older DLL rejects an equipment file with `wear`. Module orders get no extra cost. A change of the wear
+  during an active machine replacement does not change its bill.
+- Offline. `./scripts/verify.ps1` passed 32 of 32.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 44 of 44, with formatting and static analysis.
+  The first run stopped: clang-tidy 16 crashed on an optional rule in `equipment.cpp`. The rule now uses `exempt`
+  as the value for no binding.
+- Other checks. The four schema scripts passed. `./scripts/binding-check.ps1` passed.
+- Mutation check. The kind 19 path used the building wear. `mbf_native_machine_repair_test`
+  failed. The preview had 6 workdays and not 7. The source was restored.
+- DLL SHA-256 `60846A1B8B2970AB8FEB79560EE0BFF22E4B9C3A394AB38170AC2E6C8BF37A51`.
+- Installed at 11:41 while the game was closed. DLL SHA-256
+  `60846A1B8B2970AB8FEB79560EE0BFF22E4B9C3A394AB38170AC2E6C8BF37A51`. The INI did not change.
+  Backup: `build/backup-before-machine-wear-20261225114129`.
+- No game check.
+
+## Reload through terrain_reload, 25 December 2026
+
+Owner report: a new control house in a new save did not load its modules correctly. The log shows
+`inventory blank terrain`, then `inventory capture refused` at the save, then
+`inventory rejected. Failed to resolve native save folder. Native slot check failed` at the load.
+
+- Cause. For a reload, the game (1.2.0.9, at 333DA1) sets the native path to `terrain_reload`, saves with 450F50,
+  restores the old path and then loads `terrain_reload`. The framework accepted only `save/<name>` and
+  `saved_last`. Thus it blocked all modules after the reload.
+- Change. The save hook keeps one inventory in memory with the fingerprint of the saved files. The next load from
+  `terrain_reload` uses it only if the fingerprint is equal. The framework writes no inventory file in this folder.
+- The folder also receives extracted ZIP saves. Thus `terrain_reload` is never a new slot. Without a matching
+  inventory, the modules stay blocked. A load from a different folder drops the kept inventory. A normal save
+  does not change it, because the fingerprint protects it.
+- The public interface did not change.
+- Offline. `./scripts/verify.ps1` passed 32 of 32. The new fingerprint test failed when the comparison was removed.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 43 of 43, with formatting and static analysis.
+  The native test uses a mock host. It covers a release between the save and the load, and a republic without
+  buildings.
+- Installed at 10:53 while the game was closed. DLL SHA-256
+  `6C4BC2428E34FA79E181DCA4B505A3C96C93C69FDF004FAF7FF3530E9AF4AE75`. The INI did not change.
+  Backup: `build/backup-before-reload-20261225105343`.
+- No game check. Next, the owner makes a new republic, installs a module in a control house, lets
+  the game reload, and checks the module and the log line `inventory kept for reload`.
+- Known limit, ZIP saves (see the open defect in the autosave investigation). 450F50 changes the path after the
+  hook read it. The hook logs `inventory skipped` and the archive has no inventory. A load of a ZIP save now logs
+  `No kept inventory matches terrain_reload` and stays blocked, as before. This comes from disassembly and code
+  reading. No ZIP save was tested in the game.
+- Also not tested: a reload while `AUTOSAVE_TO_ZIP` is not 0.
+
 ## Wear increase replaced the module bill, 24 December 2026
 
 Owner result with DLL `077F471B...`: on a worn building, a normal reconstruction replaced the active module job.

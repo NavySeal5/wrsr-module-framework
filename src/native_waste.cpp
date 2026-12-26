@@ -439,7 +439,8 @@ std::wstring removal_label(const grid::Part& part) {
 }
 void start_removal(const TsmHost& host) {
     removalHost = &host;
-    grid::set_deposit(remove_module, prepare_removal, check_module);
+    grid::set_deposit(remove_module, prepare_removal, check_module,
+                      []() noexcept { return waste_mode() == Mode::off; });
 }
 void start_waste_probe(const TsmHost& host, int building) noexcept {
     constexpr Byte entry[]{0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x40, 0x18, 0x48,

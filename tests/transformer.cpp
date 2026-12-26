@@ -714,7 +714,7 @@ TEST_CASE("A building file can set construction costs in any key order") {
     rejected(R"({"DEFAULT":"free"})", "Expected FREE or a bill");
     rejected(R"({"DEFAULT":{}})", "requires workdays");
     rejected(R"({"DEFAULT":{"workdays":0}})", "positive number");
-    rejected(R"({"DEFAULT":{"workdays":1,"materials":{"wood":1}}})", "Unknown material");
+    rejected(R"({"DEFAULT":{"workdays":1,"materials":{"two words":1}}})", "Invalid material name");
     rejected(R"({"DEFAULT":{"workdays":1,"money":1}})", "Unknown bill property");
     rejected(R"({"DEFAULT":"FREE","DEFAULT":"FREE"})", "Duplicate property");
 }

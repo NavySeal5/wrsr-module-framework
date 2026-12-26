@@ -1,6 +1,6 @@
 # Equipment condition
 
-Use the private [wear model](../src/wear.hpp) on the simulation thread. It implements point 16.3.1.7. The public C service does not yet expose these controls. It can read the [building wear](#read-building-wear) and add [repair costs](#repair-costs).
+Use the private [wear model](../src/wear.hpp) on the simulation thread. It implements point 16.3.1.7. The public C service does not yet expose these controls. It can read the [building wear](#read-building-wear) and bind [repair costs](#repair-costs).
 
 ## Prepare a layout
 
@@ -34,9 +34,23 @@ The result is structural wear only. It does not include machine wear. The value 
 
 ## Repair costs
 
-Get the table with `mbfWearRules(api)`. A null result means that the framework does not support it. At startup, after `registerEquipment`, call `bindBuilding` with the equipment ID and a share from 0 to 1. Use 0.25 for the default share. The table does not change the performance of a module.
+A module can follow one native wear value. There are two ways to bind it.
 
-When the player starts a building reconstruction, the framework adds installation cost × wear × share for each installed module with a binding. The game preview shows the same total. The cost comes from the installation recipe of the module. The building needs a module profile (`mbfGrid`). The log shows `MBF repair cost` with the added amounts. Module orders and machine replacement do not get this cost. If a value is not valid, the native bill does not change.
+- JSONC: set the field [`wear`](definitions.md#file-format) of the equipment, for example `"wear": {"input": "machine", "repairShare": 0.25}`. `input` is `machine` or `building`. `repairShare` is from 0 to 1. The default is 0.25.
+- C interface, for building wear only: get the table with `mbfWearRules(api)`. A null result means that the framework does not support it. At startup, after `registerEquipment`, call `bindBuilding` with the equipment ID and a share from 0 to 1. Use 0.25 for the default share.
+
+One equipment ID follows one input with one share. A different second binding gives `MBF_DUPLICATE`. Thus `bindBuilding` gives this result for an ID with `"input": "machine"`. A binding does not change the performance of a module.
+
+| Input | Native job | Native wear | Start of the log line |
+|---|---|---|---|
+| `building` | Reconstruction of the building (kind 18) | Structural wear | `MBF repair cost id=` |
+| `machine` | Machine replacement (kind 19) | Machine wear | `MBF repair cost machines id=` |
+
+When the player or an office starts one of these jobs, the framework adds installation cost × wear × share for each installed module with the applicable input. The two bills never mix. The game preview shows the same total. The cost comes from the installation recipe of the module. A material that the native bill does not contain becomes a new row. The building needs a module profile (`mbfGrid`). Module orders do not get this cost. If a value is not valid, the native bill does not change.
+
+The machine wear comes from the game function 1C31B0. The framework calls it only if the bytes of the [native priority](construction.md#evidence) bindings are correct. This check does not need `ModuleConstruction`. A building without a machine life has a machine wear of zero and gets no cost.
+
+The check of a machine replacement bill with module costs is offline only. No test in the game shows the preview, the deliveries or the completion of such a bill.
 
 In the offline model, call `repair_surcharge` with `building` before a reconstruction, or with `native` before a machine replacement. The result is the sum of installation cost × wear × `repair_share` for the applicable modules. The default share is 0.25. The function does not change the panel or a native bill. The native bill does not use this function.
 

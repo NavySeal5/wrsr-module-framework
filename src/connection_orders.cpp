@@ -1,4 +1,5 @@
 #include "connection_orders.hpp"
+#include "resource_requests.hpp"
 #include <algorithm>
 #include <charconv>
 #include <map>
@@ -47,6 +48,11 @@ grid::Recipe default_cost(unsigned type) {
 grid::Recipe parse_cost(std::string_view text) {
     return text == "free" ? grid::Recipe{} : grid::parse_recipe(text);
 }
+grid::Recipe setting_cost(std::string_view text) {
+    auto recipe = parse_cost(text);
+    resources::request(recipe);
+    return recipe;
+}
 grid::Recipe resolve_cost(unsigned type, const std::optional<grid::Recipe>& fileType,
                           const std::optional<grid::Recipe>& fileDefault,
                           const std::optional<grid::Recipe>& setting) {
@@ -57,7 +63,8 @@ grid::Recipe resolve_cost(unsigned type, const std::optional<grid::Recipe>& file
     return setting ? *setting : default_cost(type);
 }
 bool add(grid::Installation ticket) {
-    if (!grid::usable() || ticket.spot.empty() || ticket.recipe.days <= 0)
+    if (!grid::usable() || ticket.spot.empty() || ticket.recipe.days <= 0 ||
+        resources::has_unknown(ticket.recipe))
         return false;
     std::lock_guard lock(guard);
     const auto found = store.find(ticket.site);

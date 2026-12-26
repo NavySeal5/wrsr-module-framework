@@ -8,24 +8,63 @@
 
 namespace mbf::grid {
 namespace {
-constexpr std::array<std::string_view, maxMaterials> names{"steel",        "bricks",      "boards",
-                                                           "prefabpanels", "concrete",    "gravel",
-                                                           "asphalt",      "mcomponents", "ecomponents"};
-constexpr std::array<std::string_view, maxMaterials> labels{
-    "Steel", "Bricks", "Boards", "Panels", "Concrete", "Gravel", "Asphalt", "Mechanical", "Electronic"};
+struct Label {
+    std::string_view name, label;
+};
+// The native materials of the offices come first.
+constexpr Label vanilla[]{{"steel", "Steel"},
+                          {"bricks", "Bricks"},
+                          {"boards", "Boards"},
+                          {"prefabpanels", "Panels"},
+                          {"concrete", "Concrete"},
+                          {"gravel", "Gravel"},
+                          {"asphalt", "Asphalt"},
+                          {"mcomponents", "Mechanical"},
+                          {"ecomponents", "Electronic"},
+                          {"aluminium", "Aluminium"},
+                          {"wood", "Wood"},
+                          {"yellowcake", "Uranium oxide"},
+                          {"waste_plastic", "Plastic waste"},
+                          {"plants", "Crops"},
+                          {"chemicals", "Chemicals"},
+                          {"fabric", "Fabric"},
+                          {"alcohol", "Alcohol"},
+                          {"food", "Food"},
+                          {"clothes", "Clothes"},
+                          {"plastics", "Plastics"},
+                          {"eletronics", "Electronics"},
+                          {"explosives", "Explosives"},
+                          {"rawgravel", "Raw gravel"},
+                          {"coal", "Coal"},
+                          {"rawcoal", "Raw coal"},
+                          {"iron", "Iron"},
+                          {"rawiron", "Raw iron"},
+                          {"bauxite", "Bauxite"},
+                          {"rawbauxite", "Raw bauxite"},
+                          {"uranium", "Uranium ore"}};
+// Parts of a bill and of a building that are not cargo.
+constexpr std::string_view reserved[]{"workdays", "workers", "eletric", "heat", "vehicles", "trains"};
+const Label* find_label(std::string_view name) {
+    const auto it =
+        std::find_if(std::begin(vanilla), std::end(vanilla), [&](const Label& l) { return l.name == name; });
+    return it == std::end(vanilla) ? nullptr : it;
+}
+bool material_name(std::string_view name) {
+    constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+    return !name.empty() && name.size() <= 31 && name.find_first_not_of(allowed) == name.npos &&
+           std::find(std::begin(reserved), std::end(reserved), name) == std::end(reserved);
+}
 void require(bool ok) {
     if (!ok)
         throw std::invalid_argument("Invalid installation recipe");
 }
 void validate(const Recipe& r) {
-    require(std::isfinite(r.days) && r.days > 0 && r.days <= 1000000 && r.materials.size() <= names.size());
-    std::array<bool, maxMaterials> used{};
-    for (const auto& item : r.materials) {
-        const auto it = std::find(names.begin(), names.end(), item.name);
-        require(it != names.end() && std::isfinite(item.tonnes) && item.tonnes > 0 && item.tonnes <= 1000000);
-        const auto i = static_cast<size_t>(it - names.begin());
-        require(!used[i]);
-        used[i] = true;
+    require(std::isfinite(r.days) && r.days > 0 && r.days <= 1000000 && r.materials.size() <= maxMaterials);
+    for (auto item = r.materials.begin(); item != r.materials.end(); ++item) {
+        require(material_name(item->name) && std::isfinite(item->tonnes) && item->tonnes > 0 &&
+                item->tonnes <= 1000000);
+        require(
+            std::none_of(r.materials.begin(), item, [&](const Material& m) { return m.name == item->name; }));
     }
 }
 std::string number(float value) {
@@ -35,6 +74,13 @@ std::string number(float value) {
     return {buf, r.ptr};
 }
 } // namespace
+bool is_native_material(std::string_view name) {
+    const auto* found = find_label(name);
+    return found && found < vanilla + maxMaterials;
+}
+bool is_vanilla_material(std::string_view name) {
+    return find_label(name) != nullptr;
+}
 void check_recipe(const Recipe& recipe) {
     validate(recipe);
 }
@@ -87,8 +133,9 @@ std::vector<std::wstring> describe(const Recipe& recipe) {
     auto add = [&](const std::string& line) { lines.emplace_back(line.begin(), line.end()); };
     add(number(recipe.days) + " workdays");
     for (const auto& item : recipe.materials) {
-        auto it = std::find(names.begin(), names.end(), item.name);
-        add(std::string(labels[static_cast<size_t>(it - names.begin())]) + " " + number(item.tonnes) + " t");
+        const auto* found = find_label(item.name);
+        add(std::string(found ? found->label : std::string_view(item.name)) + " " + number(item.tonnes) +
+            " t");
     }
     return lines;
 }

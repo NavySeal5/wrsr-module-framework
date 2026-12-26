@@ -96,6 +96,8 @@ then `inventory scan` and `inventory loaded`. A valid ID that differs from the s
 still causes rejection. If the waiting message persists, keep the original save and
 check the loader log for the first index and observed ID.
 A missing file permits a new inventory. A rejected file disables editing. Keep the previous save if a write fails.
+A new game on a map starts with an empty inventory. A map path is a path that is not a save folder or a reload
+folder. If its folder contains ModularFramework.inventory, the framework rejects the load.
 Check the loader log for inventory saved, loaded, rejected or disabled messages.
 
 If the panel shows **Inventory does not match this save**, the inventory belongs to a different

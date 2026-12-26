@@ -76,7 +76,8 @@ A host must supply the JSONC bytes. No author DLL is necessary.
 The framework applies `mbf:production_rate` to a building if all these conditions are true.
 
 - The building type has an installed feature bit. See [the types](#building-types-that-the-hooks-cover).
-- The asset has a module grid. An active module has a production effect.
+- The asset has a module grid. An active module has a production effect, or the
+  profile has a `baseProduction` other than 1.
 - No consumer registered a production source for the asset or claimed the property.
 
 A grid without a request callback uses the inventory of the framework. A module
@@ -84,11 +85,22 @@ with a property condition stays inactive there, because no component supplies th
 property. A grid with a callback uses only a linked inventory. If a consumer
 claims the property after a delivery, the framework releases its value first.
 
-The framework calculates two factors with the same group rules and base 1. The
+The framework calculates two factors with the same group rules and the same base.
+The base is 1, or the `baseProduction` of a [package profile](profiles.md). A
+profile of a plugin always has 1. The
 production factor uses all active modules. The electricity factor uses only the
 modules with `"scale"`. Both are relative to the native values. Two active
 modules with +0.5 in the additive group, one `"scale"` and one `"keep"`, give
 production 2 and electricity 1.5.
+
+The factors stay relative to the native values. A base changes only the start of
+the calculation. With base 0 and one `"scale"` module with +0.25 in the flat group,
+both factors are 0.25. A `"keep"` module does not change the electricity factor.
+Thus this factor stays at the base. A percentage group cannot increase a base of 0.
+
+If the module data is blocked, for example after a rejected load, a building with
+a base of 1 keeps its native values. A building with a different base gets the
+base for both factors. Thus such a plant does not give its full native output.
 
 - The electricity factor changes `CONSUMPTION_PER_SECOND` only. It does not change the
   electricity for each worker, the lamps or the output of a power plant.

@@ -61,6 +61,8 @@ void draw_installer();
 void close_installer();
 void start_construction_probe(const TsmHost&, const char*) noexcept;
 void start_installation(const TsmHost&, bool) noexcept;
+// True from 'delivers' if the offices deliver a non-native material. Null without Construction Resources.
+void set_delivery(int (*delivers)(const char*)) noexcept;
 // Without module construction: only the repair cost in the reconstruction bill.
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;

@@ -25,8 +25,10 @@ inline grid::Recipe bill(Reader& reader) {
                 try {
                     grid::check_recipe({1, {material}});
                 } catch (const std::invalid_argument&) {
-                    reader.error_at(at, "Unknown material");
+                    reader.error_at(at, "Invalid material name");
                 }
+                if (recipe.materials.size() == grid::maxMaterials)
+                    reader.error_at(at, "Too many materials");
                 recipe.materials.push_back(material);
             });
         } else

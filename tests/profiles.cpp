@@ -130,6 +130,19 @@ TEST_CASE("Each profile limit accepts its boundary and rejects the next value") 
         bad(with_initial(initial));
 }
 
+TEST_CASE("The base production is a number from 0 to 1 with the default 1") {
+    const auto with = [](const std::string& value) {
+        return change(file(), R"("asset")", R"("baseProduction":)" + value + R"(,"asset")");
+    };
+    CHECK(parse(file())[0].baseProduction == 1);
+    CHECK(parse(with("0"))[0].baseProduction == 0);
+    CHECK(parse(with("1"))[0].baseProduction == 1);
+    CHECK(parse(with("0.5"))[0].baseProduction == 0.5);
+    for (const auto* value : {"-0.1", "1.1", "1e999", "\"0\"", "true", "null", "[0]"})
+        bad(with(value));
+    bad(with(R"(0,"baseProduction":0)"));
+}
+
 TEST_CASE("Bills use the installation recipe rules") {
     CHECK(parse(with_bill(R"({"workdays":1000000})")).size() == 1);
     CHECK(parse(with_bill(R"({"workdays":1,"materials":{}})")).size() == 1);
@@ -141,7 +154,7 @@ TEST_CASE("Bills use the installation recipe rules") {
         bad(with_bill(std::string(R"({"workdays":)") + value + "}"));
         bad(with_bill(std::string(R"({"workdays":1,"materials":{"steel":)") + value + "}}"));
     }
-    for (const auto* text : {"{}", R"({"materials":{}})", R"({"workdays":1,"materials":{"wood":1}})",
+    for (const auto* text : {"{}", R"({"materials":{}})", R"({"workdays":1,"materials":{"heat":1}})",
                              R"({"workdays":1,"materials":{"steel":1,"steel":1}})",
                              R"({"workdays":1,"cost":1})", R"({"workdays":1,"materials":[]})"})
         bad(with_bill(text));
@@ -331,6 +344,12 @@ TEST_CASE("The validator gives exit codes for packages and profile files") {
     write(root / "good.jsonc", file());
     CHECK(validate("--profiles " + quoted(root / "bad.jsonc")) == 1);
     CHECK(validate("--profiles " + quoted(root / "good.jsonc")) == 0);
+    // An unknown material name gives a warning only. A mod can supply it.
+    write(
+        root / "modded.jsonc",
+        R"({"version":1,"profiles":[{"asset":"a","groups":[{"category":"a:b","label":"B","capacity":1}],)"
+        R"("modules":[{"equipment":"a:c","details":"C","bill":{"workdays":1,"materials":{"modstuff":1}}}]}]})");
+    CHECK(validate("--profiles " + quoted(root / "modded.jsonc")) == 0);
     CHECK(validate("--profiles " + quoted(root / "good.jsonc") + " " + quoted(root / "good.jsonc")) == 1);
 
     const auto package = [&](const std::string& id, const std::string& body) {

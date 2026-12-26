@@ -100,6 +100,15 @@ TEST_CASE("Production effects install on demand, resolve both factors and serve 
     CHECK(factors->amount == 2);
     CHECK(factors->electricity == 1);
     CHECK_FALSE(production_factors(Catalog{}, {}));
+    // A base other than 1 gives a value also without a production effect.
+    factors = production_factors(Catalog{}, {}, 0);
+    REQUIRE(factors);
+    CHECK(factors->amount == 0);
+    CHECK(factors->electricity == 0);
+    factors = production_factors(catalog, {{{"fx:scale", 1}, {"fx:keep", 1}}, {}}, .5);
+    REQUIRE(factors);
+    CHECK(factors->amount == 1);
+    CHECK(factors->electricity == .75);
 
     configure("fx_works", 6);
     grid::clear();

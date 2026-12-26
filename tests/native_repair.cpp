@@ -2,6 +2,7 @@
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "installation_bill.hpp"
+#include "resource_requests.hpp"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdarg>
@@ -27,6 +28,11 @@ void service_installation(uint64_t) noexcept;
 std::string building_anchor(const unsigned char*, std::string_view, uint32_t);
 bool module_order_active(const unsigned char*) noexcept;
 const wchar_t* queue_status(const mbf::grid::Site&, const unsigned char*) noexcept;
+bool maintenance_off() noexcept;
+void set_delivery(int (*)(const char*)) noexcept;
+bool construction_enabled() noexcept;
+bool construction_requested() noexcept;
+const wchar_t* construction_refusal(const unsigned char*) noexcept;
 } // namespace mbf::native
 
 namespace {
@@ -48,7 +54,7 @@ struct Stage {
 constexpr uintptr_t labour = 0x1234;
 // Part of the test program. The hook helper accepts only the code of a loaded image.
 alignas(4096) B image[0xae9000];
-std::array<char, 32> steel{"steel"}, bricks{"bricks"};
+std::array<char, 32> steel{"steel"}, bricks{"bricks"}, wood{"wood"};
 B* exe{};
 std::string lines;
 Build detour{};
@@ -56,10 +62,12 @@ std::list<std::vector<Item>> grown;
 std::list<std::vector<B>> stageMemory;
 // Native builder settings.
 int kind = 18, stageCount = 1;
-bool noBricks{}, noGrow{}, twoWork{};
+bool noBricks{}, noWood{}, noGrow{}, twoWork{};
+unsigned woodLookups{};
 // The machine flag of the last builder call.
 B builderMachines{};
 float machineWear{};
+int machineReads{};
 int flushes{};
 double flushSeconds = -1;
 
@@ -86,6 +94,10 @@ uintptr_t lookup(B*, const char* name) {
         return reinterpret_cast<uintptr_t>(steel.data());
     if (std::strcmp(name, "bricks") == 0 && !noBricks)
         return reinterpret_cast<uintptr_t>(bricks.data());
+    if (std::strcmp(name, "wood") == 0) {
+        ++woodLookups;
+        return noWood ? 0 : reinterpret_cast<uintptr_t>(wood.data());
+    }
     return 0;
 }
 void grow(Vector* list, size_t additional) {
@@ -128,6 +140,7 @@ void native_increase(B*, B* b) {
     items[1].required = 1;
 }
 float native_machine_wear(B*, B*) {
+    ++machineReads;
     return machineWear;
 }
 void native_wear_flush(B*, B*, double seconds) {
@@ -293,6 +306,20 @@ struct Fixture {
         const auto* rules = mbfWearRules(&api);
         REQUIRE(rules);
         REQUIRE(rules->bindBuilding(part.id, .25) == MBF_OK);
+    }
+    // The boiler follows building wear. The pump follows machine wear.
+    void mixed_equipment() {
+        auto& api = equipment_service();
+        register_definitions("mixed", R"({"version":1,"equipment":[
+            {"id":"test:boiler","category":"test:boilers","slots":1,"wear":{"input":"building"}},
+            {"id":"test:pump","category":"test:pumps","slots":1,"wear":{"input":"machine"}}]})",
+                             "test");
+        const MbfBuildingGroup groups[]{{"test:boilers", "Boilers", 1, 1, "test:boiler"},
+                                        {"test:pumps", "Pumps", 1, 1, "test:pump"}};
+        const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), 7, "plant", 2, groups};
+        const MbfGridPart options[]{{"test:boiler", "Boiler", "Coal", nullptr, 1},
+                                    {"test:pump", "Pump", "Water", nullptr, 1}};
+        REQUIRE(mbfGrid(&api)->configure(&profile, options, 2, nullptr) == MBF_OK);
     }
     std::pair<int, std::vector<Item>> read(Vector stages, int days) {
         std::vector<Item> items;
@@ -513,6 +540,71 @@ TEST_CASE("The repair cost works without module construction", "[.off]") {
     CHECK(f.start().second == repaired());
 }
 
+// Runs in its own process: module construction is off.
+TEST_CASE("Machine replacement bills get the machine wear cost", "[.machines]") {
+    static Fixture f;
+    INFO(lines);
+    f.mixed_equipment();
+    f.priority_bindings();
+    mbf::native::start_repair_bill(f.host);
+    REQUIRE(detour);
+    jump(0x1c31b0, &native_machine_wear);
+    const std::vector<Item> replaced{{labour, 0, 7.5F},
+                                     {reinterpret_cast<uintptr_t>(steel.data()), 0, 1.5F},
+                                     {reinterpret_cast<uintptr_t>(bricks.data()), 0, 1}};
+    const auto unchanged = [&](std::pair<int, std::vector<Item>> result) {
+        return result.first == 5 && result.second == vanilla;
+    };
+    machineWear = 1;
+
+    // Kind 18 has building wear .5 and the boiler. Kind 19 has machine wear 1 and the pump.
+    kind = 19;
+    lines.clear();
+    const auto preview = f.preview(1);
+    CHECK(preview.first == 7);
+    CHECK(preview.second == replaced); // The bricks are a new material.
+    CHECK(lines.empty());
+    kind = 18;
+    CHECK(f.preview().second == repaired());
+    CHECK(f.start().second == repaired());
+    CHECK(count("MBF repair cost id=0 wear=0.5 modules=1") == 1);
+
+    // The building wear is not necessary for a machine replacement.
+    put(f.object, 0xec8, 0.);
+    f.machine_start();
+    kind = 19;
+    lines.clear();
+    CHECK(f.start().second == replaced);
+    CHECK(builderMachines == 1);
+    CHECK(count("MBF repair cost machines id=0 wear=1 modules=1 workdays=+2 steel=+0.5t bricks=+1t") == 1);
+    CHECK(count("\n") == 1);
+    put(f.object, 0xec8, .5);
+
+    // The job kind must agree with the flag of the builder.
+    lines.clear();
+    CHECK(unchanged(f.preview(0)));
+    kind = 18;
+    CHECK(unchanged(f.preview(1)));
+    kind = 19;
+    CHECK(unchanged(f.preview(1, f.world + 8)));
+    machineWear = 0;
+    CHECK(unchanged(f.preview(1)));
+    machineWear = 1;
+    CHECK(lines.empty());
+    noBricks = true;
+    CHECK(unchanged(f.preview(1)));
+    CHECK(unchanged(f.preview(1)));
+    noBricks = false;
+    CHECK(count("MBF repair cost skipped") == 1);
+
+    // Only a module with building wear stays.
+    const auto anchor = mbf::native::building_anchor(f.object, "plant", 7);
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor), 1, {}));
+    CHECK(unchanged(f.preview(1)));
+    kind = 18;
+    CHECK(f.preview().second == repaired());
+}
+
 namespace {
 std::wstring status_text(Fixture& f) {
     const auto* text = mbf::native::queue_status(f.site, f.object);
@@ -571,7 +663,7 @@ TEST_CASE("Native reconstruction and machine replacement go before a queued modu
     put(f.object, 0x879, static_cast<B>(0));
     put(f.world, 0x5e4, 0);
     tick(13);
-    CHECK(status_text(f) == L"Maintenance is off.");
+    CHECK(status_text(f).empty()); // The order completes without cost.
     put(f.world, 0x5e4, 1);
     put(f.object, 0x604, 0.5F);
     tick(13);
@@ -667,4 +759,238 @@ TEST_CASE("A wrong priority binding disables only the priority", "[.nopriority]"
     f.link_office(true);
     f.start();
     CHECK(builderMachines == 1);
+    // The machine wear function is not verified. The framework does not call it.
+    jump(0x1c31b0, &native_machine_wear);
+    machineWear = 1;
+    kind = 19;
+    lines.clear();
+    CHECK(f.preview(1).second == vanilla);
+    CHECK(f.preview(1).first == 5);
+    CHECK(machineReads == 0);
+    CHECK(count("machine wear binding unavailable") == 1);
+    CHECK(count("\n") == 1);
+}
+
+// Runs in its own process: it changes the maintenance setting.
+TEST_CASE("The game gives the state of a material of another mod", "[.materials]") {
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.host.configString = [](const char*, const char* section, const char*, char* out, int size,
+                             const char* fallback) {
+        const auto* value =
+            std::strcmp(section, "ModuleInstallation") == 0 ? "workdays:8,steel:2,wood:1" : fallback;
+        return std::snprintf(out, static_cast<size_t>(size), "%s", value);
+    };
+    mbf::native::set_delivery(nullptr);
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(detour);
+    const auto anchor = mbf::native::building_anchor(f.object, "plant", 7);
+    const auto view = [&] { return grid::view(f.site, 7, anchor); };
+    const auto choice = [&] { return view()->groups.at(0).cells.at(1).choices.at(0); };
+    CHECK(choice().available);
+    CHECK(choice().requirements.at(2) == L"Wood 1 t (no delivery)");
+    mbf::native::set_delivery([](const char* name) -> int { return std::strcmp(name, "wood") == 0 ? 1 : 0; });
+    mbf::resources::forget();
+    CHECK(mbf::resources::supply("wood") == mbf::resources::Supply::delivered);
+    woodLookups = 0;
+    CHECK(mbf::resources::supply("wood") == mbf::resources::Supply::delivered);
+    CHECK(woodLookups == 0);
+    REQUIRE(grid::change(*view(), 1, "test:boiler"));
+
+    // The mod of the material is gone. The saved order waits with one log line.
+    noWood = true;
+    mbf::resources::forget();
+    lines.clear();
+    woodLookups = 0;
+    for (uint64_t now = 1000; now <= 9000; now += 1000)
+        mbf::native::service_installation(now);
+    CHECK(count("MBF installation waits, unknown material module=test:boiler id=0") == 1);
+    CHECK(count("\n") == 1);
+    CHECK(woodLookups == 1);
+    CHECK(grid::installation(f.site)->phase == grid::InstallPhase::queued);
+    CHECK(std::wstring_view(mbf::native::queue_status(f.site, f.object)) ==
+          L"Unknown material. Cancel the order.");
+
+    noWood = false;
+    mbf::resources::forget();
+    mbf::native::service_installation(10000);
+    CHECK(count("MBF installation started") == 1);
+
+    // Without a world, the game gets no question.
+    put(f.world, 0xc368, uintptr_t{});
+    mbf::resources::forget();
+    noWood = true;
+    woodLookups = 0;
+    CHECK(mbf::resources::supply("wood") == mbf::resources::Supply::delivered);
+    CHECK(woodLookups == 0);
+}
+
+// Runs in its own process: the recipe has a material of another mod.
+TEST_CASE("A repair leaves out a material without delivery", "[.undelivered]") {
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.host.configString = [](const char*, const char* section, const char*, char* out, int size,
+                             const char* fallback) {
+        const auto* value =
+            std::strcmp(section, "ModuleInstallation") == 0 ? "workdays:8,steel:2,wood:1" : fallback;
+        return std::snprintf(out, static_cast<size_t>(size), "%s", value);
+    };
+    mbf::native::set_delivery(nullptr);
+    mbf::native::start_repair_bill(f.host);
+    REQUIRE(detour);
+    const auto required = [&](const auto& data) {
+        float tonnes{};
+        for (const auto& item : f.preview().second)
+            if (item.resource == reinterpret_cast<uintptr_t>(data.data()))
+                tonnes += item.required;
+        return tonnes;
+    };
+    const auto steelNative = [&] {
+        float tonnes{};
+        for (const auto& item : vanilla)
+            if (item.resource == reinterpret_cast<uintptr_t>(steel.data()))
+                tonnes += item.required;
+        return tonnes;
+    }();
+    CHECK(required(wood) == 0);
+    CHECK(required(steel) == steelNative + .25F);
+
+    mbf::native::set_delivery([](const char*) -> int { return 1; });
+    CHECK(required(wood) == .125F);
+    CHECK(required(steel) == steelNative + .25F);
+
+    noWood = true;
+    mbf::resources::forget();
+    CHECK(required(wood) == 0);
+    CHECK(required(steel) == steelNative + .25F);
+    CHECK(lines.find("resource lookup failed") == std::string::npos);
+}
+
+TEST_CASE("Without maintenance the existing orders complete without cost", "[.free]") {
+    static Fixture f;
+    static const void* hidden{};
+    INFO(lines);
+    f.equipment();
+    CHECK_FALSE(mbf::native::maintenance_off()); // No host.
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(detour);
+    f.host.readablePtr = [](const void* p, size_t) { return p && p != hidden ? 1 : 0; };
+    const auto anchor = anchor_of(f);
+    const auto view = [&] { return grid::view(f.site, 7, anchor); };
+    uint64_t now = 1000;
+    const auto tick = [&](uint64_t step = 500) { mbf::native::service_installation(now += step); };
+    const auto run = [&](int ticks) {
+        for (int i = 0; i < ticks; ++i)
+            tick();
+    };
+    const auto maintenance = [&](int value) { put(f.world, 0x5e4, value); };
+    const auto queued = [&] {
+        REQUIRE(grid::change(*view(), 1, "test:boiler"));
+        REQUIRE(orders(f) == 1);
+        lines.clear();
+    };
+    const auto remove = [&] {
+        maintenance(1);
+        tick();
+        REQUIRE(grid::change(*view(), 1, {}));
+        lines.clear();
+    };
+    const char* completed = "MBF installation completed free, maintenance off module=test:boiler id=0";
+
+    // A field that cannot be read is not "off".
+    maintenance(0);
+    CHECK(mbf::native::maintenance_off());
+    CHECK_FALSE(mbf::native::construction_requested());
+    CHECK(mbf::native::construction_enabled());
+    hidden = f.world + 0x5e4;
+    CHECK_FALSE(mbf::native::maintenance_off());
+    CHECK(mbf::native::construction_requested());
+    hidden = nullptr;
+    maintenance(1);
+
+    // A queued order completes only after 2000 ms without maintenance. An interruption starts again.
+    queued();
+    maintenance(0);
+    CHECK(status_text(f).empty());
+    CHECK(mbf::native::construction_refusal(f.object) == nullptr);
+    run(4); // 1500 ms.
+    CHECK(count(completed) == 0);
+    maintenance(1);
+    put(f.object, 0x604, 0.5F); // The order cannot start.
+    tick();
+    put(f.object, 0x604, 1.0F);
+    maintenance(0);
+    run(4);
+    CHECK(count(completed) == 0);
+    // A long gap between the samples also starts again.
+    tick(5000);
+    CHECK(count(completed) == 0);
+    run(3);
+    CHECK(count(completed) == 0);
+    tick();
+    CHECK(count(completed) == 1);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(count("lost") == 0);
+    tick();
+    CHECK(orders(f) == 0);
+    REQUIRE(view()->groups[0].cells[1].installed);
+
+    // Each new change is immediate.
+    REQUIRE(grid::change(*view(), 1, {}));
+    REQUIRE(grid::change(*view(), 1, "test:boiler"));
+    CHECK(orders(f) == 0);
+    remove();
+
+    // A busy building waits.
+    queued();
+    maintenance(0);
+    put(f.object, 0x879, static_cast<B>(1));
+    run(8);
+    put(f.object, 0x879, static_cast<B>(0));
+    put(f.object, 0xea8, static_cast<B>(1));
+    run(2);
+    put(f.object, 0xea8, static_cast<B>(0));
+    put(f.object, 0x604, 0.5F);
+    run(2);
+    CHECK(count(completed) == 0);
+    CHECK(orders(f) == 1);
+    put(f.object, 0x604, 1.0F);
+    tick();
+    CHECK(count(completed) == 1);
+    tick();
+    CHECK(orders(f) == 0);
+    remove();
+
+    // The game releases the job of an active order. The order is not lost.
+    queued();
+    tick();
+    REQUIRE(count("MBF installation started") == 1);
+    maintenance(0);
+    run(6);
+    CHECK(count(completed) == 0); // The job is still active.
+    maintenance(1);
+    tick();
+    maintenance(0);
+    put(f.object, 0x879, static_cast<B>(0));
+    run(4);
+    CHECK(count(completed) == 0);
+    CHECK(orders(f) == 1);
+    tick();
+    CHECK(count(completed) == 1);
+    CHECK(count("lost") == 0);
+    CHECK(count("MBF installation stopped") == 0);
+    tick();
+    CHECK(orders(f) == 0);
+    remove();
+
+    // With maintenance, a released job is a lost order.
+    queued();
+    tick();
+    REQUIRE(count("MBF installation started") == 1);
+    put(f.object, 0x879, static_cast<B>(0));
+    tick();
+    CHECK(count("MBF installation lost") == 1);
+    CHECK(orders(f) == 0);
 }

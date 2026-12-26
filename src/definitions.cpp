@@ -89,6 +89,28 @@ DataEffect effect(Reader& reader, std::string_view owner) {
         reader.error_at(start, "Supply electricity: scale or keep");
     return e;
 }
+RepairRule repair_rule(Reader& reader) {
+    const auto start = reader.position();
+    RepairRule rule;
+    bool input = false;
+    reader.object([&](const std::string& field, std::size_t key) {
+        if (field == "input") {
+            const auto text = reader.label();
+            if (text != "machine" && text != "building")
+                reader.error_at(key, "Wear input must be machine or building");
+            rule.source = text == "machine" ? WearSource::native : WearSource::building;
+            input = true;
+        } else if (field == "repairShare") {
+            rule.share = reader.number();
+            if (!(rule.share >= 0 && rule.share <= 1))
+                reader.error_at(key, "Repair share must be from 0 to 1");
+        } else
+            reader.error_at(key, "Unknown wear field");
+    });
+    if (!input)
+        reader.error_at(start, "Supply input: machine or building");
+    return rule;
+}
 void definition(Reader& reader, std::string_view owner, Catalog& result) {
     const auto start = reader.position();
     std::string id, category;
@@ -113,6 +135,8 @@ void definition(Reader& reader, std::string_view owner, Catalog& result) {
             rules.limit = reader.count();
         else if (field == "name")
             rules.display_name = reader.label();
+        else if (field == "wear")
+            rules.repair = repair_rule(reader);
         else if (field == "exclusiveGroup")
             rules.exclusive_group = reader.id();
         else if (field == "excludes") {

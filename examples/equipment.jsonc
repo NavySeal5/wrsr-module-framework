@@ -10,6 +10,7 @@
             "effects": [
                 {"id":"sample:boost","property":"mbf:production_rate","group":"mbf:additive","value":0.2,"electricity":"scale"}
             ],
+            "wear": {"input": "machine", "repairShare": 0.25},
             "slots": 2,
             "limit": 1,
             "exclusiveGroup": "sample:drive_type",

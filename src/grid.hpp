@@ -79,6 +79,9 @@ struct View {
 };
 using ReadRecipe = std::string (*)(const char*);
 void set_recipe_reader(ReadRecipe);
+// Requests the materials of the recipe setting of a module before its profile is registered. Without a
+// recipe reader, the registration does it later.
+void request_setting(const std::string& id) noexcept;
 enum class InstallPhase { queued, active, complete };
 struct Installation {
     Site site;
@@ -105,22 +108,33 @@ inline bool before(const Installation& a, const Installation& b) {
 // A new value is higher than all earlier values.
 uint64_t next_rank();
 void enable_installation(bool enabled, bool available = true);
-// Extra cost of a building reconstruction for the installed modules that follow building wear.
+// Runtime state, default false. If true, each change is free and immediate. Saved orders stay.
+void set_free(bool);
+// Extra cost of a native repair bill for the installed modules that follow its wear.
 struct RepairCost {
     Recipe recipe;
     unsigned modules{};
 };
-uint32_t bind_wear(std::string_view id, double share);
+// One ID follows one source only. MBF_DUPLICATE for another source or share.
+uint32_t bind_wear(std::string_view id, double share, WearSource source = WearSource::building);
 // Ratios to the native values for one building.
 struct Production {
     double amount = 1, electricity = 1;
 };
+// Registration of a package profile. `baseProduction` is from 0 to 1. A plugin profile has 1.
+// `bills` can be null.
+uint32_t configure_package(const MbfBuildingProfile* spec, const MbfGridPart* parts, uint32_t count,
+                           const MbfInstallation* info, const MbfConstructionBill* bills,
+                           double baseProduction) noexcept;
 // Empty keeps the native behaviour. Does not create a store.
+// While the module data is blocked, a base other than 1 gives the base.
 std::optional<Production> production(const Site&, uint32_t type, std::string_view anchor) noexcept;
 // Value of a linked inventory. Null removes it.
 void set_production(uint64_t handle, const Production*) noexcept;
 // Empty when nothing applies. Does not create a store.
-RepairCost repair_cost(const Site&, uint32_t type, std::string_view anchor, double wear);
+// Counts only the modules that are bound to 'source'.
+RepairCost repair_cost(const Site&, uint32_t type, std::string_view anchor, double wear,
+                       WearSource source = WearSource::building);
 // The head of each building. A building that waits for its consumer is not included.
 std::vector<Installation> installations();
 // The head of this store.
@@ -146,8 +160,12 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
 bool current(const View& view);
 using Deposit = bool (*)(const Site&, uint32_t, std::string_view, const Part&) noexcept;
 using PrepareRemoval = void (*)(Part&);
+// True only if the game has no waste management.
+using WasteOff = bool (*)() noexcept;
 // 'check' has the same result as 'callback', but it does not change the bin.
-void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr, Deposit check = nullptr);
+// 'wasteOff' lets a removal that cannot call 'callback' succeed.
+void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr, Deposit check = nullptr,
+                 WasteOff wasteOff = nullptr);
 // A replacement of a module that this profile does not have gives no waste.
 bool deposit_bound(uint64_t handle, const std::string& id, bool replacement = false);
 bool change(const View& view, unsigned index, std::string_view install);

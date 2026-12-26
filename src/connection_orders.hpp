@@ -9,6 +9,8 @@ namespace mbf::connections {
 grid::Recipe default_cost(unsigned type);
 // A player setting: 'free' or a recipe. Throws std::invalid_argument.
 grid::Recipe parse_cost(std::string_view);
+// parse_cost for a setting that applies. It requests the materials of the recipe.
+grid::Recipe setting_cost(std::string_view);
 // Priority: building file type key, building file DEFAULT, player setting, built-in default.
 grid::Recipe resolve_cost(unsigned type, const std::optional<grid::Recipe>& fileType,
                           const std::optional<grid::Recipe>& fileDefault,

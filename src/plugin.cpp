@@ -1,3 +1,4 @@
+#include "building_scan.hpp"
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "grid.hpp"
@@ -6,6 +7,8 @@
 #include "package_loader.hpp"
 #include "production.hpp"
 #include "production_test.hpp"
+#include "resource_requests.hpp"
+#include <construction_resources_api.h>
 #include <tesmio_api.h>
 
 #include <algorithm>
@@ -39,6 +42,69 @@ bool showModules{}, moduleConstruction{}, productionTest{};
 uint32_t connectionFamilies{~0U};
 int wasteBuilding{-1};
 char constructionAsset[66]{};
+long long milliseconds(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+        .count();
+}
+// Construction Resources. Null if it is not installed or is off.
+const ConstructionResourcesApi* delivery{};
+// The requests of TsmPluginStart go into one log line. A later request has its own line.
+bool starting{}, missingLogged{};
+std::string requestedNames, refusedNames;
+void log_requests() noexcept {
+    if (!logHost)
+        return;
+    if (!requestedNames.empty()) {
+        if (delivery)
+            logHost->log("ModularFramework  requested construction resources: %s", requestedNames.c_str());
+        else if (!missingLogged) {
+            missingLogged = true;
+            logHost->log("ModularFramework  offices cannot deliver: %s. Install or enable Construction "
+                         "Resources.",
+                         requestedNames.c_str());
+        }
+    }
+    if (!refusedNames.empty())
+        logHost->log("ModularFramework  Construction Resources refused: %s", refusedNames.c_str());
+    requestedNames.clear();
+    refusedNames.clear();
+}
+void request_resource(const char* resource) noexcept {
+    try {
+        const bool accepted = !delivery || delivery->enable(resource, name) != 0;
+        auto& list = accepted ? requestedNames : refusedNames;
+        if (!list.empty())
+            list += ", ";
+        list += resource;
+        if (!starting)
+            log_requests();
+    } catch (...) { // NOLINT(bugprone-empty-catch): only the log line is lost.
+    }
+}
+void connect_delivery(const TsmHost& host) noexcept {
+    delivery = nullptr;
+    if (host.structSize >= offsetof(TsmHost, consume) + sizeof(host.consume) && host.consume) {
+        const auto* api = static_cast<const ConstructionResourcesApi*>(
+            host.consume(CONSTRUCTION_RESOURCES_SERVICE, CONSTRUCTION_RESOURCES_API_VERSION));
+        if (api &&
+            api->structSize >= offsetof(ConstructionResourcesApi, isEnabled) + sizeof(api->isEnabled) &&
+            api->enable && api->isEnabled)
+            delivery = api;
+    }
+    mbf::native::set_delivery(delivery ? delivery->isEnabled : nullptr);
+    mbf::resources::set_sink(request_resource);
+}
+void scan_buildings(const TsmHost& host) noexcept {
+    try {
+        const auto start = std::chrono::steady_clock::now();
+        const auto roots = mbf::local::item_roots();
+        const auto found = mbf::scan_building_costs(roots);
+        host.log("ModularFramework  building costs read files=%zu rejected=%zu ms=%lld", found.files,
+                 found.rejected, milliseconds(start));
+    } catch (...) {
+        host.log("ModularFramework  cannot read the building costs");
+    }
+}
 int waste_target(const TsmHost& host) noexcept {
     constexpr auto key = "WasteProbeBuilding";
 
@@ -112,10 +178,6 @@ void log_messages(const std::vector<mbf::PackageMessage>& messages) {
                                       : "ModularFramework  package warning: %.768s",
                      message.text.c_str());
 }
-long long milliseconds(std::chrono::steady_clock::time_point start) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
-        .count();
-}
 void commit_packages() noexcept {
     try {
         const auto start = std::chrono::steady_clock::now();
@@ -170,6 +232,11 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
     mbf::set_diagnostic(nullptr);
     mbf::grid::set_type_report(nullptr);
     mbf::native::set_world_start(nullptr);
+    mbf::resources::set_sink(nullptr);
+    delivery = nullptr;
+    starting = missingLogged = false;
+    requestedNames.clear();
+    refusedNames.clear();
     if (!host || !info || host->structSize < offsetof(TsmHost, log) + sizeof(host->log) || !host->log) {
         return 1;
     }
@@ -235,6 +302,9 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
 
 extern "C" __declspec(dllexport) int TsmPluginStart() noexcept {
     if (uiHost) {
+        // The requests close when the game stores the first building definition. Send them now.
+        starting = true;
+        connect_delivery(*uiHost);
         // Register the test modules before the native bindings read the profiles.
         const uint32_t assets = productionTest ? mbf::configure_production_test() : 0U;
         uiHost->log("ModularFramework ProductionTest=%d assets=%u", static_cast<int>(productionTest), assets);
@@ -242,6 +312,11 @@ extern "C" __declspec(dllexport) int TsmPluginStart() noexcept {
                            connectionFamilies);
         if (packageScan)
             scan_packages(*uiHost);
+        // Only the Modules window can install a connection module.
+        if (showModules)
+            scan_buildings(*uiHost);
+        starting = false;
+        log_requests();
     }
     // Consumers can already hold service pointers. Keep the provider loaded.
     return 0;

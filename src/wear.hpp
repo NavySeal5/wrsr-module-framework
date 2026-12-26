@@ -3,13 +3,6 @@
 #include <optional>
 
 namespace mbf {
-enum class WearSource {
-    exempt,
-    native,
-    elapsed,
-    use,
-    building
-}; // native: machine wear; building: structure.
 struct Performance {
     double output = 1;
     double efficiency = 1;

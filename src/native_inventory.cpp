@@ -48,13 +48,26 @@ std::string native_path() {
     require(n > 0 && n < text.size());
     return {text.data(), n};
 }
-fs::path slot(const std::string& path) {
+fs::path media_root() {
     wchar_t exe[MAX_PATH]{};
     const auto size = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     require(size && size < MAX_PATH);
-    const auto root = fs::path(exe).parent_path() / L"media_soviet";
+    return fs::path(exe).parent_path() / L"media_soviet";
+}
+// Native text for one log line.
+std::string printable(std::string_view text) {
+    std::string result(text.substr(0, 96));
+    for (auto& c : result)
+        if (c < ' ' || c > '~')
+            c = '?';
+    return result;
+}
+fs::path slot(const std::string& path) {
+    const auto root = media_root();
     if (path == "saved_last")
         return root / L"saved_last";
+    if (save::reload_folder(path))
+        return root / L"terrain_reload";
     require(path.starts_with("save/") || path.starts_with("save\\"));
     const auto name = path.substr(5);
     require(!name.empty() && name.back() != '.' && name.back() != ' ' &&
@@ -214,6 +227,21 @@ save::Snapshot fingerprint(const fs::path& dir) {
     require(stamps(dir) == times);
     return {dir.filename().string(), digest, stamp};
 }
+// The input loop can run while paused. Serialize retries with world changes.
+std::mutex restoreGuard;
+// Lives through the release and initialization of the world. Only save_game and load_game change it.
+save::ReloadSnapshot reloadInventory;
+// The reload folder gets no inventory file, because ZIP saves use the same folder.
+void keep_reload(const fs::path& dir, std::string payload) noexcept {
+    try {
+        auto print = fingerprint(dir);
+        std::lock_guard lock(restoreGuard);
+        reloadInventory.store(std::move(print), std::move(payload));
+        host->log("ModularFramework inventory kept for reload");
+    } catch (...) {
+        host->log("ModularFramework inventory not kept for reload");
+    }
+}
 void save_game(Byte* world) {
     using Fn = void (*)(Byte*);
     auto next = reinterpret_cast<Fn>(previousSave);
@@ -225,9 +253,17 @@ void save_game(Byte* world) {
     fs::path dir;
     save::SlotMap before;
     std::string payload;
+    bool reload = false;
     try {
-        dir = slot(native_path());
-        before = observe_slots(dir);
+        const auto path = native_path();
+        reload = save::reload_folder(path);
+        if (reload) {
+            std::lock_guard lock(restoreGuard);
+            reloadInventory.clear();
+        }
+        dir = slot(path);
+        if (!reload)
+            before = observe_slots(dir);
         const auto live = anchors();
         const auto others = other_buildings();
         payload = connections::encode(live, others) + grid::capture(live, others);
@@ -237,6 +273,10 @@ void save_game(Byte* world) {
     next(world);
     if (payload.empty())
         return;
+    if (reload) {
+        keep_reload(dir, std::move(payload));
+        return;
+    }
     try {
         const auto target = save::written_slot(before, observe_slots(dir));
         if (!target) {
@@ -258,8 +298,6 @@ void save_game(Byte* world) {
         host->log("ModularFramework inventory save failed. Keep the previous save.");
     }
 }
-// The input loop can run while paused. Serialize retries with world changes.
-std::mutex restoreGuard;
 std::atomic_bool waiting{};
 std::string queued;
 uint64_t nextCheck{}, generation{};
@@ -295,7 +333,21 @@ struct PendingLoad {
 };
 thread_local PendingLoad* PendingLoad::active{};
 
+// Call before the native load, which can delete the reload folder.
+// A load from a different folder drops the kept inventory.
+std::optional<save::Snapshot> enter_load() noexcept {
+    try {
+        const auto path = native_path();
+        if (save::reload_folder(path))
+            return fingerprint(slot(path));
+        std::lock_guard lock(restoreGuard);
+        reloadInventory.clear();
+    } catch (...) { // NOLINT(bugprone-empty-catch): the checks after the load report the failure.
+    }
+    return std::nullopt;
+}
 void load_game() {
+    std::optional<save::Snapshot> reload;
     if (enabled) {
         reset_effect_bindings();
         if (!PendingLoad::active)
@@ -303,6 +355,7 @@ void load_game() {
         grid::clear(grid::Block::unavailable);
         if (PendingLoad::active)
             PendingLoad::active->cancel();
+        reload = enter_load();
     }
     reinterpret_cast<void (*)()>(previousLoad)();
     if (!enabled)
@@ -314,15 +367,46 @@ void load_game() {
     }
     constexpr auto reason = grid::Block::file;
     const char* stage = "resolve native save folder";
+    std::string shown; // The native path, until it resolves.
     try {
         const auto source = native_path();
+        shown = " path=" + printable(source);
         if (save::blank_template(source)) {
             pending->emptySlot = true;
             host->log("ModularFramework inventory blank terrain");
             return;
         }
+        if (save::reload_folder(source)) {
+            std::optional<std::string> payload;
+            {
+                std::lock_guard lock(restoreGuard);
+                if (reload)
+                    payload = reloadInventory.take(*reload);
+                else
+                    reloadInventory.clear();
+            }
+            // An extracted ZIP save uses this folder too. Thus it is never a new slot.
+            if (!payload) {
+                grid::clear(reason);
+                host->log("ModularFramework inventory blocked. No kept inventory matches terrain_reload. "
+                          "readable=%d",
+                          reload.has_value());
+                return;
+            }
+            pending->payload = std::move(*payload);
+            host->log("ModularFramework inventory deferred until world initialization completes");
+            return;
+        }
+        if (save::map_template(source)) {
+            // A map folder with module data cannot be verified. An absolute path replaces the root.
+            require(!fs::exists(media_root() / source / companion));
+            pending->emptySlot = true;
+            host->log("ModularFramework inventory new game on map %s", printable(source).c_str());
+            return;
+        }
         const auto dir = slot(source);
         stage = "read inventory file";
+        shown.clear();
         const auto path = dir / companion;
         if (!fs::exists(path)) {
             pending->emptySlot = true;
@@ -353,10 +437,11 @@ void load_game() {
         host->log("ModularFramework inventory deferred until world initialization completes");
     } catch (const std::exception& error) {
         grid::clear(reason);
-        host->log("ModularFramework inventory rejected. Failed to %s. %.640s", stage, error.what());
+        host->log("ModularFramework inventory rejected. Failed to %s. %.640s%s", stage, error.what(),
+                  shown.c_str());
     } catch (...) {
         grid::clear(reason);
-        host->log("ModularFramework inventory rejected. Failed to %s.", stage);
+        host->log("ModularFramework inventory rejected. Failed to %s.%s", stage, shown.c_str());
     }
 }
 void (*worldStart)() noexcept {};

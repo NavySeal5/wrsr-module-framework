@@ -4,7 +4,11 @@ See [power connection definitions](docs/transformer-ports.md#define-power-connec
 
 The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `../wrsr-vehicle-production-manager/third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
 
-For a full build, put the Vanilla UI Extender 1.6 header vanilla_ui_extender_api.h in ../wrsr-vanilla-ui-extender. Set the CMake cache variable VUE_SDK to use a different header directory. Offline builds do not need this header.
+For a full build, put the Vanilla UI Extender 1.21 or later header vanilla_ui_extender_api.h in ../wrsr-vanilla-ui-extender. Set the CMake cache variable VUE_SDK to use a different header directory. Offline builds do not need this header.
+
+The full build uses Windows Imaging Component for [module PNG icons](docs/building-modules.md#png-icons).
+The Windows SDK supplies `windowscodecs.lib` and `ole32.lib`.
+The icon test uses the Direct3D 11 software renderer (WARP).
 
 Run the commands from the Modular Building Framework checkout in PowerShell 7.2 or later. These targets build libraries, tests and optional benchmarks. They do not start WRSR or install a plugin.
 

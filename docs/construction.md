@@ -139,14 +139,23 @@ orders. The framework manages the queue. The game runs one job at a time.
   orders. A queued order keeps its slot or spot. It counts for limits and
   conflicts. A queued module satisfies a dependency of a later order.
 - The panel shows **Queued N** on each waiting slot. N is the place in the queue.
+  If a slot is unavailable, the panel shows the order below the slots.
+  The order waits until the slot returns or you cancel the order.
   The cancel icon removes a queued order. Nothing is paid. You cannot cancel a
   started order in the panel. Use the reconstruction window for that.
+- The framework checks waiting orders in sequence after a cancellation or a load.
+  If you cancel a replacement, the old module stays. The framework removes unpaid
+  orders that now conflict with that module or require the new module. Independent
+  orders keep their sequence, including connections. Work that has started keeps
+  its recovery rules.
 - The framework drops a queued order if its dependency or its room is gone. This
-  can occur after a cancel, a lost job or a change of a linked inventory. Look for
+  can occur after a lost job or a change of a linked inventory. Look for
   `MBF installation dropped from queue`.
 - If a started job is lost or cancelled, only that order stops. The next order
   waits until the building is free.
 - A busy building makes the queue wait.
+- Close the line tool before you add or remove a port on the same building.
+  A completed connection order waits until you close the tool.
 - Removal of a module and free installation wait until the queue is empty.
   Without `ModuleConstruction=1`, no order can join a queue.
 - A replacement of an installed module is also an order. It holds the cells of
@@ -336,6 +345,10 @@ Restart the game after each change.
 | `heating_plant_small` | All standard small heating plants, including idle plants. |
 | Another exact asset name | All buildings with that asset. Omit the .ini extension. |
 | `*` | All three call types for all assets. Discover active targets only. |
+
+The probe also logs office searches for module orders and the callers of
+the first 20 restarts for the selected assets. With the probe off, the log
+still shows the bill, supplied work, changes to the order and failures.
 
 No building or office ID is necessary. The probe reads the building table
 in groups of 128 per input frame. It checks each index against the current

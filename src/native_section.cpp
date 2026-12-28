@@ -1,4 +1,5 @@
 #include "native_section.hpp"
+#include "module_icons.hpp"
 #include "native_identity.hpp"
 #include "native_production.hpp"
 #include "native_transformer.hpp"
@@ -19,6 +20,7 @@ void start_waste_probe(const TsmHost&, int) noexcept;
 std::string building_anchor(const Byte*, std::string_view, uint32_t);
 namespace {
 bool started{};
+constexpr wchar_t libraryTitle[] = L"Module Library";
 bool knownFile() noexcept {
     wchar_t path[MAX_PATH]{};
     const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -122,11 +124,31 @@ float body(const TsmBuildingFrame* f, void* data) {
     float y = f->y;
     const auto* building = static_cast<const Byte*>(f->building);
     const auto* orderBuilding = module_order_active(building) ? building : nullptr;
-    auto render = [&](const std::shared_ptr<const grid::View>& model) {
-        const Controls controls{f->print,    f->manager, f->font,       host.exeBase,
-                                model.get(), &host,      orderBuilding, queue_status(model->site, building)};
+    const grid::Site site{f->asset, f->mapX, f->mapZ};
+    const auto modules =
+        rows ? grid::view(site, f->buildingType, building_anchor(building, f->asset, f->buildingType))
+             : nullptr;
+    if (rows && !modules) {
+        for (const auto& line : rows->lines) {
+            f->print(f->manager, f->font, f->x + 12 * f->scale, y, 0xff222222U, L"%ls", line.c_str());
+            y += 25 * f->scale;
+        }
+    }
+    const auto connections = power ? transformer_view(site, f->buildingType, building) : nullptr;
+    if (!modules && !connections)
+        return y - f->y;
+    const Controls controls{f->print,
+                            f->manager,
+                            f->font,
+                            host.exeBase,
+                            &host,
+                            orderBuilding,
+                            queue_status(site, building),
+                            f->structSize >= offsetof(TsmBuildingFrame, canvas) + sizeof(void*) ? f->canvas
+                                                                                                : nullptr};
+    auto state_for = [&](bool powerGrid) -> WindowState& {
         static std::array<std::array<WindowState, 32>, 2> windows{};
-        auto& states = windows[model->power ? 1 : 0];
+        auto& states = windows[powerGrid ? 1 : 0];
         auto* state = &states.front();
         for (auto& entry : states) {
             if (entry.expansion == f->expansionId) {
@@ -139,23 +161,10 @@ float body(const TsmBuildingFrame* f, void* data) {
         if (state->expansion != f->expansionId)
             *state = {f->expansionId, 0};
         state->last = GetTickCount64();
-        draw_grid(controls, f->context, static_cast<Byte*>(f->window), *state, f->x, y, f->scale);
+        return *state;
     };
-    if (rows) {
-        auto model =
-            grid::view({f->asset, f->mapX, f->mapZ}, f->buildingType,
-                       building_anchor(static_cast<const Byte*>(f->building), f->asset, f->buildingType));
-        if (model)
-            render(model);
-        else
-            for (const auto& line : rows->lines) {
-                f->print(f->manager, f->font, f->x + 12 * f->scale, y, 0xff222222U, L"%ls", line.c_str());
-                y += 25 * f->scale;
-            }
-    }
-    if (power)
-        render(transformer_view({f->asset, f->mapX, f->mapZ}, f->buildingType,
-                                static_cast<const Byte*>(f->building)));
+    draw_grid(controls, f->context, static_cast<Byte*>(f->window),
+              {{modules.get(), state_for(false)}, {connections.get(), state_for(true)}}, f->x, y, f->scale);
     return y - f->y;
 }
 float draw(const TsmBuildingFrame* f, void* data) noexcept {
@@ -172,11 +181,57 @@ void prepare_production(const TsmHost& host) noexcept {
     mbf::production::set_installer(install_production);
 }
 
-bool register_modules(const TsmHost& host) {
+static const TsmVanillaUIExtenderApi* extender(const TsmHost& host) {
     if (host.structSize < offsetof(TsmHost, consume) + sizeof(host.consume) || !host.consume)
-        return false;
-    const auto* api = static_cast<const TsmVanillaUIExtenderApi*>(
+        return nullptr;
+    return static_cast<const TsmVanillaUIExtenderApi*>(
         host.consume(TSM_SERVICE_VANILLA_UI_EXTENDER, TSM_VANILLA_UI_EXTENDER_VERSION));
+}
+bool library_button_hovered(const TsmHost& host) {
+    // The game writes the hovered title before it checks the left press (33E393, 33E3DB).
+    // Include the terminator so another button with a longer title cannot match.
+    constexpr size_t tooltip = 0xa1ef20 + 0xd640;
+    if (!host.exeBase || host.exeSize < tooltip + sizeof(libraryTitle) || !host.readablePtr ||
+        !host.readablePtr(host.exeBase + tooltip, sizeof(libraryTitle))) {
+        if (host.log)
+            host.log("ModularFramework cannot read the sidebar tooltip. Use Escape to close the Library.");
+        return false;
+    }
+    return std::memcmp(host.exeBase + tooltip, libraryTitle, sizeof(libraryTitle)) == 0;
+}
+
+bool register_library(const TsmHost& host) {
+    const auto* api = extender(host);
+    if (!api || api->structSize < offsetof(TsmVanillaUIExtenderApi, useIcon) + sizeof(api->useIcon) ||
+        !api->useIcon || !api->registerSidebarAction)
+        return false;
+    const TsmSidebarAction action{sizeof(TsmSidebarAction),
+                                  "mbf_library",
+                                  libraryTitle,
+                                  100,
+                                  [](void* data) noexcept {
+                                      const auto* loader = static_cast<const TsmHost*>(data);
+                                      try {
+                                          if (toggle_library(loader))
+                                              return;
+                                      } catch (...) {
+                                          loader->log("ModularFramework cannot read the module list");
+                                      }
+                                      loader->log("ModularFramework cannot open the Module Library");
+                                  },
+                                  const_cast<TsmHost*>(&host)};
+    if (api->useIcon(action.id, "editor/maintab_list.png") && api->registerSidebarAction(&action))
+        return true;
+    if (api->reportProblem) {
+        const TsmProblem problem{sizeof(TsmProblem), L"Modular Building Framework",
+                                 L"The Module Library is off. The game cannot show its sidebar button."};
+        api->reportProblem(&problem);
+    }
+    return false;
+}
+
+bool register_modules(const TsmHost& host) {
+    const auto* api = extender(host);
     if (!api ||
         api->structSize < offsetof(TsmVanillaUIExtenderApi, registerBuildingSectionAt) +
                               sizeof(api->registerBuildingSectionAt) ||
@@ -222,8 +277,20 @@ void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, b
         start_construction_probe(host, asset);
     if (!ui)
         return;
+    const auto* api = extender(host);
+    if (api) {
+        // Workshop texture lookup needs Vanilla UI Extender 1.21.
+        const bool workshop =
+            api->structSize >= offsetof(TsmVanillaUIExtenderApi, useIcon) + sizeof(api->useIcon);
+        icons::start(host, workshop ? api->registerTexture : nullptr);
+    }
+    if (input && register_library(host))
+        host.log("ModularFramework registered Module Library with Vanilla UI Extender");
+    else
+        host.log("ModularFramework Module Library unavailable. Check input and enable Vanilla UI Extender "
+                 "1.21 or later.");
     if (!imports(host) || !register_modules(host)) {
-        host.log("ModularFramework Modules unavailable. Check UI imports and enable Vanilla UI Extender 1.6 "
+        host.log("ModularFramework Modules unavailable. Check UI imports and enable Vanilla UI Extender 1.7 "
                  "or later.");
         return;
     }

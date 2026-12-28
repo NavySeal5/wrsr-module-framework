@@ -19,16 +19,19 @@ grid::Recipe resolve_cost(unsigned type, const std::optional<grid::Recipe>& file
 // The store of connection orders. A connection order has a spot.
 // Refused if the inventory is not usable or a queued order of the building has the same spot.
 bool add(grid::Installation ticket);
+bool add_all(std::vector<grid::Installation> tickets);
 // The head of this store.
 std::unique_ptr<grid::Installation> order(const grid::Site&);
 // All orders of one building in this store, in queue order. It does not call the grid.
 std::vector<grid::Installation> queued(const grid::Site&);
+std::size_t queue_size(const grid::Site&);
 void clear() noexcept;
 // Removes a queued order of one of the two stores. A started order stays.
 bool cancel(const grid::Site&, uint64_t generation, bool connection);
 
 // The head of a building and the heads of all buildings, of both kinds.
 std::unique_ptr<grid::Installation> installation(const grid::Site&);
+// One available head per site, in ascending site order.
 std::vector<grid::Installation> installations();
 bool transition(const grid::Installation&, grid::InstallPhase);
 bool abandon(const grid::Installation&);

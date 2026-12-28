@@ -89,7 +89,8 @@ void request_materials(const BuildingProfile& item) {
 }
 
 // A DLL and a JSONC file use the same configure functions.
-void configure(const BuildingProfile& item) {
+void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipmentFit accepts,
+               MbfCostPermille costPermille) {
     const auto registry = registered_catalog();
     std::vector<MbfBuildingGroup> groups;
     groups.reserve(item.groups.size());
@@ -132,8 +133,9 @@ void configure(const BuildingProfile& item) {
                          static_cast<std::uint32_t>(materials[i].size()), materials[i].data()});
     }
     const auto size = static_cast<std::uint32_t>(count);
-    const auto status = grid::configure_package(&spec, parts.data(), size, info.data(),
-                                                billed ? bills.data() : nullptr, item.baseProduction);
+    const auto status =
+        grid::configure_package(&spec, parts.data(), size, info.data(), billed ? bills.data() : nullptr,
+                                item.baseProduction, capacity, accepts, costPermille);
     if (status != MBF_OK)
         throw std::runtime_error("cannot register the profile of " + item.asset);
     // Separate bills of replacements. A package profile has no linked simulation.
@@ -272,7 +274,7 @@ PreparedResult PackageLoader::prepare(std::span<const fs::path> roots, const Nam
     return result;
 }
 
-std::optional<CommitResult> PackageLoader::commit() {
+std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
     if (committed_)
         return std::nullopt;
     committed_ = true;
@@ -335,7 +337,37 @@ std::optional<CommitResult> PackageLoader::commit() {
                 }
                 publish_definitions(catalog);
                 for (const auto& item : package.profiles) {
-                    configure(item);
+                    MbfCapacityQuery capacity{};
+                    MbfEquipmentFit accepts{};
+                    MbfCostPermille costPermille{};
+                    if (!item.capacityProvider.empty()) {
+                        const auto service = MBF_CAPACITY_PREFIX + item.capacityProvider;
+                        const auto* api = resolve ? resolve(service.c_str()) : nullptr;
+                        if (api && api->structSize >= sizeof(*api)) {
+                            if (api->apiVersion == MBF_CAPACITY_VERSION)
+                                capacity = api->capacity;
+                            else if (api->apiVersion == MBF_CAPACITY_COST_VERSION &&
+                                     api->structSize >= sizeof(MbfCapacityCostApi)) {
+                                const auto* priced = reinterpret_cast<const MbfCapacityCostApi*>(api);
+                                if (priced->fit.accepts && priced->costPermille) {
+                                    capacity = api->capacity;
+                                    accepts = priced->fit.accepts;
+                                    costPermille = priced->costPermille;
+                                }
+                            } else if (api->apiVersion == MBF_CAPACITY_FIT_VERSION &&
+                                       api->structSize >= sizeof(MbfCapacityFitApi)) {
+                                accepts = reinterpret_cast<const MbfCapacityFitApi*>(api)->accepts;
+                                if (accepts)
+                                    capacity = api->capacity;
+                            }
+                        }
+                        if (!capacity) {
+                            result.messages.push_back(
+                                {false, item.asset + ": no slots. Missing service " + service});
+                            capacity = [](const char*, float, float) -> uint32_t { return 0; };
+                        }
+                    }
+                    configure(item, capacity, accepts, costPermille);
                     assets.emplace(item.asset, id);
                 }
             }

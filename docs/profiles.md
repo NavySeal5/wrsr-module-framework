@@ -51,6 +51,7 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `asset` | Required. Give a game asset name with `A-Z`, `a-z`, digits, `_`, `.` and `-`, or a Workshop asset `<item>/<folder>`. Use at most 63 bytes. |
 | `type` | Optional native building type from 0 to 4,294,967,295. Without it, the profile takes the type of the game at its first use. If you give a type that the game does not report, the modules do not show. The log then gives both numbers. |
 | `baseProduction` | Optional number from 0 to 1. The default is 1. It is the value of `mbf:production_rate` before the module effects, for production and for electricity. With 0, a power plant gives no output without modules. See [native application](effects.md#native-application). |
+| `capacityProvider` | Optional service name for a site with a variable number of slots. Use 1 to 21 characters from `a-z`, digits, `.`, `_` and `-`. |
 | `groups` | Required. Give 1 to 32 slot groups. |
 | `category` | Required in a group. Give the slot category ID. Use each category one time in a profile. |
 | `label` | Required in a group. Use 1 to 31 bytes of printable ASCII. |
@@ -64,6 +65,26 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `replacements` | Optional nonempty array in a module. Each entry gives the old module in `equipment` and a `bill` for the replacement of the old module with this module. Both fields are required. |
 
 A bill has at most nine materials. The offices deliver `steel`, `bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and `ecomponents`. Other names, also of mods, are possible. See [other materials](construction.md#other-materials). `mbf_validate` gives a warning for a name that the framework does not know.
+
+## Slots for each building
+
+A profile with `capacityProvider` needs one group, no initial modules and one slot per module. The group capacity sets the maximum. The library shows that maximum. The building window shows the number of slots that the service supplies for that site.
+
+For example, `"capacityProvider": "dynamicrivers"` uses the TesmioLoader service `mbf.slots.dynamicrivers`. Publish the [service](../include/mbf/capacity.h) during plugin initialization. Use version 1 (`MbfCapacityApi`) for the slot count alone. Use version 2 (`MbfCapacityFitApi`) to limit the module selection at each site. The functions receive the asset name and the native X and Z coordinates. They can run on different threads. Read an immutable copy of the site data. Do not call the framework from these functions.
+
+For version 2, return 1 from `accepts` only if the specified module fits the site. The framework checks new installations and replacements. If the site changes, orders for modules that do not fit wait. The player can remove or replace an old module that does not fit.
+
+A missing service or a result above the maximum gives zero slots. The framework keeps saved modules outside the available slots. They have no production or repair cost until their slots return. Orders for unavailable slots wait.
+
+Version 3 (`MbfCapacityCostApi`) adds `costPermille` to the version 2 checks. Set the base size to `sizeof(MbfCapacityCostApi)` and the version to `MBF_CAPACITY_COST_VERSION`. Return 1000 for the published bill, 500 for half or 2500 for 2.5 times the bill. Return zero if the site is unknown. A zero value blocks new paid orders. Versions 1 and 2 keep the published bill.
+
+The Module Library shows the base bill. The installer uses the site multiplier for all materials and workdays, including a separate replacement bill. A change to this factor cancels the validity of an open quote. A queued or active order keeps its original bill after a reload. The module share of a repair uses the current site multiplier. The building and connection bills stay unchanged.
+
+When slots return, the framework checks the available modules in installation
+order. The same check applies when you load a save. If two modules conflict
+or exceed a limit, the older module has priority. The other record stays
+inactive. It contributes no production or repair cost. You can cancel an
+unpaid order for an unavailable slot in the building window.
 
 ## Replacement bills
 

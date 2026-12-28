@@ -173,8 +173,10 @@ Look for `MBF connection order` in the loader log.
 1. Select a module in the installer and select **Install**. The dialog closes.
 2. The game view shows a marker for each spot. Bright markers accept the
    module. Grey markers are in use or do not accept it.
-3. Click a bright marker. **Esc** or **Cancel** stops the selection. You can
-   still move the camera.
+3. Click a bright marker for each module. If you set **Quantity** above one,
+   the counter shows which spot to select next. Each selected marker turns grey.
+   The last click confirms all the spots. Before that click, **Esc** or **Cancel**
+   cancels the full selection. You can still move the camera.
 
 Point at an installed module in the **Modules** section to see its spot. An
 arrow shows the direction if the spot is not on the screen. The removal dialog

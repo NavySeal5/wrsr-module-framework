@@ -2,6 +2,7 @@
 #include "packages.hpp"
 #include "profiles.hpp"
 #include <filesystem>
+#include <mbf/capacity.h>
 #include <optional>
 #include <span>
 #include <string>
@@ -41,7 +42,8 @@ class PackageLoader {
     PreparedResult prepare(std::span<const std::filesystem::path> roots, const Names& disabled);
     // Register the prepared packages one time, after all plugins have started. Empty on the next call.
     // One incorrect package changes no registry.
-    std::optional<CommitResult> commit();
+    using ResolveCapacity = const MbfCapacityApi* (*)(const char* service);
+    std::optional<CommitResult> commit(ResolveCapacity resolve = nullptr);
 
   private:
     struct Package {

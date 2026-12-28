@@ -63,20 +63,31 @@ grid::Recipe resolve_cost(unsigned type, const std::optional<grid::Recipe>& file
     return setting ? *setting : default_cost(type);
 }
 bool add(grid::Installation ticket) {
-    if (!grid::usable() || ticket.spot.empty() || ticket.recipe.days <= 0 ||
-        resources::has_unknown(ticket.recipe))
+    return add_all({std::move(ticket)});
+}
+bool add_all(std::vector<grid::Installation> tickets) {
+    if (!grid::usable() || tickets.empty())
         return false;
+    const auto& site = tickets.front().site;
+    std::set<std::string> spots;
+    for (const auto& ticket : tickets)
+        if (ticket.site != site || ticket.spot.empty() || ticket.recipe.days <= 0 ||
+            resources::has_unknown(ticket.recipe) || !spots.insert(ticket.spot).second)
+            return false;
     std::lock_guard lock(guard);
-    const auto found = store.find(ticket.site);
+    const auto found = store.find(site);
     if (found != store.end())
         for (const auto& other : found->second)
-            if (other.spot == ticket.spot)
+            if (spots.contains(other.spot))
                 return false;
-    ticket.phase = grid::InstallPhase::queued;
-    ticket.generation = ++generation;
-    ticket.rank = grid::next_rank();
-    const auto site = ticket.site;
-    store[site].push_back(std::move(ticket));
+    for (auto& ticket : tickets) {
+        ticket.phase = grid::InstallPhase::queued;
+        ticket.generation = ++generation;
+        ticket.rank = grid::next_rank();
+    }
+    auto& queue = store[site];
+    queue.insert(queue.end(), std::make_move_iterator(tickets.begin()),
+                 std::make_move_iterator(tickets.end()));
     return true;
 }
 std::unique_ptr<grid::Installation> order(const grid::Site& site) {
@@ -90,6 +101,11 @@ std::vector<grid::Installation> queued(const grid::Site& site) {
     std::lock_guard lock(guard);
     const auto it = store.find(site);
     return it == store.end() ? std::vector<grid::Installation>{} : it->second;
+}
+std::size_t queue_size(const grid::Site& site) {
+    std::lock_guard lock(guard);
+    const auto it = store.find(site);
+    return it == store.end() ? 0 : it->second.size();
 }
 void clear() noexcept {
     std::lock_guard lock(guard);
@@ -137,6 +153,7 @@ std::vector<grid::Installation> installations() {
         }
     }
     std::vector<grid::Installation> result;
+    result.reserve(heads.size());
     for (auto& [site, head] : heads)
         if (!head.second)
             result.push_back(std::move(head.first));

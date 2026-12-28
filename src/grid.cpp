@@ -9,6 +9,7 @@
 #include "save_codec.hpp"
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -46,6 +47,9 @@ struct Profile {
     Catalog choices;
     // Start value of the production factors. Only a package profile can change it.
     double baseProduction = 1;
+    MbfCapacityQuery capacity{};
+    MbfEquipmentFit accepts{};
+    MbfCostPermille costPermille{};
     std::vector<Range> groups;
     std::vector<Part> parts;
     MbfGridRequest request{};
@@ -58,6 +62,10 @@ struct Profile {
     // Cache of the value for the initial inventory.
     bool initialKnown{};
     std::optional<Production> initialProduction{};
+};
+struct Repeat {
+    std::string id;
+    unsigned slot, count;
 };
 struct Store {
     Inventory inventory;
@@ -75,8 +83,15 @@ struct Store {
     std::vector<Installed> dormant{};
     // A saved building without a profile. Its inventory stays empty.
     bool foreign{};
+    unsigned available = std::numeric_limits<unsigned>::max();
+    // Keep saved modules outside the current layout. A later update can restore them.
+    std::vector<Installed> outside{};
+    std::bitset<128> excluded{};
+    uint32_t permille = 1000;
+    std::unique_ptr<Repeat> repeat;
 };
 std::mutex guard;
+std::vector<std::pair<View, Repeat>> confirmed;
 std::map<std::string, Profile, std::less<>> profiles;
 // A mirrored building uses the profile of its base asset. An explicit mirrored profile has priority.
 // Registration and duplicate checks use the exact name.
@@ -160,6 +175,74 @@ unsigned position(const Installed& item) {
     const auto n = saved_cell(item);
     check(n.has_value());
     return *n;
+}
+unsigned capacity_at(const Profile& p, const Site& site) {
+    if (!p.capacity)
+        return std::numeric_limits<unsigned>::max();
+    const auto count = p.capacity(site.asset.c_str(), site.x, site.z);
+    return count <= p.groups.front().size ? count : 0;
+}
+bool add(const Profile& p, Inventory& inv, const std::string& id, unsigned cell);
+// A provider controls one group of single-slot modules. The saved slot numbers
+// stay fixed even if the provider has no data yet during a load.
+void select_capacity(const Profile& p, Store& store, unsigned count) {
+    if (count == store.available)
+        return;
+    auto records = store.inventory.records();
+    records.insert(records.end(), store.outside.begin(), store.outside.end());
+    records.insert(records.end(), store.dormant.begin(), store.dormant.end());
+    std::sort(records.begin(), records.end(),
+              [](const auto& a, const auto& b) { return a.serial < b.serial; });
+    Inventory validation;
+    std::vector<Installed> active, outside, dormant;
+    for (auto& item : records) {
+        const auto* def = p.catalog.find(item.id);
+        if (!def || def->category != item.category || def->slots != item.slots) {
+            dormant.push_back(std::move(item));
+            continue;
+        }
+        const auto cell = position(item);
+        if (cell >= count && cell < p.groups.front().size)
+            outside.push_back(std::move(item));
+        else if (cell < count && add(p, validation, item.id, cell))
+            active.push_back(std::move(item));
+        else
+            dormant.push_back(std::move(item));
+    }
+    store.inventory = Inventory(std::move(active), store.inventory.last_serial());
+    store.outside = std::move(outside);
+    store.dormant = std::move(dormant);
+    store.available = count;
+    store.revision = ++clockId;
+}
+void refresh_capacity(const Profile& p, const Site& site, Store& store) {
+    if (p.capacity)
+        select_capacity(p, store, capacity_at(p, site));
+}
+bool accepted_at(const Profile& p, const Site& site, const std::string& id) {
+    return !p.accepts || p.accepts(site.asset.c_str(), site.x, site.z, id.c_str()) == 1;
+}
+bool order_fits(const Installation& ticket) {
+    const auto& p = profile_of(ticket.site.asset);
+    return ticket.slot < capacity_at(p, ticket.site) && accepted_at(p, ticket.site, ticket.module);
+}
+uint32_t bill_scale(const Profile& p, const Site& site) {
+    return p.costPermille ? p.costPermille(site.asset.c_str(), site.x, site.z) : 1000u;
+}
+void refresh_choices(const Profile& p, const Site& site, Store& store) {
+    refresh_capacity(p, site, store);
+    if (!p.accepts || !store.available)
+        return;
+    // The equipment can change even if the site keeps the same slot count.
+    std::bitset<128> excluded;
+    for (size_t i = 0; i < p.parts.size(); ++i)
+        excluded[i] = !accepted_at(p, site, p.parts[i].id);
+    const auto scale = bill_scale(p, site);
+    if (store.excluded != excluded || store.permille != scale) {
+        store.permille = scale;
+        store.excluded = excluded;
+        store.revision = ++clockId;
+    }
 }
 bool fits(const Inventory& inv, const Range& g, unsigned cell, unsigned slots) {
     if (cell < g.first || cell >= g.first + g.size || slots > g.first + g.size - cell)
@@ -275,17 +358,40 @@ void load_recipe(Part& item) {
         item.reason = L"Invalid installation recipe";
     }
 }
-// An unknown material stops a paid change. The other states only change the text.
-void show_supply(Part& part) {
-    if (!paid() || part.recipe.materials.empty())
+// Modify only a copy. Both the quote and a new order start from the profile.
+bool price_recipe(Recipe& recipe, uint32_t permille) {
+    if (!permille || recipe.days <= 0)
+        return false;
+    if (permille == 1000)
+        return true;
+    const double factor = permille / 1000.;
+    recipe.days = static_cast<float>(recipe.days * factor);
+    for (auto& material : recipe.materials)
+        material.tonnes = static_cast<float>(material.tonnes * factor);
+    try {
+        check_recipe(recipe);
+        return true;
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+}
+void show_supply(Part& part, uint32_t permille = 1000) {
+    if (!paid() || part.recipe.days <= 0)
         return;
+    if (!price_recipe(part.recipe, permille)) {
+        part.recipe = {};
+        part.requirements.clear();
+        part.reason = L"Installation cost unavailable";
+        return;
+    }
     part.requirements = resources::describe(part.recipe);
     if (resources::has_unknown(part.recipe))
         part.reason = L"Unknown material";
 }
 uint32_t configureParts(const MbfBuildingProfile* spec, const MbfGridPart* opts, uint32_t count,
                         MbfGridRequest request, const MbfInstallation* info, const MbfConstructionBill* bills,
-                        double baseProduction = 1) noexcept {
+                        double baseProduction = 1, MbfCapacityQuery capacity = nullptr,
+                        MbfEquipmentFit accepts = nullptr, MbfCostPermille costPermille = nullptr) noexcept {
     try {
         if (!spec || spec->structSize < sizeof(*spec) || !spec->asset || !*spec->asset || !spec->groups ||
             !opts || !count || count > 128 || !spec->groupCount || spec->groupCount > 32)
@@ -295,6 +401,12 @@ uint32_t configureParts(const MbfBuildingProfile* spec, const MbfGridPart* opts,
         Profile p;
         p.type = spec->type;
         p.baseProduction = baseProduction;
+        p.capacity = capacity;
+        p.accepts = accepts;
+        p.costPermille = costPermille;
+        check(!costPermille || (capacity && accepts));
+        if (capacity)
+            check(spec->groupCount == 1 && !spec->groups[0].initialCount);
         p.request = request;
         unsigned offset = 0;
         for (uint32_t i = 0; i < spec->groupCount; ++i) {
@@ -310,18 +422,24 @@ uint32_t configureParts(const MbfBuildingProfile* spec, const MbfGridPart* opts,
             const auto& opt = opts[i];
             check(!identifier(opt.id).empty());
             const auto* part = equipment_service().findEquipment(opt.id);
-            check(part && opt.limit && p.slots.find(part->category));
-            Rules rules;
-            rules.limit = opt.limit;
-            check(p.catalog.add(*part, rules));
+            check(part && opt.limit && p.slots.find(part->category) && (!capacity || part->slots == 1));
             auto registered = registry.find(part->id)->rules;
             registered.limit = std::min(registered.limit, opt.limit);
+            Rules rules;
+            rules.limit = opt.limit;
+            if (capacity) {
+                rules.limit = registered.limit;
+                rules.exclusive_group = registered.exclusive_group;
+                rules.excludes = registered.excludes;
+            }
+            check(p.catalog.add(*part, std::move(rules)));
             check(p.choices.add(*part, std::move(registered)));
             const auto* pixels = opt.pixels;
             if (!pixels || strnlen(pixels, 121) != 120 ||
                 !std::all_of(pixels, pixels + 120, [](char c) { return c == '.' || (c >= '0' && c <= '9'); }))
                 pixels = fallback;
             Part item{opt.id, label(opt.name, 36), label(opt.details, 60), pixels};
+            item.slots = part->slots;
             if (info) {
                 const auto& meta = info[i];
                 check(identifier(meta.id) == item.id);
@@ -399,6 +517,7 @@ uint32_t counts(const char* asset, double x, double z, uint32_t* output, uint32_
         const auto it = stores.find({asset, static_cast<float>(x), static_cast<float>(z)});
         if (it == stores.end() || it->second.foreign)
             return MBF_NOT_FOUND;
+        refresh_capacity(p, it->first, it->second);
         const auto& inv = it->second.inventory;
         for (uint32_t i = 0; i < count; ++i)
             output[i] = static_cast<uint32_t>(
@@ -667,7 +786,10 @@ const Recipe& recipe_of(const Profile& p, const std::string& old, const Part& pa
 std::vector<Part> replacements(const Profile& p, const Store& store, const Inventory& after,
                                const Shown& shown, const Taken& taken, const Installed& old, unsigned first) {
     std::vector<Part> result;
-    for (auto part : p.parts) {
+    for (size_t i = 0; i < p.parts.size(); ++i) {
+        if (store.excluded[i])
+            continue;
+        auto part = p.parts[i];
         const auto* def = p.catalog.find(part.id);
         if (part.id == old.id || def->category != old.category)
             continue;
@@ -682,7 +804,7 @@ std::vector<Part> replacements(const Profile& p, const Store& store, const Inven
         if (auto why = replace_refusal(p, store.properties, after, shown, taken, part, first, old.id);
             !why.empty())
             part.reason = std::move(why);
-        show_supply(part);
+        show_supply(part, store.permille);
         if (paid() && !canInstall)
             part.reason = L"Construction unavailable";
         if (!paid())
@@ -711,16 +833,14 @@ void prune(const Site& site, const Store& store, const std::set<uint64_t>& passe
             continue;
         }
         std::optional<unsigned> cell;
-        const auto unmet = [&](InstanceId replaced = 0) {
-            const auto reason =
-                projected.preview(p.slots, p.choices, store.properties, t.module, replaced).reason;
-            return reason == Reason::unmet_requirement || reason == Reason::invalid_check;
+        const auto stillAllowed = [&](InstanceId replaced = 0) {
+            return !passed.contains(t.generation) ||
+                   projected.preview(p.slots, p.choices, store.properties, t.module, replaced).allowed();
         };
         // A replacement never moves to a different cell.
         if (!t.replaces.empty()) {
             auto next = exchanged(p, store.properties, projected, t);
-            if (next &&
-                !(passed.contains(t.generation) && unmet(record_at(projected, t.slot, t.replaces)->serial))) {
+            if (next && stillAllowed(record_at(projected, t.slot, t.replaces)->serial)) {
                 projected = std::move(*next);
                 ++i;
             } else {
@@ -729,7 +849,7 @@ void prune(const Site& site, const Store& store, const std::set<uint64_t>& passe
             }
             continue;
         }
-        if (part && !missing(projected, *part) && !(passed.contains(t.generation) && unmet()))
+        if (part && !missing(projected, *part) && stillAllowed())
             cell = place(p, projected, store.dormant, t.module, t.slot, waiting_cells(site, p, i + 1));
         if (cell) {
             t.slot = *cell;
@@ -751,7 +871,7 @@ void erase_order(const Site& site, uint64_t generation) {
     if (it->second.empty())
         orders.erase(it);
 }
-std::vector<Queued> queue_of(const Site& site);
+std::vector<Queued> queue_of(const Site& site, std::vector<Installation>* connectionOrders = nullptr);
 Store& ensure(const Site& site, const Profile& p) {
     auto [it, created] = stores.try_emplace(site);
     // A supported building at the site of a building without a profile is a different building.
@@ -771,7 +891,7 @@ Quantities quantities(const Inventory& inventory) {
         ++result[item.id];
     return result;
 }
-void reconcile(const Site& site, Store& store, const Profile& p, const Inventory& actual) {
+bool reconcile(const Site& site, Store& store, const Profile& p, const Inventory& actual) {
     auto wanted = quantities(actual);
     const bool accepted = store.pending && quantities(*store.pending) == wanted;
     const auto passed = lawful(site, p, store);
@@ -818,6 +938,7 @@ void reconcile(const Site& site, Store& store, const Profile& p, const Inventory
         erase_order(site, orders.at(site).front().generation);
     prune(site, store, passed);
     store.revision = ++clockId;
+    return accepted;
 }
 std::optional<Production> calculate(const Profile& p, const Inventory& inventory) {
     const auto registry = registered_catalog();
@@ -840,8 +961,10 @@ std::optional<Production> calculate(const Profile& p, const Inventory& inventory
 } // namespace
 uint32_t configure_package(const MbfBuildingProfile* spec, const MbfGridPart* parts, uint32_t count,
                            const MbfInstallation* info, const MbfConstructionBill* bills,
-                           double baseProduction) noexcept {
-    return configureParts(spec, parts, count, nullptr, info, bills, baseProduction);
+                           double baseProduction, MbfCapacityQuery capacity, MbfEquipmentFit accepts,
+                           MbfCostPermille costPermille) noexcept {
+    return configureParts(spec, parts, count, nullptr, info, bills, baseProduction, capacity, accepts,
+                          costPermille);
 }
 const MbfGridApi& service() noexcept {
     static constexpr MbfReplacementApi api{{{{sizeof(MbfReplacementApi), MBF_GRID_VERSION, configure, counts},
@@ -881,6 +1004,7 @@ std::optional<Production> production(const Site& site, uint32_t type, std::strin
             }
             return p.initialProduction;
         }
+        refresh_capacity(p, site, *store);
         if (store->computedRevision != store->revision) {
             store->computed = calculate(p, store->inventory);
             store->computedRevision = store->revision;
@@ -909,6 +1033,56 @@ bool supports(std::string_view asset, uint32_t type) {
 void set_type_report(ReportType report) {
     std::lock_guard lock(guard);
     reportType = report;
+}
+Part unassigned_part(const std::string& id) {
+    Part part;
+    part.id = id;
+    part.pixels = fallback;
+    return part;
+}
+Library library() {
+    Library result;
+    const auto catalog = registered_catalog();
+    std::map<std::string, std::wstring> labels;
+    for (const auto& [id, definition] : catalog.definitions()) {
+        auto& module = result[id];
+        module.category = definition.category;
+        module.slots = definition.slots;
+        const auto& rules = definition.rules;
+        module.name = rules.display_name.empty() ? readable(id) : wide(rules.display_name);
+        for (const auto& need : rules.installation)
+            module.conditions.push_back(wide(need.message));
+        for (const auto& need : rules.operation)
+            module.conditions.push_back(L"Operation: " + wide(need.message));
+    }
+    std::lock_guard lock(guard);
+    for (const auto& [asset, profile] : profiles) {
+        for (const auto& group : profile.groups)
+            labels.try_emplace(group.id, group.name);
+        for (const auto& part : profile.parts) {
+            auto& module = result.at(part.id);
+            if (module.buildings.empty())
+                module.name = part.name;
+            const auto& def = *profile.choices.find(part.id);
+            const auto& group = range(profile, def.category);
+            auto& use = module.buildings[asset];
+            use = {group.name, group.size, std::min(def.rules.limit, group.size / def.slots), part};
+            if (paid()) {
+                show_supply(use.part);
+                if (!canInstall)
+                    use.part.reason = L"Construction unavailable";
+            } else {
+                use.part.reason.clear();
+                use.part.requirements.clear();
+                use.part.cost = {L"Immediate installation. No cost.", L""};
+            }
+        }
+    }
+    for (auto& [id, module] : result) {
+        const auto label = labels.find(module.category);
+        module.categoryName = label == labels.end() ? readable(module.category) : label->second;
+    }
+    return result;
 }
 bool has_profile(std::string_view asset) {
     std::lock_guard lock(guard);
@@ -939,6 +1113,7 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
         }
         store.anchor = anchor;
     }
+    refresh_choices(p, site, store);
     const bool waiting = store.pending != nullptr;
     auto queue = queue_of(site);
     if (store.cache && store.cache->revision == store.revision && store.cache->reason == failure &&
@@ -964,8 +1139,8 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
     // All cells of a large module have the same choices. A linked inventory needs the replacement callback.
     std::map<InstanceId, std::vector<Part>> replaceable;
     for (const auto& g : p.groups) {
-        Group group{g.name, {}};
-        for (unsigned i = g.first; i < g.first + g.size; ++i) {
+        Group group{g.name, {}, g.id};
+        for (unsigned i = g.first; i < g.first + std::min(g.size, store.available); ++i) {
             Cell cell{i, 0, {}, {}};
             for (const auto& item : inv.records()) {
                 const auto n = position(item);
@@ -992,7 +1167,10 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                     cell.installed = placeholder(p, *item);
                 }
             if (!cell.serial && !overlaps(ordered, i, 1)) {
-                for (auto part : p.parts) {
+                for (size_t j = 0; j < p.parts.size(); ++j) {
+                    if (store.excluded[j])
+                        continue;
+                    auto part = p.parts[j];
                     const auto* def = p.catalog.find(part.id);
                     if (def->category != g.id)
                         continue;
@@ -1007,11 +1185,14 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
                         part.reason = refusal(p, decision);
                     else if (missing(after, part))
                         part.reason = L"Missing dependency";
-                    show_supply(part);
+                    show_supply(part, store.permille);
                     if (paid() && !canInstall)
                         part.reason = L"Construction unavailable";
-                    if (!paid())
+                    if (!paid()) {
                         free_cost(part);
+                        if (!result.queue.empty() && part.reason.empty())
+                            part.reason = L"Wait for the queue";
+                    }
                     part.available = part.reason.empty();
                     cell.choices.push_back(std::move(part));
                 }
@@ -1026,7 +1207,10 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
 bool current(const View& v) {
     std::lock_guard lock(guard);
     const auto it = stores.find(v.site);
-    return !blocked() && it != stores.end() && it->second.revision == v.revision && !it->second.pending;
+    if (blocked() || it == stores.end() || it->second.foreign || it->second.pending)
+        return false;
+    refresh_choices(profile_of(v.site.asset), v.site, it->second);
+    return it->second.revision == v.revision;
 }
 void set_deposit(Deposit callback, PrepareRemoval prepare, Deposit check, WasteOff off) {
     std::lock_guard lock(guard);
@@ -1104,8 +1288,10 @@ void set_free(bool value) {
     if (freeChanges == value)
         return;
     freeChanges = value;
+    confirmed.clear();
     // An open dialog can show the old cost. Make all views stale.
     for (auto& entry : stores) {
+        entry.second.repeat.reset();
         entry.second.cache.reset();
         entry.second.revision = ++clockId;
     }
@@ -1129,6 +1315,11 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
     // The same choice as capture(). A store of another building does not count.
     const auto it = stores.find(site);
     const bool current = it != stores.end() && (it->second.anchor.empty() || it->second.anchor == anchor);
+    if (current)
+        refresh_capacity(p, site, it->second);
+    const auto scale = bill_scale(p, site);
+    if (!scale)
+        return {};
     double days{};
     std::vector<std::pair<std::string, double>> materials;
     unsigned modules{};
@@ -1140,7 +1331,7 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
                                        [&](const Part& option) { return option.id == item.id; });
         if (part == p.parts.end() || !(part->recipe.days > 0))
             return {};
-        const double factor = wear * rule->second.share;
+        const double factor = wear * rule->second.share * (scale / 1000.);
         days += part->recipe.days * factor;
         for (const auto& material : part->recipe.materials) {
             auto sum = std::find_if(materials.begin(), materials.end(),
@@ -1157,17 +1348,33 @@ RepairCost repair_cost(const Site& site, uint32_t type, std::string_view anchor,
     return result;
 }
 namespace {
-std::vector<Queued> queue_of(const Site& site) {
+std::vector<Queued> queue_of(const Site& site, std::vector<Installation>* connectionOrders) {
+    std::vector<Installation> local;
+    auto& ports = connectionOrders ? *connectionOrders : local;
+    if (blocked()) {
+        ports.clear();
+        return {};
+    }
+    ports = connections::queued(site);
+    const auto modules = orders.find(site);
+    if (ports.empty() && modules == orders.end())
+        return {};
+    // The grid lock keeps module orders stable. Sort references without copying their recipes.
+    std::vector<const Installation*> all;
+    all.reserve(ports.size() + (modules == orders.end() ? 0 : modules->second.size()));
+    for (const auto& port : ports)
+        all.push_back(&port);
+    if (modules != orders.end())
+        for (const auto& module : modules->second)
+            all.push_back(&module);
+    std::stable_sort(all.begin(), all.end(), [](const auto* a, const auto* b) { return before(*a, *b); });
     std::vector<Queued> result;
-    if (blocked())
-        return result;
-    std::vector<Installation> all = connections::queued(site);
-    if (const auto it = orders.find(site); it != orders.end())
-        all.insert(all.end(), it->second.begin(), it->second.end());
-    std::stable_sort(all.begin(), all.end(), before);
+    result.reserve(all.size());
     const auto found = lookup(site.asset);
-    for (const auto& t : all) {
+    for (const auto* ticket : all) {
+        const auto& t = *ticket;
         Queued entry;
+        entry.module = t.module;
         entry.generation = t.generation;
         entry.connection = !t.spot.empty();
         entry.queued = t.phase == InstallPhase::queued;
@@ -1203,23 +1410,26 @@ std::vector<Queued> queue_of(const Site& site) {
     return result;
 }
 } // namespace
-std::vector<Queued> queue(const Site& site) {
+std::vector<Queued> queue(const Site& site, std::vector<Installation>* connectionOrders) {
     std::lock_guard lock(guard);
-    return queue_of(site);
+    return queue_of(site, connectionOrders);
+}
+std::size_t queue_size(const Site& site) {
+    std::lock_guard lock(guard);
+    if (blocked())
+        return 0;
+    const auto it = orders.find(site);
+    return (it == orders.end() ? 0 : it->second.size()) + connections::queue_size(site);
 }
 std::vector<std::pair<Installation, bool>> heads() {
     std::lock_guard lock(guard);
     std::vector<std::pair<Installation, bool>> result;
     if (!blocked())
-        for (const auto& [site, list] : orders)
-            result.emplace_back(list.front(), stores.at(site).pending != nullptr);
-    return result;
-}
-std::vector<Installation> installations() {
-    std::vector<Installation> result;
-    for (auto& [ticket, waiting] : heads())
-        if (!waiting)
-            result.push_back(std::move(ticket));
+        for (const auto& [site, list] : orders) {
+            const auto& store = stores.at(site);
+            result.emplace_back(list.front(),
+                                store.pending != nullptr || (!store.foreign && !order_fits(list.front())));
+        }
     return result;
 }
 std::vector<Installation> orders_of_all() {
@@ -1251,6 +1461,8 @@ bool transition(const Installation& ticket, InstallPhase phase) {
         return false;
     if (!(ticket.phase == InstallPhase::queued && phase == InstallPhase::active) &&
         !(ticket.phase == InstallPhase::active && phase == InstallPhase::complete))
+        return false;
+    if (phase == InstallPhase::active && !stores.at(ticket.site).foreign && !order_fits(ticket))
         return false;
     // Only the head of the two stores can start.
     if (phase == InstallPhase::active)
@@ -1300,21 +1512,96 @@ std::vector<uint64_t> merge_ranks(const Site& site, const std::vector<uint64_t>&
     std::vector<uint64_t> result(earlier.size());
     size_t next = 0;
     for (size_t i = 0; i <= count; ++i) {
-        while (next < earlier.size() && (i == count || earlier[next] <= i))
+        // The connection order counts grid rows before load validation.
+        while (next < earlier.size() && (i == count || earlier[next] <= it->second[i].savedEarlier))
             result[next++] = next_rank();
         if (i < count)
             it->second[i].rank = next_rank();
     }
     return result;
 }
+// Preview and commit use the same projected inventory. Only the first copy can use the selected cell.
+static std::vector<unsigned> fill(const Profile& p, const Store& store, const Site& site, Inventory& next,
+                                  const Part& part, unsigned first, unsigned count) {
+    const auto& group = range(p, p.catalog.find(part.id)->category);
+    const auto held = order_cells(site, p);
+    const auto shown = placeholders(p, next, store.dormant);
+    const auto allowed = [&] {
+        return !missing(next, part) && next.preview(p.slots, p.choices, store.properties, part.id).allowed();
+    };
+    const auto place_at = [&](unsigned cell) {
+        return cell < store.available && !covers(shown, cell, part.slots) &&
+               !overlaps(held, cell, part.slots) && add(p, next, part.id, cell);
+    };
+    if (!count || !allowed() || !place_at(first))
+        return {};
+    std::vector<unsigned> cells{first};
+    unsigned cell = group.first;
+    const auto end = std::min(store.available, group.first + group.size);
+    while (cells.size() < count && cell < end && allowed()) {
+        while (cell < end && !place_at(cell))
+            ++cell;
+        if (cell < end) {
+            cells.push_back(cell);
+            cell += part.slots;
+        }
+    }
+    return cells;
+}
+unsigned install_limit(const View& v, unsigned index, const std::string& id) {
+    std::lock_guard lock(guard);
+    const auto it = stores.find(v.site);
+    if (blocked() || it == stores.end() || it->second.foreign || it->second.pending)
+        return 0;
+    const auto& p = profile_of(v.site.asset);
+    auto& store = it->second;
+    refresh_choices(p, v.site, store);
+    const auto* part = find_part(p, id);
+    if (store.revision != v.revision || !part || !accepted_at(p, v.site, id) ||
+        (!paid() && (reserved(v.site) || connections::queue_size(v.site))))
+        return 0;
+    auto next = project(v.site, p, store);
+    return static_cast<unsigned>(
+        fill(p, store, v.site, next, *part, index, std::numeric_limits<unsigned>::max()).size());
+}
+static bool enqueue(const Site& site, const Profile& profile, Store& store, const Part& part,
+                    const std::string& previous, const std::vector<unsigned>& cells) {
+    const bool linkable = previous.empty() ? profile.request != nullptr : profile.replace != nullptr;
+    auto recipe = recipe_of(profile, previous, part);
+    if ((store.handle && !linkable) || !canInstall || store.anchor.empty() ||
+        !price_recipe(recipe, store.permille) || profile.type == anyType || resources::has_unknown(recipe))
+        return false;
+    std::vector<Installation> batch;
+    batch.reserve(cells.size());
+    for (const auto cell : cells)
+        batch.push_back({site,
+                         store.anchor,
+                         cell,
+                         InstallPhase::queued,
+                         ++clockId,
+                         profile.type,
+                         part.id,
+                         recipe,
+                         {},
+                         next_rank(),
+                         previous});
+    auto& queue = orders[site];
+    queue.insert(queue.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
+    store.revision = ++clockId;
+    return true;
+}
 static bool apply(const View& v, unsigned index, std::string_view install, const Installation* ticket,
-                  bool replacing = false) {
+                  bool replacing = false, unsigned count = 1) {
     std::unique_lock lock(guard);
     auto it = stores.find(v.site);
     if (blocked() || it == stores.end() || it->second.foreign || it->second.revision != v.revision ||
         it->second.pending)
         return false;
     auto& store = it->second;
+    const auto& profile = profile_of(v.site.asset);
+    refresh_choices(profile, v.site, store);
+    if (index >= store.available || (!ticket && store.revision != v.revision))
+        return false;
     if (ticket) {
         if (!matches(*ticket) || ticket->site != v.site || ticket->module != install ||
             ticket->slot != index || ticket->phase != InstallPhase::complete ||
@@ -1322,14 +1609,14 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
             return false;
     }
     // Only a construction order can join a queue.
-    else if ((install.empty() || !paid()) && (reserved(v.site) || !connections::queued(v.site).empty()))
+    else if ((install.empty() || !paid()) && (reserved(v.site) || connections::queue_size(v.site) != 0))
         return false;
-    const auto& profile = profile_of(v.site.asset);
     // The rules of a new order use the inventory after all orders.
     auto next = ticket || install.empty() ? store.inventory : project(v.site, profile, store);
     std::string id(install);
     // The old module of an exchange. 'moved' marks a replacement order that cannot exchange.
     std::string previous;
+    std::vector<unsigned> cells;
     bool moved = false;
     if (id.empty()) {
         for (const auto& item : store.inventory.records()) {
@@ -1356,7 +1643,7 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
     } else {
         const auto part = std::find_if(profile.parts.begin(), profile.parts.end(),
                                        [&](const Part& p) { return p.id == id; });
-        if (part == profile.parts.end())
+        if (part == profile.parts.end() || !accepted_at(profile, v.site, id))
             return false;
         if (ticket) {
             // A paid order uses the placement rules only.
@@ -1401,36 +1688,14 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
                      .empty() ||
                 !exchange(profile, next, previous, id, index))
                 return false;
+            cells.push_back(index);
         } else {
-            const auto* def = profile.catalog.find(id);
-            if (missing(next, *part) ||
-                !next.preview(profile.slots, profile.choices, store.properties, id).allowed() ||
-                covers(placeholders(profile, next, store.dormant), index, def->slots) ||
-                overlaps(order_cells(v.site, profile, true), index, def->slots) ||
-                !add(profile, next, id, index))
+            cells = fill(profile, store, v.site, next, *part, index, count);
+            if (cells.size() != count)
                 return false;
         }
-        if (!ticket && paid()) {
-            const bool linkable = replacing ? profile.replace != nullptr : profile.request != nullptr;
-            const auto& recipe = recipe_of(profile, previous, *part);
-            if ((store.handle && !linkable) || !canInstall || store.anchor.empty() || recipe.days <= 0 ||
-                profile.type == anyType || resources::has_unknown(recipe))
-                return false;
-            const auto generation = ++clockId;
-            orders[v.site].push_back({v.site,
-                                      store.anchor,
-                                      index,
-                                      InstallPhase::queued,
-                                      generation,
-                                      profile.type,
-                                      id,
-                                      recipe,
-                                      {},
-                                      next_rank(),
-                                      previous});
-            store.revision = ++clockId;
-            return true;
-        }
+        if (!ticket && paid())
+            return enqueue(v.site, profile, store, *part, previous, cells);
     }
     if (store.handle) {
         const bool swap = !previous.empty();
@@ -1442,6 +1707,13 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
         if (swap && !settle_removal(v.site, profile, store, previous, true, false))
             return false;
         const auto handle = store.handle;
+        if (cells.size() > 1) {
+            // The consumer accepts one request at a time.
+            next = store.inventory;
+            if (!add(profile, next, id, index))
+                return false;
+            store.repeat = std::make_unique<Repeat>(id, cells[1], count - 1);
+        }
         store.pending = std::make_unique<Inventory>(std::move(next));
         // Keep the paid order until the consumer confirms the requested inventory.
         lock.unlock();
@@ -1451,8 +1723,10 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
             return true;
         lock.lock();
         it = stores.find(v.site);
-        if (it != stores.end() && it->second.revision == v.revision)
+        if (it != stores.end() && it->second.revision == v.revision) {
             it->second.pending.reset();
+            it->second.repeat.reset();
+        }
         return false;
     }
     if (install.empty() && !settle_removal(v.site, profile, store, id))
@@ -1470,8 +1744,20 @@ static bool apply(const View& v, unsigned index, std::string_view install, const
     store.revision = ++clockId;
     return true;
 }
-bool change(const View& v, unsigned index, std::string_view install) {
-    return apply(v, index, install, nullptr);
+bool change(const View& v, unsigned index, std::string_view install, unsigned count) {
+    return count && (count == 1 || !install.empty()) && apply(v, index, install, nullptr, false, count);
+}
+bool continue_installations() {
+    std::vector<std::pair<View, Repeat>> ready;
+    {
+        std::lock_guard lock(guard);
+        ready.swap(confirmed);
+    }
+    bool ok = true;
+    for (const auto& [v, r] : ready)
+        if (!change(v, r.slot, r.id, r.count))
+            ok = false;
+    return ok;
 }
 bool replace(const View& v, unsigned index, std::string_view id) {
     return !id.empty() && apply(v, index, id, nullptr, true);
@@ -1501,25 +1787,32 @@ bool activate(const Installation& ticket) {
     return apply(v, ticket.slot, ticket.module, &ticket);
 }
 
-void link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties) {
+uint32_t link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties) {
     std::lock_guard lock(guard);
     const auto it = lookup(site.asset);
-    if (it == profiles.end() || blocked())
-        return;
+    if (it == profiles.end())
+        return MBF_OK; // Display profile only.
+    if (blocked())
+        return MBF_STALE;
     auto& store = ensure(site, it->second);
+    store.repeat.reset();
     reconcile(site, store, it->second, actual);
     if (store.handle != handle)
         store.linked.reset();
     store.handle = handle;
     assign(store, properties);
+    return MBF_OK;
 }
 void sync(uint64_t handle, const Inventory& actual, const Properties& properties) noexcept {
     std::lock_guard lock(guard);
     try {
         for (auto& [key, store] : stores)
             if (store.handle == handle && !store.foreign) {
-                reconcile(key, store, profile_of(key.asset), actual);
+                auto repeat = std::move(store.repeat);
+                const bool accepted = reconcile(key, store, profile_of(key.asset), actual);
                 assign(store, properties);
+                if (repeat && accepted && !paid())
+                    confirmed.emplace_back(View{key, store.revision}, std::move(*repeat));
             }
     } catch (...) {
         failure = Block::unavailable;
@@ -1534,6 +1827,7 @@ void unlink(uint64_t handle) noexcept {
             store.properties.clear();
             store.cache.reset();
             store.pending.reset();
+            store.repeat.reset();
             store.revision = ++clockId;
         }
 }
@@ -1585,10 +1879,11 @@ std::string capture(const Anchors& live, const Others& others) {
         const auto it = stores.find(key);
         const bool current = it != stores.end() && (it->second.anchor.empty() || it->second.anchor == anchor);
         const auto& p = profile_of(key.asset);
-        check(output
-                  .emplace(anchor, current ? merged(it->second.inventory, it->second.dormant, &p)
-                                           : merged(p.initial, {}, &p))
-                  .second);
+        auto inventory =
+            current ? merged(it->second.inventory, it->second.dormant, &p) : merged(p.initial, {}, &p);
+        if (current && !it->second.outside.empty())
+            inventory = merged(inventory, it->second.outside, &p);
+        check(output.emplace(anchor, std::move(inventory)).second);
     }
     // Buildings without a profile keep their saved records while they exist.
     for (const auto& [key, store] : stores) {
@@ -1653,6 +1948,7 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
         // A building can have one order and also inactive orders.
         check(count && count <= maximum_orders);
         std::map<std::string_view, Site> sites;
+        std::map<Site, uint64_t> positions;
         for (const auto& [site, anchor] : live)
             check(sites.emplace(anchor, site).second);
         for (unsigned i = 0; i < count; ++i) {
@@ -1676,6 +1972,7 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
             rows.push_back(
                 {site, anchor, slot, static_cast<InstallPhase>(phase), 0, type, module, std::move(recipe)});
             rows.back().replaces = std::move(old);
+            rows.back().savedEarlier = positions[site]++;
         }
     }
     auto saved = save::decode_equipment(payload);
@@ -1686,6 +1983,14 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
         if (it == saved.end())
             continue;
         const auto& p = profile_of(key.asset);
+        if (p.capacity) {
+            Store store{std::move(it->second), ++clockId, 0, {}, anchor};
+            // Validate waiting orders against the full layout even if the provider is still loading.
+            select_capacity(p, store, p.groups.front().size);
+            staged.emplace(key, std::move(store));
+            saved.erase(it);
+            continue;
+        }
         const auto& records = it->second.records();
         Inventory validation;
         std::vector<std::optional<unsigned>> cells(records.size());
@@ -1764,12 +2069,19 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
                 if (queue != restored.end())
                     for (const auto& other : queue->second)
                         forecast(*p, trial, store.dormant, other);
-                // A replacement keeps its cell. A started one always stays.
-                if (!t.replaces.empty()) {
-                    if (phase != InstallPhase::queued || exchanged(*p, store.properties, trial, t))
-                        cell = t.slot;
-                } else if (!missing(trial, *part))
-                    cell = place(*p, trial, store.dormant, t.module, t.slot);
+                const auto* old = t.replaces.empty() ? nullptr : record_at(trial, t.slot, t.replaces);
+                if (phase != InstallPhase::queued ||
+                    trial
+                        .preview(p->slots, p->choices, store.properties, t.module, old ? old->serial : 0,
+                                 CheckMode::savedEquipment)
+                        .allowed()) {
+                    // A replacement keeps its cell. A started one always stays.
+                    if (!t.replaces.empty()) {
+                        if (phase != InstallPhase::queued || exchanged(*p, store.properties, trial, t))
+                            cell = t.slot;
+                    } else if (!missing(trial, *part))
+                        cell = place(*p, trial, store.dormant, t.module, t.slot);
+                }
             }
             t.generation = ++clockId;
             t.rank = next_rank();
@@ -1793,6 +2105,7 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
     parked.swap(waiting);
     dropped.swap(lost);
     stores.swap(staged);
+    confirmed.clear();
     failure = Block::none;
 }
 Inactive inactive() {
@@ -1831,6 +2144,7 @@ void clear(Block reason) {
     connections::clear();
     std::lock_guard lock(guard);
     stores.clear();
+    confirmed.clear();
     orders.clear();
     parked.clear();
     dropped.clear();

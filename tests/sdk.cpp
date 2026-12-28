@@ -1,4 +1,5 @@
 #include "native_section.hpp"
+#include "save_events.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <construction_resources_api.h>
 #include <mbf/api.h>
@@ -38,7 +39,12 @@ void log_line(const char* format, ...) {
     logged.emplace_back(text);
 }
 const MbfApi* published = nullptr;
+const MbfSaveApi* saveApi{};
 int publish(const char* name, unsigned version, const void* table) {
+    if (!std::strcmp(name, MBF_SAVE_SERVICE_NAME) && version == MBF_SAVE_VERSION) {
+        saveApi = static_cast<const MbfSaveApi*>(table);
+        return 1;
+    }
     if (std::strcmp(name, "mbf.framework") || version != 2u || published) {
         return 0;
     }
@@ -55,6 +61,28 @@ TsmHost mock_host() {
     return host;
 }
 } // namespace
+
+TEST_CASE("Save notifications identify a slot after inventory replacement") {
+    auto host = mock_host();
+    TsmPluginInfo info{};
+    saveApi = nullptr;
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    REQUIRE(saveApi);
+    REQUIRE(saveApi->structSize >= sizeof(MbfSaveApi));
+    REQUIRE(saveApi->apiVersion == MBF_SAVE_VERSION);
+    static std::vector<std::string> events;
+    events.clear();
+    const MbfSaved fn = [](uint64_t serial, const char* slot) {
+        events.push_back(std::to_string(serial) + "/" + slot);
+    };
+    CHECK(saveApi->subscribe(nullptr) == MBF_INVALID);
+    REQUIRE(saveApi->subscribe(fn) == MBF_OK);
+    CHECK(saveApi->subscribe(fn) == MBF_DUPLICATE);
+    mbf::events::inventory.saved("../bad");
+    mbf::events::inventory.saved("manual");
+    mbf::events::inventory.saved("autosave2");
+    CHECK(events == std::vector<std::string>{"1/manual", "2/autosave2"});
+}
 
 TEST_CASE("Init publishes the service before Start without a dependent plugin") {
     auto host = mock_host();
@@ -179,6 +207,47 @@ TEST_CASE("Modules require the building section extension and skip unrelated bui
     TsmBuildingFrame frame{};
     frame.asset = "unrelated";
     CHECK_FALSE(section.visible(&frame, section.userData));
+}
+
+TEST_CASE("The library requires the sidebar and a working icon, independently of building sections") {
+    using mbf::native::register_library;
+    auto host = mock_host();
+    REQUIRE_FALSE(register_library(host));
+    static TsmVanillaUIExtenderApi api{};
+    static TsmSidebarAction button{};
+    static bool found{}, problem{};
+    host.consume = [](const char* name, unsigned version) -> const void* {
+        return std::strcmp(name, TSM_SERVICE_VANILLA_UI_EXTENDER) == 0 && version == 1 ? &api : nullptr;
+    };
+    api.useIcon = [](const char* id, const char* path) {
+        return int(found && !std::strcmp(id, "mbf_library") && !std::strcmp(path, "editor/maintab_list.png"));
+    };
+    api.registerSidebarAction = [](const TsmSidebarAction* action) {
+        button = *action;
+        return 1;
+    };
+    api.reportProblem = [](const TsmProblem* issue) {
+        problem = issue->reason && issue->mod;
+        return 1;
+    };
+    api.structSize = offsetof(TsmVanillaUIExtenderApi, useIcon);
+    CHECK_FALSE(register_library(host));
+    CHECK_FALSE(problem);
+    api.structSize = sizeof(api);
+    CHECK_FALSE(register_library(host));
+    CHECK(problem);
+    CHECK_FALSE(button.onClick);
+    found = true;
+    REQUIRE(register_library(host));
+    REQUIRE(button.onClick);
+    CHECK(button.userData == &host);
+    CHECK(std::string_view(button.id) == "mbf_library");
+    CHECK(std::wstring_view(button.title) == L"Module Library");
+    REQUIRE(mbf::native::toggle_library(nullptr));
+    logged.clear();
+    button.onClick(button.userData);
+    CHECK_FALSE(mbf::native::installer_open());
+    CHECK(logged.empty());
 }
 
 TEST_CASE("The host log receives the reason for rejected equipment") {

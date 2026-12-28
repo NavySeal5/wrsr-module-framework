@@ -6,6 +6,7 @@
 #include "native_section.hpp"
 #include "native_transformer.hpp"
 #include "resource_requests.hpp"
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <intrin.h>
@@ -159,6 +160,7 @@ Status status(Byte* b, const grid::Recipe& recipe) {
 struct Request {
     Byte* building;
     Bill bill;
+    bool trace{};
     bool applied{};
 };
 thread_local Request* request{};
@@ -173,7 +175,8 @@ Byte classify(Byte* result, Byte* b) {
         if (kind == 6) {
             constexpr float score = 1.0F;
             std::memcpy(result + 4, &score, sizeof(score));
-            host->log("MBF installation requested office search class=6 score=1");
+            if (request->trace)
+                host->log("MBF installation requested office search class=6 score=1");
         }
     }
     return value;
@@ -429,7 +432,8 @@ int build(Byte* w, Byte* b, Byte machines, Byte* output) {
                       "supplied work=%g",
                       ticket->module.c_str(), get<unsigned>(b, 0), unsigned(get<Byte>(b, 0x879)),
                       kept.front().supplied);
-            log_restart_callers();
+            if (tracing_construction(ticket->site.asset))
+                log_restart_callers();
         } catch (...) {
         }
         return static_cast<int>(std::ceil(kept.front().required));
@@ -698,7 +702,7 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
             return;
     }
     auto work = get<Address>(world(), 0xc368);
-    Request pending{b, {{work, 0, ticket.recipe.days}}};
+    Request pending{b, {{work, 0, ticket.recipe.days}}, tracing_construction(ticket.site.asset)};
     for (const auto& item : ticket.recipe.materials) {
         auto resource = reinterpret_cast<Lookup>(host->exeBase + 0x2c6380)(world(), item.name.c_str());
         pending.bill.push_back({resource, 0, item.tonnes});
@@ -806,9 +810,8 @@ void service_installation(uint64_t now) noexcept {
             host->log("MBF installation dropped from queue module=%s%s. No room or missing requirement",
                       t.module.c_str(), replaced(t).c_str());
         const auto waits = [&](const grid::Site& site) {
-            return std::any_of(tickets.begin(), tickets.end(), [&](const grid::Installation& ticket) {
-                return ticket.phase == grid::InstallPhase::queued && ticket.site == site;
-            });
+            const auto it = std::ranges::lower_bound(tickets, site, {}, &grid::Installation::site);
+            return it != tickets.end() && it->site == site && it->phase == grid::InstallPhase::queued;
         };
         std::erase_if(turns, [&](const auto& entry) { return !waits(entry.first); });
         if (nativePriority &&
@@ -874,18 +877,17 @@ void service_installation(uint64_t now) noexcept {
                           replaced(ticket).c_str(), e.what());
             }
         }
-        for (auto* logged : {&keptBills, &unknownOrders})
-            std::erase_if(*logged, [&](const WaitKey& key) {
-                return std::none_of(tickets.begin(), tickets.end(), [&](const grid::Installation& ticket) {
-                    return wait_key(ticket) == key;
-                });
+        if (!keptBills.empty() || !unknownOrders.empty() || !wearWaits.empty()) {
+            std::map<WaitKey, grid::InstallPhase> phases;
+            for (const auto& ticket : tickets)
+                phases.emplace(wait_key(ticket), ticket.phase);
+            for (auto* logged : {&keptBills, &unknownOrders})
+                std::erase_if(*logged, [&](const WaitKey& key) { return !phases.contains(key); });
+            std::erase_if(wearWaits, [&](const auto& wait) {
+                const auto it = phases.find(wait.first);
+                return it == phases.end() || it->second != grid::InstallPhase::queued;
             });
-        // Remove the wait of an order that no longer exists.
-        std::erase_if(wearWaits, [&](const auto& wait) {
-            return std::none_of(tickets.begin(), tickets.end(), [&](const grid::Installation& ticket) {
-                return ticket.phase == grid::InstallPhase::queued && wait_key(ticket) == wait.first;
-            });
-        });
+        }
     } catch (...) {
         host->log("MBF installation unavailable");
     }

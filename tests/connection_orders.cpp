@@ -68,6 +68,33 @@ TEST_CASE("The file type key has priority over the file default, the setting and
         CHECK_THROWS_AS(connections::parse_cost(bad), std::invalid_argument);
 }
 
+TEST_CASE("Repeated connections reserve distinct compatible spots and queue together") {
+    using namespace transformer;
+    const Slots slots({Access::shared, Access::mv, Access::hv, Access::mv}, 0, 4);
+    const auto after = project(slots, Layout::restore(slots), {{1, 3, 0}});
+    const auto automatic = placements(after, 3, 0, 4);
+    REQUIRE(automatic.size() == 2);
+    CHECK(automatic[0].cell == 3);
+    CHECK(automatic[0].spot == 1);
+    CHECK(automatic[1].cell == 0);
+    CHECK(automatic[1].spot == 0);
+    CHECK(placements(after, 3, 0, 2, {0, 0}).size() == 1);
+    CHECK(placements(after, 3, 0, 2, {0, 1}).size() == 2);
+    CHECK(placements(after, 1, 0, 2).empty());
+    grid::clear();
+    auto a = ticket(tank, tankAnchor), b = a;
+    CHECK_FALSE(connections::add_all({a, b}));
+    CHECK(connections::queued(tank).empty());
+    b.spot = "pipe_out.south";
+    b.slot = 0;
+    REQUIRE(connections::add_all({a, b}));
+    CHECK(connections::queued(tank).size() == 2);
+    a.spot = "pipe_out.west";
+    CHECK_FALSE(connections::add_all({a, b}));
+    CHECK(connections::queued(tank).size() == 2);
+    grid::clear();
+}
+
 TEST_CASE("A spot has one order and a stale ticket changes nothing") {
     grid::clear();
     REQUIRE(connections::add(ticket(tank, tankAnchor)));
@@ -92,7 +119,12 @@ TEST_CASE("A spot has one order and a stale ticket changes nothing") {
     REQUIRE(connections::add(ticket(tank, tankAnchor)));
     CHECK(connections::order(tank)->generation != queued.generation);
     CHECK_FALSE(connections::abandon(queued));
-    CHECK(connections::installations().size() == 1);
+    REQUIRE(connections::add(ticket(yard, yardAnchor)));
+    // The installation service searches by site, independent of the order of the requests.
+    const auto heads = connections::installations();
+    REQUIRE(heads.size() == 2);
+    CHECK(heads[0].site == yard);
+    CHECK(heads[1].site == tank);
     grid::clear();
     CHECK(connections::installations().empty());
 }
@@ -118,7 +150,7 @@ void configure_works() {
         auto& api = equipment_service();
         const MbfEquipment part{sizeof(MbfEquipment), "test:pump", "test:pumps", 1};
         REQUIRE(api.registerEquipment(&part) == MBF_OK);
-        const MbfBuildingGroup group{"test:pumps", "Pumps", 2, 0, nullptr};
+        const MbfBuildingGroup group{"test:pumps", "Pumps", 3, 0, nullptr};
         const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), 7, "works", 1, &group};
         const MbfGridPart option{part.id, "Pump", "Pump", nullptr, 3};
         REQUIRE(mbfGrid(&api)->configure(&profile, &option, 1, nullptr) == MBF_OK);
@@ -161,6 +193,30 @@ void end_works() {
 }
 } // namespace
 
+TEST_CASE("A lost grid row does not move a connection behind the next module") {
+    configure_works();
+    for (bool middle : {false, true}) {
+        grid::clear();
+        REQUIRE(pump(0));
+        if (middle)
+            REQUIRE(pump(2));
+        REQUIRE(connections::add(port("a")));
+        REQUIRE(pump(1));
+        REQUIRE(connections::add(port("b")));
+        auto saved = save_all();
+        const auto first = saved.find("test:pump");
+        REQUIRE(first != std::string::npos);
+        saved.replace(middle ? saved.find("test:pump", first + 1) : first, 9, "gone:pump");
+        load_all(saved);
+        const auto expected =
+            middle ? std::vector<bool>{false, true, false, true} : std::vector<bool>{true, false, true};
+        CHECK(kinds() == expected);
+        load_all(save_all());
+        CHECK(kinds() == expected);
+    }
+    end_works();
+}
+
 TEST_CASE("Module orders and connection orders share one queue") {
     configure_works();
     REQUIRE(pump(0));
@@ -171,6 +227,12 @@ TEST_CASE("Module orders and connection orders share one queue") {
     CHECK(kinds() == std::vector<bool>{false, true, false, true});
     const auto view = grid::view(works, 7, worksAnchor);
     REQUIRE(view->queue.size() == 4);
+    std::vector<grid::Installation> ports;
+    CHECK(grid::queue(works, &ports) == view->queue);
+    CHECK(grid::queue_size(works) == 4);
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].generation == view->queue[1].generation);
+    CHECK(ports[1].generation == view->queue[3].generation);
     // A connection order has no cell in the module view. It has a place.
     CHECK(view->queue.at(1).slot == -1);
     CHECK(view->queue.at(2).place == 3);
@@ -189,12 +251,17 @@ TEST_CASE("Module orders and connection orders share one queue") {
     CHECK_FALSE(grid::transition(*grid::installation(works), InstallPhase::active));
     REQUIRE(connections::cancel(works, connections::order(works)->generation, true));
     CHECK(kinds() == std::vector<bool>{false, true});
+    CHECK(grid::queue_size(works) == 2);
+    CHECK(connections::queue_size(works) == 1);
     REQUIRE(connections::transition(*connections::installation(works), InstallPhase::active));
     // The started module order stays the head. The new order joins at the end.
     REQUIRE(connections::add(port("c")));
     CHECK(connections::installation(works)->spot.empty());
     CHECK_FALSE(connections::transition(*connections::order(works), InstallPhase::active));
     end_works();
+    CHECK(grid::queue_size(works) == 0);
+    CHECK(grid::queue(works, &ports).empty());
+    CHECK(ports.empty());
 }
 
 TEST_CASE("A mixed queue keeps its order over a save and a load") {

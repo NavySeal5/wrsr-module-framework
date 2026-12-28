@@ -47,7 +47,9 @@ using Predicate = std::function<bool(const Conditions&)>;
 struct Requirement {
     std::string message;
     Predicate test;
+    bool needsProperty{};
 };
+enum class CheckMode { all, savedEquipment };
 
 [[nodiscard]] Predicate property_in(std::string key, double low, double high);
 [[nodiscard]] Predicate quantity_in(std::string equipment, std::uint32_t low, std::uint32_t high);
@@ -164,8 +166,8 @@ class Inventory {
     }
     [[nodiscard]] std::uint32_t occupied(std::string_view category) const;
     [[nodiscard]] Decision preview(const SlotProfile& profile, const Catalog& catalog,
-                                   const Properties& properties, std::string_view id,
-                                   InstanceId replace = 0) const;
+                                   const Properties& properties, std::string_view id, InstanceId replace = 0,
+                                   CheckMode mode = CheckMode::all) const;
     [[nodiscard]] Decision install(const SlotProfile& profile, const Catalog& catalog,
                                    const Properties& properties, std::string_view id, InstanceId replace = 0);
     [[nodiscard]] Decision operation(const SlotProfile& profile, const Catalog& catalog,

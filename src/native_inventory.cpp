@@ -3,6 +3,7 @@
 #include "inventory_service.hpp"
 #include "native_transformer.hpp"
 #include "save_codec.hpp"
+#include "save_events.hpp"
 #include "save_slot.hpp"
 #include <tesmio_api.h>
 #define WIN32_LEAN_AND_MEAN
@@ -293,7 +294,10 @@ void save_game(Byte* world) {
         require(out.good() && stamps(dir) == after);
         require(MoveFileExW(temp.c_str(), (dir / companion).c_str(),
                             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0);
-        host->log("ModularFramework inventory saved in %s", dir.filename().string().c_str());
+        const auto name = dir.filename().string();
+        host->log("ModularFramework inventory saved in %s", name.c_str());
+        if (dir.parent_path().filename() == L"save")
+            events::inventory.saved(name);
     } catch (...) {
         host->log("ModularFramework inventory save failed. Keep the previous save.");
     }
@@ -302,6 +306,7 @@ std::atomic_bool waiting{};
 std::string queued;
 uint64_t nextCheck{}, generation{};
 void cancel_restore() {
+    close_installer();
     reset_transformers();
     std::lock_guard lock(restoreGuard);
     ++generation;

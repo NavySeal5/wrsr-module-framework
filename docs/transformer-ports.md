@@ -122,11 +122,29 @@ Inspection of the installed file confirmed the entry and the indirect
 call at +41AEA. The call reads the original address at +1A6D20.
 The game closed before a live read of that last address.
 
-The [import check](../src/terrain_import.hpp) accepts this specific
-wrapper only for height. It checks the module, entry, forwarding code
-and saved engine address at startup and before each change. The adapter
-calls the current import. Other engine functions still require direct
-exports. Check new versions separately if the wrapper changes.
+The local build of Advanced Map Generator 0.30.6 uses a different entry.
+On 27 December 2026, Republic MCP read the height import on game build
+26953348. It pointed to `tesmioloader/plugins/AdvancedMapGenerator.dll`
+at +66A70. The file SHA-256 was
+`93FB6CBEAF6E9A308BF056032FE790D65FAE782C5B21DC0767F4F965CC1E4DF9`.
+The indirect call at +66C1D reads the address at +22B6E0. The value in
+the running game matched C3DDLL64.dll +F6A00.
+
+A second local build of the same version moved the entry to +66B00.
+Its SHA-256 was
+`06F14E246C0AA0ECDFD2EB55868DA88ED5351DFEDE5C2006AA417DFD3B35769B`.
+Republic MCP confirmed that the indirect call at +66CAD uses the pointer
+at +2336E0. It still pointed to C3DDLL64.dll +F6A00.
+
+The [import check](../src/terrain_import.hpp) follows the live height
+import at startup and before each change. It checks the entry code and
+the argument moves at entry +1A4 or +1A7. It reads the displacement of
+the indirect call to locate the saved pointer. Both the code and the
+pointer must be in the loaded Advanced Map Generator image. The pointer
+must match the engine export. A change to the DLL layout can move the
+code and the data independently. A change to the instructions requires
+a new check. The adapter calls the current import. Other engine functions
+still require direct exports.
 
 ### Install the private buildings
 

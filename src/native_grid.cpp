@@ -62,20 +62,21 @@ void popup(Canvas& c, WindowState& state, const Controls& ui, const grid::View& 
     if (c.button(x + 318 * s, y + 70 * s, 108, last, lastWidth))
         state.selected = -1;
 }
-void cancel_popup(Canvas& c, WindowState& state, const Controls& ui, const grid::Queued& order, float x,
-                  float middle) {
+void cancel_popup(Canvas& c, WindowState& state, const Controls& ui, const grid::Site& site,
+                  const grid::Queued& order, float x, float middle) {
     const float s = c.scale;
     const auto y = middle - 63 * s;
     c.panel(x, y, 440, 126);
     c.text(x + 14 * s, y + 10 * s, L"Cancel the order for " + order.name + L"?", 0xff990000);
     c.text(x + 102 * s, y + 40 * s, L"Nothing is paid.");
     grid::Part part{};
+    part.id = order.module;
     part.pixels = order.pixels;
     if (part.pixels.size() == 120)
         c.icon(x + 14 * s, y + 51 * s, part, 5 * s);
     // Approximate label widths in unscaled native font units.
     if (c.button(x + 102 * s, y + 70 * s, 148, L"Cancel order", 112)) {
-        if (connections::cancel(ui.gridView->site, order.generation, order.connection)) {
+        if (connections::cancel(site, order.generation, order.connection)) {
             if (ui.host)
                 ui.host->log("MBF installation cancelled place=%u module=%ls%ls%ls", order.place,
                              order.name.c_str(), order.previous.empty() ? L"" : L" replaces=",
@@ -118,80 +119,46 @@ std::wstring queue_text(const grid::View& model) {
         head += (head.empty() ? L"" : L" ") + tail;
     return head;
 }
-} // namespace
 
-void draw_grid(const Controls& ui, void* context, Byte* window, WindowState& state, float x, float& y,
-               float s) {
-    const auto& model = *ui.gridView;
-    Canvas c{ui, static_cast<Byte*>(context), window, s, window[0x20] && ui.base[0xa9ef51] != 0};
-    if (model.reason == grid::Block::waiting) {
-        c.text(x, y, L"Waiting for building IDs.", 0xff990000);
-        y += 54 * s;
-        return;
-    }
-    if (model.blocked) {
-        const auto message =
-            model.power ? (model.reason == grid::Block::unavailable ? L"Connections unavailable."
-                                                                    : L"Cannot verify the connections.")
-            : model.reason == grid::Block::snapshot ? L"Inventory does not match this save."
-            : model.reason == grid::Block::building ? L"Building or equipment check failed."
-            : model.reason == grid::Block::file     ? L"Cannot verify the inventory files."
-                                                    : L"Inventory unavailable.";
-        c.text(x, y, message, 0xff990000);
-        c.text(x, y + 26 * s,
-               model.reason == grid::Block::snapshot ? L"Load a matching save or start a new republic."
-                                                     : L"Check the loader log for details.");
-        y += 54 * s;
-        return;
-    }
-    if (state.revision != model.revision || (window[0x20] && (GetAsyncKeyState(VK_ESCAPE) & 0x8000))) {
-        state.selected = -1;
-        state.cancel = 0;
-        state.revision = model.revision;
-        state.error = false;
-    }
-    const grid::Cell* selection = nullptr;
-    for (const auto& g : model.groups)
-        for (const auto& cell : g.cells)
-            if (static_cast<int>(cell.index) == state.selected)
-                selection = &cell;
-    // The popup stays on the same order. It closes if the order is gone or has started.
-    const grid::Queued* cancelled = nullptr;
-    for (const auto& order : model.queue)
-        if (order.queued && order.generation == state.cancel && order.connection == state.cancelConnection)
-            cancelled = &order;
-    if (!cancelled)
-        state.cancel = 0;
-    if (state.error || model.pending) {
-        c.text(x, y,
-               model.pending ? L"Waiting for the simulation" : L"Change failed. Check bin space and log.",
-               0xff990000);
-        y += 26 * s;
-    }
-    if (!model.queue.empty()) {
-        c.text(x, y, queue_text(model), 0xff990000);
-        y += 26 * s;
-        if (ui.status) {
-            c.text(x, y, ui.status, 0xff990000);
-            y += 26 * s;
-        }
-    }
-    const auto top = y;
-    const bool modal = (selection || cancelled) && !model.pending;
+struct Label {
+    float x, y;
+    std::wstring text;
+    unsigned color = 0xff990000;
+};
+struct Layout {
+    std::vector<Label> labels;
+    const grid::Part* tip{};
+    float tipY{};
+    const GridPane* modal{};
+    const grid::Cell* selection{};
+    const grid::Queued* cancelled{};
+};
+
+void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y) {
+    const auto& ui = c.ui;
+    const auto& model = *pane.model;
+    auto& state = pane.state;
+    const auto s = c.scale;
+    const bool modal = layout.modal != nullptr;
     const bool interactive = !modal && !model.pending && !installer_open();
+    const auto cancel_icon = [&](const grid::Queued& order, float left, float top) {
+        c.texture(0xb508);
+        if (c.click(c.rect(left, top, 28 * s, 28 * s, {1, 1, 1, 0.9F}, interactive))) {
+            state.cancel = order.generation;
+            state.cancelConnection = order.connection;
+            state.error = false;
+        }
+    };
+    std::vector<const grid::Queued*> visible;
     // The overlay of the started order has a separate flag.
     const bool orderClick =
-        ui.building && !modal && !installer_open() && can_open_order_window(c.context, window, ui.building);
-    // Overlay labels. They come after the loop, because a card can cover them.
-    struct Label {
-        float x, y;
-        std::wstring text;
-        float width;
-    };
-    std::vector<Label> labels;
-    const grid::Part* tip = nullptr;
-    float tipY{};
+        ui.building && !modal && !installer_open() && can_open_order_window(c.context, c.window, ui.building);
     for (const auto& g : model.groups) {
+        const auto free =
+            std::count_if(g.cells.begin(), g.cells.end(), [](const auto& cell) { return !cell.serial; });
+        layout.labels.push_back({x, y,
+                                 g.name + L"    " + std::to_wstring(free) + L" of " +
+                                     std::to_wstring(g.cells.size()) + L" slots free"});
         y += 26 * s;
         unsigned col = 0;
         for (const auto& cell : g.cells) {
@@ -214,13 +181,14 @@ void draw_grid(const Controls& ui, void* context, Byte* window, WindowState& sta
                 if (!model.power && clickable)
                     open = c.click(over) || open;
                 if (over) {
-                    tip = cell.installed.get();
-                    tipY = y;
+                    layout.tip = cell.installed.get();
+                    layout.tipY = y;
                     hover_spot(ui.host, model, cell.index);
                 }
             } else if (order) {
                 if (order->pixels.size() == 120) {
                     grid::Part ordered{};
+                    ordered.id = order->module;
                     ordered.pixels = order->pixels;
                     c.icon(left + 34 * s, y + 8 * s, ordered, 5 * s);
                 }
@@ -228,21 +196,18 @@ void draw_grid(const Controls& ui, void* context, Byte* window, WindowState& sta
                 c.rect(left, y, 132 * s, 66 * s, {0.1F, 0.08F, 0.06F, over && started ? 0.3F : 0.55F});
                 c.panel(left + 4 * s, y + 40 * s, 124, 24);
                 // Approximate label widths in unscaled native font units.
-                labels.push_back({left, y + 41 * s,
-                                  started ? L"In progress" : L"Queued " + std::to_wstring(order->place),
-                                  started ? 112.F : 90.F});
+                const float width = started ? 112.F : 90.F;
+                layout.labels.push_back(
+                    {left + (132 - width) * s / 2, y + 41 * s,
+                     started ? L"In progress" : L"Queued " + std::to_wstring(order->place)});
                 if (started) {
                     if (over)
                         order_window_tooltip(c.context);
                     if (c.click(over))
-                        open_order_window(c.context, window, ui.building);
+                        open_order_window(c.context, c.window, ui.building);
                 } else {
-                    c.texture(0xb508);
-                    if (c.click(c.rect(left + 104 * s, y, 28 * s, 28 * s, {1, 1, 1, 0.9F}, interactive))) {
-                        state.cancel = order->generation;
-                        state.cancelConnection = order->connection;
-                        state.error = false;
-                    }
+                    visible.push_back(order);
+                    cancel_icon(*order, left + 104 * s, y);
                 }
             } else if (!model.power || !cell.choices.empty()) {
                 // All connection types of this building can be disabled. Then there is no add button.
@@ -266,42 +231,136 @@ void draw_grid(const Controls& ui, void* context, Byte* window, WindowState& sta
         if (col)
             y += 72 * s;
     }
-    // Reserve the same bounds on all frames so the scrollbar cannot move the click target.
-    const float statusTop = model.spotStatus.empty() ? y : y + 8 * s;
-    y = (std::max)(statusTop + static_cast<float>(model.spotStatus.size()) * 26 * s, top + 196 * s);
-    if (modal) {
-        if (cancelled) {
-            cancel_popup(c, state, ui, *cancelled, x + 54 * s, (top + y) / 2);
-        } else if (selection->installed) {
-            hover_spot(ui.host, model, selection->index);
-            popup(c, state, ui, model, *selection, x + 54 * s, (top + y) / 2);
+    // A provider can hide every cell. Each pane draws only its own waiting orders.
+    for (const auto& order : model.queue) {
+        if (!order.queued || order.connection != model.power ||
+            std::find(visible.begin(), visible.end(), &order) != visible.end())
+            continue;
+        const auto slot = order.slot < 0 ? L"Slot" : L"Slot " + std::to_wstring(order.slot + 1);
+        layout.labels.push_back({x, y + 3 * s,
+                                 L"Queued " + std::to_wstring(order.place) + L"    " + order.name + L"    " +
+                                     slot + L" unavailable"});
+        cancel_icon(order, x + 524 * s, y);
+        y += 34 * s;
+    }
+    if (state.selected >= 0 || state.cancel)
+        layout.tip = nullptr;
+    if (!model.spotStatus.empty()) {
+        y += 8 * s;
+        for (const auto& line : model.spotStatus) {
+            layout.labels.push_back({x, y, L"Spots    " + line, 0xff25201c});
+            y += 26 * s;
+        }
+    }
+}
+
+void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y) {
+    const auto& model = *pane.model;
+    auto& state = pane.state;
+    const auto s = c.scale;
+    if (model.reason == grid::Block::waiting) {
+        c.text(x, y, L"Waiting for building IDs.", 0xff990000);
+        y += 54 * s;
+        return;
+    }
+    if (model.blocked) {
+        const auto message =
+            model.power ? (model.reason == grid::Block::unavailable ? L"Connections unavailable."
+                                                                    : L"Cannot verify the connections.")
+            : model.reason == grid::Block::snapshot ? L"Inventory does not match this save."
+            : model.reason == grid::Block::building ? L"Building or equipment check failed."
+            : model.reason == grid::Block::file     ? L"Cannot verify the inventory files."
+                                                    : L"Inventory unavailable.";
+        c.text(x, y, message, 0xff990000);
+        c.text(x, y + 26 * s,
+               model.reason == grid::Block::snapshot ? L"Load a matching save or start a new republic."
+                                                     : L"Check the loader log for details.");
+        y += 54 * s;
+        return;
+    }
+    if (state.revision != model.revision || (c.window[0x20] && (GetAsyncKeyState(VK_ESCAPE) & 0x8000))) {
+        state.selected = -1;
+        state.cancel = 0;
+        state.revision = model.revision;
+        state.error = false;
+    }
+    const grid::Cell* selection = nullptr;
+    for (const auto& g : model.groups)
+        for (const auto& cell : g.cells)
+            if (static_cast<int>(cell.index) == state.selected)
+                selection = &cell;
+    // The popup stays on the same order. It closes if the order is gone or has started.
+    const grid::Queued* cancelled = nullptr;
+    for (const auto& order : model.queue)
+        if (order.queued && order.generation == state.cancel && order.connection == state.cancelConnection)
+            cancelled = &order;
+    if (!cancelled)
+        state.cancel = 0;
+    if ((selection || cancelled) && !model.pending) {
+        layout.modal = &pane;
+        layout.selection = selection;
+        layout.cancelled = cancelled;
+    }
+    if (state.error || model.pending) {
+        c.text(x, y,
+               model.pending ? L"Waiting for the simulation" : L"Change failed. Check bin space and log.",
+               0xff990000);
+        y += 26 * s;
+    }
+}
+} // namespace
+
+void draw_grid(const Controls& ui, void* context, Byte* window, std::initializer_list<GridPane> panes,
+               float x, float& y, float s) {
+    Canvas c{ui, static_cast<Byte*>(context), window, s, window[0x20] && ui.base[0xa9ef51] != 0};
+    Layout layout;
+    const auto ready = [](const GridPane& pane) {
+        return pane.model && !pane.model->blocked && pane.model->reason != grid::Block::waiting;
+    };
+    // Module and connection slots have separate indices but share one building queue.
+    const grid::View* queued = nullptr;
+    for (const auto& pane : panes) {
+        if (pane.model)
+            prepare(c, layout, pane, x, y);
+        if (ready(pane) && !pane.model->queue.empty())
+            queued = pane.model;
+    }
+    if (queued) {
+        c.text(x, y, queue_text(*queued), 0xff990000);
+        y += 26 * s;
+        if (ui.status) {
+            c.text(x, y, ui.status, 0xff990000);
+            y += 26 * s;
+        }
+    }
+    // Reserve room for a tooltip once, across all rows. Hover and clicks must not move the slots.
+    const float top = y;
+    for (const auto& pane : panes)
+        if (ready(pane))
+            draw_cells(c, layout, pane, x, y);
+    if (y == top)
+        return;
+    y = (std::max)(y, top + 196 * s);
+    if (layout.modal) {
+        const auto& model = *layout.modal->model;
+        auto& state = layout.modal->state;
+        if (layout.cancelled) {
+            cancel_popup(c, state, ui, model.site, *layout.cancelled, x + 54 * s, (top + y) / 2);
+        } else if (layout.selection->installed) {
+            hover_spot(ui.host, model, layout.selection->index);
+            popup(c, state, ui, model, *layout.selection, x + 54 * s, (top + y) / 2);
         }
         return;
     }
-    const bool showTip = tip && state.selected < 0 && !state.cancel;
-    if (!showTip)
-        for (size_t row = 0; row < model.spotStatus.size(); ++row)
-            c.text(x, statusTop + static_cast<float>(row) * 26 * s, L"Spots    " + model.spotStatus[row]);
-    const auto card = tipY - top >= 86 * s ? tipY - 86 * s : tipY + 70 * s;
+    const auto* tip = layout.tip;
+    const auto card = layout.tipY - top >= 86 * s ? layout.tipY - 86 * s : layout.tipY + 70 * s;
     // The game can flush text after sprites. Never submit labels under a card.
-    for (const auto& label : labels) {
-        if (showTip && label.y + 26 * s > card && label.y < card + 82 * s)
+    for (const auto& label : layout.labels) {
+        if (tip && label.y + 26 * s > card && label.y < card + 82 * s)
             continue;
-        c.text(label.x + (132 - label.width) * s / 2, label.y, label.text, 0xff990000);
+        c.text(label.x, label.y, label.text, label.color);
     }
-    float heading = top;
-    for (const auto& g : model.groups) {
-        if (!showTip || heading + 26 * s <= card || heading >= card + 82 * s) {
-            const auto free =
-                std::count_if(g.cells.begin(), g.cells.end(), [](const auto& cell) { return !cell.serial; });
-            c.text(x, heading,
-                   g.name + L"    " + std::to_wstring(free) + L" of " + std::to_wstring(g.cells.size()) +
-                       L" slots free",
-                   0xff990000);
-        }
-        heading += (26 + 72 * std::ceil(static_cast<float>(g.cells.size()) / 4.F)) * s;
-    }
-    if (showTip) {
+    if (tip) {
         c.panel(x, card, 548, 82);
         c.text(x + 10 * s, card + 5 * s, tip->name, 0xff990000);
         auto split = tip->details.size();

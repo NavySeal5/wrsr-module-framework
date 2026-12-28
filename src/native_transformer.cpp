@@ -33,6 +33,11 @@ const Building* find_definition(std::string_view name) {
     auto [it, inserted] = definitions.try_emplace(std::string(name));
     if (inserted) {
         try {
+            if (is_mirrored(name)) {
+                const auto original = definitions.find(base);
+                if (original != definitions.end() && original->second)
+                    return &it->second.emplace(mirrored(*original->second));
+            }
             namespace fs = std::filesystem;
             for (auto& root : local::item_roots()) {
                 auto folder = root / std::string(base);
@@ -113,6 +118,7 @@ struct Request {
     unsigned type;
     unsigned spot;
     bool add;
+    std::vector<Waiting> copies;
 };
 std::mutex guard;
 std::map<grid::Site, Entry> entries;
@@ -276,6 +282,7 @@ Snapshot inspect(const Byte* b, unsigned type, std::string_view expectedAsset, c
         throw std::runtime_error("port conflicts with configured connection spots");
     const auto net = network(b);
     const bool busy = connection_tool().building == std::bit_cast<Address>(b);
+    out.slots.toolBusy = busy;
     for (size_t p = 0; p < definition.spots.size(); ++p)
         if (out.slots.index[p] != none)
             out.moves[p] = plan_move(net.ports, std::bit_cast<Address>(b), out.slots.index[p], type, busy);
@@ -299,8 +306,17 @@ bool bindings() {
         auto* target = read<void*>(base, offset);
         auto expected = reinterpret_cast<Address>(GetProcAddress(engine, name));
         auto generator = GetModuleHandleW(L"AdvancedMapGenerator.dll");
-        const auto check = [&](unsigned rva, auto value) {
-            return read<decltype(value)>(reinterpret_cast<const Byte*>(generator), rva) == value;
+        const auto check = [&](Address address, auto& value) {
+            MEMORY_BASIC_INFORMATION region{};
+            const auto* source = std::bit_cast<const void*>(address);
+            if (!VirtualQuery(source, &region, sizeof(region)) || region.Type != MEM_IMAGE ||
+                region.AllocationBase != generator || region.State != MEM_COMMIT ||
+                region.RegionSize - (address - reinterpret_cast<Address>(region.BaseAddress)) <
+                    sizeof(value) ||
+                !loader->readablePtr(source, sizeof(value)))
+                return false;
+            std::memcpy(&value, source, sizeof(value));
+            return true;
         };
         if (!VirtualQuery(target, &page, sizeof(page)) || page.Type != MEM_IMAGE ||
             page.AllocationBase != (reinterpret_cast<Address>(target) == expected ? engine : generator) ||
@@ -488,15 +504,10 @@ std::string icon_pixels(unsigned type) {
     std::replace(pixels.begin(), pixels.end(), '#', color);
     return pixels;
 }
-// 'spot' is the spot of an installed module. A free cell uses 'none'.
-grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Building& definition,
-                const wchar_t* refusal, bool ordered) {
+grid::Part connection_part(unsigned type) {
     grid::Part p{};
-    const auto& slots = snapshot.slots;
     const auto& t = types[type];
     const auto& family = families[static_cast<size_t>(t.family)];
-    const bool installed = spot != none;
-    const auto automatic = installed ? none : slots.target(type);
     p.id = t.id;
     p.name = t.label;
     p.cost = {L"No materials needed.", L"Immediate installation."};
@@ -509,6 +520,24 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
         effect = L"Add one " + name + L".";
     }
     p.effects = {effect, family.hint};
+    p.pixels = icon_pixels(type);
+    return p;
+}
+bool connection_cost(grid::Part& p, const Building& definition, unsigned type) {
+    auto recipe = cost(definition, type);
+    if (!construction_requested() || recipe.days <= 0)
+        return false;
+    p.requirements = resources::describe(recipe);
+    p.recipe = std::move(recipe);
+    return true;
+}
+// 'spot' is the spot of an installed module. A free cell uses 'none'.
+grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Building& definition,
+                const wchar_t* refusal, bool ordered) {
+    auto p = connection_part(type);
+    const auto& slots = snapshot.slots;
+    const bool installed = spot != none;
+    const auto automatic = installed ? none : slots.target(type);
     if (installed) {
         const auto removal = slots.removal(spot, snapshot.moves[spot].why);
         p.available = removal.block == Block::none;
@@ -530,17 +559,15 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
         if (!p.available)
             p.details += L" " + p.reason;
     } else {
-        auto recipe = cost(definition, type);
-        const bool paid = construction_requested() && recipe.days > 0;
-        const bool unknown = paid && resources::has_unknown(recipe);
-        if (paid) {
-            p.requirements = resources::describe(recipe);
-            p.recipe = std::move(recipe);
-        }
+        const bool paid = connection_cost(p, definition, type);
+        const bool unknown = paid && resources::has_unknown(p.recipe);
         // A free connection cannot join a queue.
         const bool wait = ordered && !paid;
         p.available = automatic != none && enabled(type) && !(paid && refusal) && !unknown && !wait;
-        if (slots.sealed) {
+        if (slots.toolBusy) {
+            p.reason = L"Close the line tool first.";
+            p.details = p.reason;
+        } else if (slots.sealed) {
             p.reason = L"Cableway buildings cannot use added connections.";
             p.details = p.reason;
             p.effects = {L"Installation is not possible.", L""};
@@ -567,14 +594,18 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
             p.dependency = L"Free slot and free spot";
         }
     }
-    p.pixels = icon_pixels(type);
     return p;
 }
 // The verified add path. 'writing' stays set if a failure occurs after the write starts.
-Snapshot append_verified(Byte* b, const Snapshot& before, std::string_view asset, const Building& definition,
-                         unsigned spot, unsigned type, bool& writing) {
-    if (!bindings() || inspect(b, before.type, asset, definition) != before ||
-        !before.slots.can_add(spot, type))
+std::optional<Snapshot> append_verified(Byte* b, const Snapshot& before, std::string_view asset,
+                                        const Building& definition, unsigned spot, unsigned type,
+                                        bool& writing, const grid::Installation* order = nullptr) {
+    if (!bindings())
+        throw std::runtime_error("connection bindings changed");
+    const auto current = inspect(b, before.type, asset, definition);
+    if (current.slots.toolBusy)
+        return std::nullopt;
+    if (current != before || !before.slots.can_add(spot, type))
         throw std::runtime_error("building or cable state changed");
     const auto expected = before.slots.added(spot, type);
     loader->log("MBF transformer test add module=%s building=%u ports=%u point=%u id=%s type=%s kind=%u "
@@ -582,6 +613,9 @@ Snapshot append_verified(Byte* b, const Snapshot& before, std::string_view asset
                 types[type].id, read<unsigned>(b, 0), before.slots.size(), spot + 1,
                 definition.spots[spot].id.c_str(), types[type].name.data(), types[type].kind,
                 direction_name(type));
+    // Keep a paid order until all checks pass. Never repeat a write that has started.
+    if (connection_tool().building == std::bit_cast<Address>(b) || (order && !connections::abandon(*order)))
+        return std::nullopt;
     writing = true;
     append(b, definition.spots[spot], type);
     auto after = inspect(b, before.type, asset, definition);
@@ -628,6 +662,52 @@ std::vector<Waiting> waiting(const std::vector<grid::Installation>& orders, cons
     return out;
 }
 } // namespace
+void cache_buildings(std::map<std::string, transformer::Building>&& buildings) {
+    std::lock_guard lock(files);
+    for (auto& [asset, building] : buildings)
+        definitions.try_emplace(asset, std::move(building));
+}
+void add_connections(grid::Library& library, const std::string& asset, const transformer::Building& building,
+                     uint32_t mask) {
+    constexpr std::array<const wchar_t*, families.size()> labels{
+        L"Power connections",  L"Heating connections",  L"Steam connections",    L"Water connections",
+        L"Sewage connections", L"Dry bulk connections", L"Conveyor connections", L"Fluid connections"};
+    for (unsigned type = 0; type < transformer::typeCount; ++type) {
+        const auto& t = transformer::types[type];
+        if (!(mask >> static_cast<unsigned>(t.family) & 1))
+            continue;
+        const auto count = std::ranges::count_if(
+            building.spots, [type](const auto& spot) { return transformer::has(spot.accepts, type); });
+        if (!count)
+            continue;
+        auto& module = library[t.id];
+        const auto family = static_cast<unsigned>(t.family);
+        module.category = connectionCategory;
+        module.categoryName = L"Connections";
+        module.subgroup = labels[family];
+        module.name = t.label;
+        module.slots = 1;
+        auto p = connection_part(type);
+        // The second line gives instructions for the placement tool in the installer.
+        p.effects[1].clear();
+        p.dependency = L"Compatible connection point";
+        if (!connection_cost(p, building, type))
+            p.cost = {L"Immediate installation. No cost.", L""};
+        else if (resources::has_unknown(p.recipe))
+            p.reason = L"Unknown material";
+        module.buildings[asset] = {L"Connections", building.moduleSlots,
+                                   std::min(building.moduleSlots, static_cast<unsigned>(count)),
+                                   std::move(p)};
+    }
+}
+void append_connections(grid::Library& library) {
+    std::scoped_lock lock(guard, files);
+    if (!ready)
+        return;
+    for (const auto& [asset, building] : definitions)
+        if (building && !is_mirrored(asset))
+            add_connections(library, asset, *building, enabledFamilies);
+}
 bool supports_transformers(std::string_view name) noexcept {
     try {
         return find_definition(name) != nullptr;
@@ -667,7 +747,9 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
         return v;
     v->reason = grid::Block::building;
     try {
-        const bool ordered = !grid::queue(site).empty();
+        std::vector<grid::Installation> orders;
+        auto queue = grid::queue(site, &orders);
+        const bool ordered = !queue.empty();
         auto snapshot = inspect(b, type, site.asset, *definition, ordered);
         auto& e = entries[site];
         if (e.snapshot != snapshot || e.error) {
@@ -692,20 +774,21 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
             e.revision = ++revision;
         }
         e.refusal = e.paid ? construction_refusal(b) : nullptr;
-        auto queue = grid::queue(site);
-        const auto orders = connections::queued(site);
         e.projected = project(snapshot.slots, e.layout, waiting(orders, *definition));
         for (auto& entry : queue) {
             entry.slot = -1;
             entry.slots = 1;
+            if (!entry.connection)
+                continue;
             for (size_t i = 0; i < orders.size(); ++i) {
-                if (!entry.connection || orders[i].generation != entry.generation)
+                if (orders[i].generation != entry.generation)
                     continue;
                 if (const auto cell = e.projected.cells[i]; cell != none)
                     entry.slot = static_cast<int>(cell);
                 for (unsigned t = 0; t < typeCount; ++t)
                     if (orders[i].module == types[t].id)
                         entry.pixels = icon_pixels(t);
+                break;
             }
         }
         // A phase change does not close an open dialog.
@@ -729,7 +812,7 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
             if (code)
                 installed |= uint32_t{1} << (code - 1);
         const bool general = (accepted & ~static_cast<uint32_t>(Access::shared)) != 0;
-        grid::Group group{general ? L"Connections" : L"Transformers", {}};
+        grid::Group group{general ? L"Connections" : L"Transformers", {}, connectionCategory};
         // The longer connection names need two columns.
         const unsigned columns = general ? 2 : 3;
         for (unsigned i = 0; i < definition->spots.size(); ++i) {
@@ -844,19 +927,35 @@ bool module_replace(const grid::View& v, unsigned slot, std::string_view id) {
     if (!grid::replace(v, slot, id))
         return false;
     // The new order has the highest rank. It is the last entry.
-    if (const auto queue = grid::queue(v.site); loader && !queue.empty())
-        loader->log("MBF installation queued module=%.*s place=%u replaces=%s", static_cast<int>(id.size()),
-                    id.data(), queue.back().place, old.c_str());
+    if (const auto place = grid::queue_size(v.site); loader && place != 0)
+        loader->log("MBF installation queued module=%.*s place=%zu replaces=%s", static_cast<int>(id.size()),
+                    id.data(), place, old.c_str());
     return true;
 }
-bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsigned spot) {
+unsigned module_limit(const grid::View& v, unsigned slot, const std::string& id) {
+    if (!v.power)
+        return grid::install_limit(v, slot, id);
+    std::lock_guard lock(guard);
+    const auto it = entries.find(v.site);
+    if (it == entries.end() || it->second.revision != v.revision)
+        return 0;
+    const auto& after = it->second.projected;
+    for (unsigned type = 0; type < typeCount; ++type)
+        if (id == types[type].id)
+            return static_cast<unsigned>(placements(after, slot, type, after.slots.limit).size());
+    return 0;
+}
+bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsigned count,
+                   const std::vector<unsigned>& spots) {
+    if (!count || (id.empty() && count != 1))
+        return false;
     if (!v.power) {
-        if (!grid::change(v, slot, id))
+        if (!grid::change(v, slot, id, count))
             return false;
         // The new order has the highest rank. It is the last entry.
-        if (const auto queue = grid::queue(v.site); loader && !id.empty() && !queue.empty())
-            loader->log("MBF installation queued module=%.*s place=%u", static_cast<int>(id.size()),
-                        id.data(), queue.back().place);
+        if (const auto place = grid::queue_size(v.site); loader && !id.empty() && place != 0)
+            loader->log("MBF installation queued module=%.*s place=%zu", static_cast<int>(id.size()),
+                        id.data(), place);
         return true;
     }
     const auto* definition = find_definition(v.site.asset);
@@ -867,7 +966,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
         it->second.revision != v.revision || it->second.paid != construction_requested())
         return false;
     auto& e = it->second;
-    const bool ordered = !grid::queue(v.site).empty();
+    const bool ordered = grid::queue_size(v.site) != 0;
     const auto& slots = e.snapshot.slots;
     if (slot >= e.layout.cells.size())
         return false;
@@ -879,35 +978,41 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
         if (type == typeCount || !enabled(type))
             return false;
         // The orders reserve their spots and cells.
-        const auto& after = e.projected;
-        if (spot == none)
-            spot = after.slots.target(type);
-        if (!after.layout.accepts_add(after.slots, slot, spot, type))
+        auto plan = placements(e.projected, slot, type, count, spots);
+        if (plan.size() != count)
             return false;
         auto recipe = cost(*definition, type);
         if (construction_requested() && recipe.days > 0) {
             // A paid order waits for a construction office.
-            if (e.refusal || !connections::add({v.site, e.snapshot.anchor, slot, grid::InstallPhase::queued,
-                                                0, e.snapshot.type, std::string(id), std::move(recipe),
-                                                definition->spots[spot].id}))
+            std::vector<grid::Installation> orders;
+            orders.reserve(plan.size());
+            for (const auto& item : plan)
+                orders.push_back({v.site, e.snapshot.anchor, item.cell, grid::InstallPhase::queued, 0,
+                                  e.snapshot.type, std::string(id), recipe, definition->spots[item.spot].id});
+            if (e.refusal || !connections::add_all(std::move(orders)))
                 return false;
-            const auto queue = grid::queue(v.site);
-            loader->log("MBF connection order queued module=%s slot=%u point=%u id=%s place=%zu",
-                        types[type].id, slot + 1, spot + 1, definition->spots[spot].id.c_str(), queue.size());
+            auto place = grid::queue_size(v.site) - plan.size();
+            for (const auto& item : plan)
+                loader->log("MBF connection order queued module=%s slot=%u point=%u id=%s place=%zu",
+                            types[type].id, item.cell + 1, item.spot + 1,
+                            definition->spots[item.spot].id.c_str(), ++place);
             e.revision = ++revision;
             return true;
         }
         if (ordered)
             return false;
+        const auto first = plan.front();
+        plan.erase(plan.begin());
+        pending = Request{v.site, v.revision, slot, type, first.spot, true, std::move(plan)};
     } else {
         if (ordered)
             return false;
-        spot = e.layout.cells[slot];
+        const auto spot = e.layout.cells[slot];
         if (spot == none || !e.layout.accepts_removal(slots, slot, e.snapshot.moves[spot].why))
             return false;
         type = slots.typeCode[spot] - 1;
+        pending = Request{v.site, v.revision, slot, type, spot, false, {}};
     }
-    pending = Request{v.site, v.revision, slot, type, spot, add};
     return true;
 }
 void service_transformers() noexcept {
@@ -918,7 +1023,7 @@ void service_transformers() noexcept {
     pending.reset();
     auto it = entries.find(request.site);
     if (!ready || it == entries.end() || it->second.revision != request.revision ||
-        !grid::queue(request.site).empty())
+        grid::queue_size(request.site) != 0)
         return;
     auto& e = it->second;
     const auto& before = e.snapshot;
@@ -938,9 +1043,12 @@ void service_transformers() noexcept {
             throw std::runtime_error("building or cable state changed");
         }
         Snapshot after;
-        if (request.add)
-            after = append_verified(b, before, request.site.asset, *definition, point, s, writing);
-        else {
+        if (request.add) {
+            auto result = append_verified(b, before, request.site.asset, *definition, point, s, writing);
+            if (!result)
+                throw std::runtime_error("line tool is open");
+            after = std::move(*result);
+        } else {
             const auto plan = before.moves[point];
             const auto expected = before.slots.removed(point, plan.why);
             const auto id = read<unsigned>(b, 0);
@@ -948,6 +1056,8 @@ void service_transformers() noexcept {
                         "type=%s kind=%u direction=%s",
                         type.id, id, before.slots.size(), request.slot + 1, point + 1,
                         definition->spots[point].id.c_str(), type.name.data(), type.kind, direction_name(s));
+            if (connection_tool().building == std::bit_cast<Address>(b))
+                throw std::runtime_error("line tool is open");
             writing = true;
             remove_port(b, before.slots, point, plan);
             after = inspect(b, before.type, request.site.asset, *definition);
@@ -963,6 +1073,13 @@ void service_transformers() noexcept {
         e.world.clear(); // The next view makes the marker points again.
         e.revision = ++revision;
         e.error = false;
+        // Check the updated building again on the next input refresh.
+        if (!request.copies.empty()) {
+            const auto next = request.copies.front();
+            request.copies.erase(request.copies.begin());
+            pending =
+                Request{request.site, e.revision, next.cell, s, next.spot, true, std::move(request.copies)};
+        }
     } catch (const std::exception& ex) {
         if (writing)
             ready = false;
@@ -999,6 +1116,8 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
         while (spot < definition->spots.size() && definition->spots[spot].id != ticket.spot)
             ++spot;
         const auto before = inspect(b, ticket.type, ticket.site.asset, *definition);
+        if (before.slots.toolBusy)
+            return;
         // The cells of the orders that wait after this one.
         std::vector<unsigned> reserved;
         for (const auto& other : connections::queued(ticket.site))
@@ -1006,10 +1125,9 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
                 reserved.push_back(other.slot);
         if (!before.slots.can_add(spot, type))
             throw std::runtime_error("the spot is not free or does not exist");
-        // Remove the order first. A failed write must not repeat.
-        if (!connections::abandon(ticket))
+        auto after = append_verified(b, before, ticket.site.asset, *definition, spot, type, writing, &ticket);
+        if (!after)
             return;
-        auto after = append_verified(b, before, ticket.site.asset, *definition, spot, type, writing);
         const auto it = entries.find(ticket.site);
         if (it != entries.end()) {
             auto& e = it->second;
@@ -1018,7 +1136,7 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
                 auto& cells = e.layout.cells;
                 if (const auto cell = free_cell(cells, ticket.slot, reserved); cell != none)
                     cells[cell] = spot;
-                e.snapshot = std::move(after);
+                e.snapshot = std::move(*after);
             }
             e.world.clear();
             e.revision = ++revision;

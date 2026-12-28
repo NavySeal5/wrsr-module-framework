@@ -22,6 +22,8 @@
 
 namespace mbf::native {
 void start_inventory(const TsmHost&);
+void start_construction_probe(const TsmHost&, const char*) noexcept;
+bool tracing_construction(std::string_view) noexcept;
 void start_installation(const TsmHost&, bool) noexcept;
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;
@@ -437,22 +439,25 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     items[0].supplied = 3;
     items[1].supplied = 1;
     lines.clear();
-    CHECK(f.start().second == std::vector<Item>{{labour, 3, 8},
-                                                {reinterpret_cast<uintptr_t>(steel.data()), 1, 2},
-                                                {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}});
+    const std::vector<Item> suppliedBill{{labour, 3, 8},
+                                         {reinterpret_cast<uintptr_t>(steel.data()), 1, 2},
+                                         {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}};
+    CHECK(f.start().second == suppliedBill);
     CHECK(mbf::native::module_order_active(f.object));
     CHECK(count("MBF installation bill kept") == 1);
     CHECK(count("supplied work=3") == 1);
-    CHECK(count("MBF installation restart callers") == 1);
+    CHECK(count("MBF installation restart callers") == 0);
     CHECK(count("MBF repair cost") == 0);
+    mbf::native::start_construction_probe(f.host, "plant");
+    CHECK(mbf::native::tracing_construction("plant"));
+    CHECK_FALSE(mbf::native::tracing_construction("other"));
+    CHECK(f.start().second == suppliedBill);
+    CHECK(count("MBF installation restart callers") == 1);
     mbf::native::service_installation(2000);
     CHECK(count("MBF installation stopped") == 0);
     CHECK(mbf::native::module_order_active(f.object));
 
     // A wear increase keeps the module bill and the supplied amounts.
-    const std::vector<Item> suppliedBill{{labour, 3, 8},
-                                         {reinterpret_cast<uintptr_t>(steel.data()), 1, 2},
-                                         {reinterpret_cast<uintptr_t>(bricks.data()), 0, 4}};
     const auto liveBill = [&] {
         Vector stages;
         std::memcpy(&stages, f.object + 0x610, sizeof(stages));

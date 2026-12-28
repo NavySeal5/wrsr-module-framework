@@ -46,7 +46,7 @@ Requirement requirement(Reader& reader) {
         reader.error_at(start, "Minimum exceeds maximum");
     if (!property.empty()) {
         constexpr auto largest = std::numeric_limits<double>::max();
-        return {message, property_in(property, has_low ? low : -largest, has_high ? high : largest)};
+        return {message, property_in(property, has_low ? low : -largest, has_high ? high : largest), true};
     }
     const auto quantity = [](double n) { return n >= 0 && n <= maximum && std::trunc(n) == n; };
     if (!low_exact || !high_exact || !quantity(low) || !quantity(high))

@@ -100,8 +100,13 @@ TEST_CASE("Discovery uses numeric order, the first root and one fixed path") {
     CHECK(found.accepted == 3);
     CHECK(found.rejected == 1);
     CHECK(mentions(found.messages, "manifest.jsonc:1:"));
+    CHECK_FALSE(grid::library().contains("disc.wip:a"));
     const auto result = loader.commit();
     REQUIRE(result);
+    const auto library = grid::library();
+    CHECK(library.contains("disc.wip:a"));
+    CHECK_FALSE(library.contains("disc.shadowed:a"));
+    CHECK_FALSE(library.contains("disc.masked:a"));
     // Independent packages load in the order of their IDs.
     CHECK(ids(*result) == std::vector<std::string>{"disc.hundred", "disc.three", "disc.wip"});
 }
@@ -255,6 +260,131 @@ TEST_CASE("A commit applies the base production of accepted packages only") {
     CHECK(value->amount == 0);
     CHECK(value->electricity == 0);
     CHECK_FALSE(grid::production({"base_bad_plant", 1, 2}, 17, "a"));
+}
+
+TEST_CASE("A price change invalidates a quote but preserves the saved order") {
+    const Folder f("site_cost");
+    package(f.roots[0], "1", "priced", "priced");
+    write(f.roots[0] / "1/mbf/buildings.jsonc",
+          buildings("priced", "priced",
+                    module_entry("priced:a", R"(,"bill":{"workdays":5,"materials":{"steel":1.2}})"),
+                    R"(,"type":17,"capacityProvider":"priced")"));
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 1);
+    static uint32_t scale;
+    scale = 500;
+    const auto result = loader.commit([](const char*) -> const MbfCapacityApi* {
+        static const MbfCapacityCostApi api{
+            {{sizeof(MbfCapacityCostApi), MBF_CAPACITY_COST_VERSION,
+              [](const char*, float, float) { return 1u; }},
+             [](const char*, float, float, const char*) { return 1u; }},
+            [](const char*, float x, float) { return x == 1 ? scale : 1000u; }};
+        return &api.fit.base;
+    });
+    REQUIRE(result->accepted.size() == 1);
+    grid::clear();
+    grid::enable_installation(true, true);
+    const grid::Site site{"priced", 1, 2};
+    const auto view = [&] { return grid::view(site, 17, "house"); };
+    const auto choice = [](const grid::View& v) { return v.groups.at(0).cells.at(0).choices.at(0); };
+    const auto stale = view();
+    REQUIRE(stale);
+    CHECK(choice(*stale).recipe == grid::parse_recipe("workdays:2.5,steel:0.6"));
+    CHECK(choice(*stale).requirements.at(0) == L"2.5 workdays");
+    CHECK(choice(*grid::view({"priced", 4, 2}, 17, "other")).recipe ==
+          grid::parse_recipe("workdays:5,steel:1.2"));
+    scale = 0;
+    CHECK_FALSE(grid::current(*stale));
+    CHECK_FALSE(grid::change(*stale, 0, "priced:a"));
+    CHECK_FALSE(choice(*view()).available);
+    CHECK_FALSE(grid::change(*view(), 0, "priced:a"));
+    scale = 2500;
+    const auto bill = grid::parse_recipe("workdays:12.5,steel:3");
+    CHECK(choice(*view()).recipe == bill);
+    REQUIRE(grid::change(*view(), 0, "priced:a"));
+    REQUIRE(grid::installation(site));
+    CHECK(grid::installation(site)->recipe == bill);
+    const grid::Anchors live{{site, "house"}};
+    const auto saved = grid::capture(live);
+    grid::clear();
+    scale = 500;
+    grid::restore(saved, live);
+    REQUIRE(grid::installation(site));
+    CHECK(grid::installation(site)->recipe == bill);
+    grid::enable_installation(false);
+    grid::clear();
+}
+
+TEST_CASE("A package can use the fitted slot count of each building") {
+    const Folder f("site_capacity");
+    for (const auto& id : {std::string("fitted"), std::string("nocapacity")}) {
+        const auto number = id == "fitted" ? "1" : "2";
+        package(f.roots[0], number, id, id);
+        const auto folder = f.roots[0] / number / "mbf";
+        write(folder / "buildings.jsonc",
+              buildings(id, id, module_entry(id + ":a", R"(,"bill":{"workdays":2})"),
+                        R"(,"type":17,"baseProduction":0,"capacityProvider":")" + id + "\""));
+    }
+    write(f.roots[0] / "1/mbf/equipment.jsonc", equipment("fitted:a", R"(,"limit":4,"effects":[
+        {"id":"fitted:rate","property":"mbf:production_rate","group":"mbf:flat","value":0.25,"electricity":"scale"}])"));
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 2);
+    static unsigned count = 2;
+    const auto result = loader.commit([](const char* service) -> const MbfCapacityApi* {
+        if (std::string_view(service) != "mbf.slots.fitted")
+            return nullptr;
+        static const MbfCapacityApi provider{
+            sizeof(MbfCapacityApi), MBF_CAPACITY_VERSION,
+            [](const char* asset, float x, float z) -> uint32_t {
+                return std::string_view(asset) == "fitted" && x == 1 && z == 2 ? count : 0;
+            }};
+        return &provider;
+    });
+    REQUIRE(result->accepted.size() == 2);
+    CHECK(mentions(result->messages, "nocapacity", "Missing service"));
+    grid::clear();
+    const grid::Site site{"fitted", 1, 2};
+    const auto view = [&] { return grid::view(site, 17, "house"); };
+    const auto slots = [&] { return view()->groups.at(0).cells.size(); };
+    REQUIRE(slots() == 2);
+    CHECK(grid::view({"fitted", 3, 2}, 17)->groups.at(0).cells.empty());
+    CHECK(grid::view({"nocapacity", 1, 2}, 17)->groups.at(0).cells.empty());
+    CHECK_FALSE(grid::change(*view(), 2, "fitted:a"));
+    REQUIRE(grid::change(*view(), 1, "fitted:a"));
+    CHECK(grid::production(site, 17, "house")->amount == .25);
+    auto stale = view();
+    count = 0;
+    CHECK_FALSE(grid::current(*stale));
+    CHECK_FALSE(grid::change(*stale, 0, "fitted:a"));
+    CHECK(slots() == 0);
+    CHECK(grid::production(site, 17, "house")->amount == 0);
+    const grid::Anchors live{{site, "house"}};
+    const auto saved = grid::capture(live);
+    grid::clear();
+    grid::restore(saved, live);
+    count = 5; // Invalid result above the profile maximum.
+    CHECK(slots() == 0);
+    count = 4;
+    REQUIRE(slots() == 4);
+    CHECK(view()->groups[0].cells[1].installed);
+    CHECK(grid::production(site, 17, "house")->amount == .25);
+    grid::enable_installation(true, true);
+    REQUIRE(grid::change(*view(), 3, "fitted:a"));
+    const auto order = grid::installation(site);
+    REQUIRE(order);
+    count = 2;
+    CHECK(grid::heads().at(0).second);
+    CHECK_FALSE(grid::transition(*order, grid::InstallPhase::active));
+    count = 4;
+    REQUIRE(grid::transition(*order, grid::InstallPhase::active));
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::complete));
+    count = 2;
+    CHECK_FALSE(grid::activate(*grid::installation(site)));
+    count = 4;
+    REQUIRE(grid::activate(*grid::installation(site)));
+    CHECK(grid::production(site, 17, "house")->amount == .5);
+    grid::enable_installation(false);
+    grid::clear();
 }
 
 TEST_CASE("A plugin profile and an earlier package have priority for an asset") {

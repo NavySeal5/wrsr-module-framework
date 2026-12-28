@@ -6,8 +6,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <string_view>
 
 struct TsmHost;
+struct TsmCanvas;
 namespace mbf::native {
 void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, bool moduleConstruction,
            uint32_t connectionFamilies) noexcept;
@@ -23,6 +26,7 @@ inline constexpr Color palette[]{{0.15F, 0.17F, 0.19F, 1}, {0.28F, 0.34F, 0.37F,
                                  {0.33F, 0.58F, 0.29F, 1}};
 
 bool register_modules(const TsmHost& host);
+bool register_library(const TsmHost& host);
 // The native production bindings install at the first source registration.
 void prepare_production(const TsmHost&) noexcept;
 using Print = void (*)(void*, void*, float, float, unsigned, const wchar_t*, ...);
@@ -34,12 +38,12 @@ struct Controls {
     void* manager;
     void* font;
     Byte* base{};
-    const grid::View* gridView{};
     const TsmHost* host{};
     // Set only while the building has an active module order.
     const Byte* building{};
     // Why the queue waits. Null if there is no reason to show.
     const wchar_t* status{};
+    const TsmCanvas* canvas{};
 };
 
 // This probe stores no inventory or native object to dereference on a later frame.
@@ -56,9 +60,15 @@ struct WindowState {
 void configure_removal(const TsmHost&) noexcept;
 std::wstring removal_label(const grid::Part&);
 bool open_installer(const TsmHost*, const grid::View&, unsigned);
+bool toggle_library(const TsmHost*);
+bool library_button_hovered(const TsmHost&);
+// The library and the installer share one modal window and input handler.
 bool installer_open();
-void draw_installer();
+bool library_editing();
+// True if the window covers the game pointer in this frame.
+bool draw_installer(const TsmHost* host = nullptr);
 void close_installer();
+bool tracing_construction(std::string_view asset) noexcept;
 void start_construction_probe(const TsmHost&, const char*) noexcept;
 void start_installation(const TsmHost&, bool) noexcept;
 // True from 'delivers' if the offices deliver a non-native material. Null without Construction Resources.
@@ -84,7 +94,9 @@ void set_world_start(void (*)() noexcept) noexcept;
 // Game view markers for connection spots.
 void start_spot_overlay(const TsmHost&) noexcept;
 bool spot_overlay_available() noexcept;
-bool begin_pick(const grid::View&, unsigned cell, std::string_view id, const std::wstring& name);
+bool begin_pick(const grid::View&, unsigned cell, std::string_view id, const std::wstring& name,
+                unsigned count);
+void remember_connection(const std::string& id);
 void hover_spot(const TsmHost*, const grid::View&, unsigned cell);
 bool spot_overlay_active();
 bool spot_overlay_cursor();
@@ -94,5 +106,9 @@ void draw_spot_overlay();
 void cancel_spot_overlay(bool disable = false) noexcept;
 bool attach_input(const TsmHost&);
 bool attach_overlay(const TsmHost&);
-void draw_grid(const Controls&, void*, Byte*, WindowState&, float, float&, float);
+struct GridPane {
+    const grid::View* model;
+    WindowState& state;
+};
+void draw_grid(const Controls&, void*, Byte*, std::initializer_list<GridPane>, float, float&, float);
 } // namespace mbf::native

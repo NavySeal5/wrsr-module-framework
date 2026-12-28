@@ -10,28 +10,50 @@
 #include <set>
 #include <vector>
 using namespace mbf::transformer;
-TEST_CASE("Only the reviewed forest height hook can forward the terrain import") {
+TEST_CASE("Only reviewed forest height hooks can forward the terrain import") {
     using namespace mbf::native::terrain;
     constexpr uintptr_t module = 0x10000000;
     constexpr uintptr_t engine = 0x20000000;
-    constexpr auto hook = module + entry;
-    std::vector<unsigned char> image(original + sizeof(engine));
-    std::memcpy(image.data() + entry, prologue.data(), prologue.size());
-    std::memcpy(image.data() + forward, delegate.data(), delegate.size());
-    std::memcpy(image.data() + original, &engine, sizeof(engine));
-    auto check = [&](unsigned rva, auto value) {
-        return std::memcmp(image.data() + rva, &value, sizeof(value)) == 0;
+    std::vector<unsigned char> image(0x24a000);
+    auto check = [&](uintptr_t address, auto& value) {
+        if (address < module || address - module > image.size() - sizeof(value))
+            return false;
+        std::memcpy(&value, image.data() + (address - module), sizeof(value));
+        return true;
     };
     REQUIRE(verified(slot, engine, 0, engine, check));
-    REQUIRE(verified(slot, hook, module, engine, check));
-    REQUIRE_FALSE(verified(slot, hook, 0, engine, check));
-    REQUIRE_FALSE(verified(slot, hook + 1, module, engine, check));
-    REQUIRE_FALSE(verified(0x8b1860, hook, module, engine, check));
     REQUIRE_FALSE(verified(slot, 0, module, 0, check));
-    for (auto offset : {entry, forward, original}) {
-        image[offset] ^= 1;
-        REQUIRE_FALSE(verified(slot, hook, module, engine, check));
-        image[offset] ^= 1;
+    REQUIRE_FALSE(verified(slot, module - 1, module, engine, check));
+    REQUIRE_FALSE(verified(slot, module + image.size() - 1, module, engine, check));
+
+    struct Sample {
+        unsigned entry, call, saved;
+        uint32_t displacement;
+    };
+    // Workshop, two local builds and a synthetic relocation with a different data layout.
+    constexpr Sample samples[]{{0x41940, 0x41ae4, 0x1a6d20, 0x165230},
+                               {0x66a70, 0x66c17, 0x22b6e0, 0x1c4abd},
+                               {0x66b00, 0x66ca7, 0x2336e0, 0x1cca2d},
+                               {0x70000, 0x701a7, 0x240000, 0x1cfe4d}};
+    for (const auto& s : samples) {
+        std::fill(image.begin(), image.end(), 0);
+        const auto hook = module + s.entry;
+        const unsigned char prologue[]{0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56,
+                                       0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0x05};
+        const unsigned char forward[]{0x48, 0x8b, 0xd3, 0x48, 0x8b, 0xce, 0xff, 0x15};
+        std::memcpy(image.data() + s.entry, prologue, sizeof(prologue));
+        std::memcpy(image.data() + s.call, forward, sizeof(forward));
+        std::memcpy(image.data() + s.call + 8, &s.displacement, sizeof(s.displacement));
+        std::memcpy(image.data() + s.saved, &engine, sizeof(engine));
+        REQUIRE(verified(slot, hook, module, engine, check));
+        REQUIRE_FALSE(verified(slot, hook, 0, engine, check));
+        REQUIRE_FALSE(verified(slot, hook + 1, module, engine, check));
+        REQUIRE_FALSE(verified(0x8b1860, hook, module, engine, check));
+        for (auto offset : {s.entry, s.call, s.call + 7, s.call + 8, s.call + 9, s.call + 11, s.saved}) {
+            image[offset] ^= 1;
+            REQUIRE_FALSE(verified(slot, hook, module, engine, check));
+            image[offset] ^= 1;
+        }
     }
 }
 namespace {
@@ -43,6 +65,28 @@ unsigned code(const Slots& ports, const Layout& layout, unsigned cell) {
     return layout.cells[cell] == none ? 0 : ports.typeCode[layout.cells[cell]];
 }
 } // namespace
+TEST_CASE("The line tool blocks immediate changes to unwired ports and keeps reservations") {
+    Slots ports{{Access::mv, Access::mv, Access::mv}, 2, 3};
+    for (unsigned count : {1U, 2U}) {
+        ports = install(ports, 0);
+        const auto layout = Layout::restore(ports);
+        auto busy = ports;
+        busy.toolBusy = true;
+        CHECK(busy != ports);
+        CHECK_FALSE(layout.accepts_add(busy, count, count, 0));
+        CHECK(busy.added(count, 0) == busy);
+        for (unsigned cell = 0; cell < count; ++cell) {
+            CHECK_FALSE(layout.accepts_removal(busy, cell, Move::movable));
+            CHECK(busy.removal(cell, Move::movable).block == Block::tool);
+            CHECK(busy.removed(cell, Move::movable) == busy);
+            CHECK(layout.accepts_removal(ports, cell, Move::movable));
+        }
+        const auto reserved = project(busy, layout, {{count, count, 0}});
+        CHECK(reserved.cells.at(0) == count);
+        CHECK(reserved.slots.toolBusy);
+        CHECK(layout.accepts_add(ports, count, count, 0));
+    }
+}
 TEST_CASE("Dedicated and shared spots have separate limits") {
     Slots fixed{{Access::mv, Access::hv, Access::mv}, 2, 3};
     fixed = install(fixed, 1);

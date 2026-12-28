@@ -1,5 +1,659 @@
 # Development log
 
+## Turbine installation costs, 28 December 2026
+
+Private changes on Modular Framework 0.4.1 at `484e811` and Waterworks
+0.14.8-dev at `b3d08d0`. Both checkouts included local changes. The
+[slot service](profiles.md) now accepts version 3. Versions 1 and 2
+keep their original rates. No save format change is necessary.
+
+Waterworks reads the preset at startup. Vanilla uses 50% of the materials
+and workdays in dam package 0.5.3, Enhanced uses 100% and Realistic uses
+250%. The installer, new orders, replacements and machine repairs use the
+same rate. Existing orders keep their bills. The Module Library shows the
+base bill. The development setting `AllowPresetOverride=1` enables a
+separate preset for each plan.
+
+- Offline. `./scripts/verify.ps1` passed 33 of 33 Debug tests. The new
+  package test checks a price change, an invalid quote and a saved order.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 49 of 49
+  Release tests, the format check and static analysis. A separate run of
+  `clang-tidy -p build/Release` for each of the 46 compiled sources passed.
+  MSVC reported the existing C4459 warning in `src/plugin.cpp`.
+- Consumer. In Waterworks, `./build.ps1` passed the Quick suite and
+  `./test_dam_modules.ps1` passed with the Release core. Tests checked
+  all ten models at all three rates, quotes, paid orders, reload,
+  replacement and repair costs. The planner tests covered both settings
+  of the development switch. The comparison covered 18 dams per preset.
+- Installation. Republic MCP and `Get-Process` found no running game.
+  Installed both DLLs in the local plugin directory. `Get-FileHash`
+  confirmed both builds and unchanged INI files. SHA-256 values follow.
+  - ModularFramework.dll `4906B70FE8A474EF32AEF710D26CC421B9FE1C11EF52E53F16C3FF1DCF6B16C8`
+  - Waterworks.dll `F10F95F80211CFE6DB9FEE306DFC5359F8B51B59E484A5073C2C64CDC3F1D81E`
+- In game. Pending owner test in a disposable republic. Check a Crossflow
+  quote and the construction office request after each restart. The
+  expected values are 2.5, 5 and 12.5 workdays. Load a queued order with
+  a different startup preset and check that its bill stays the same.
+
+## Module Library button and pointer, 28 December 2026
+
+Private changes on Modular Framework 0.4.0 at `484e811`. Heating Rework
+at `0d1a2e0` and Vanilla UI Extender at `6c55b3e` also had local changes.
+The public API, save format and player settings did not change.
+
+Select [Module Library](building-modules.md#module-library) again to close it.
+While the Library is open, its input filter keeps mouse clicks out of
+the game. The sidebar still writes the title of the button under the
+pointer to the tooltip at `world+D640`. On a new left press outside the
+window, the Library checks that title. It keeps the press until release.
+If the window covers the button, the window gets the click.
+
+The game draws its pointer before the overlay. Where the window hides
+that pointer, the overlay draws it again with the installed cursor PNG.
+It uses the ImGui pointer if the picture is unavailable. If Windows shows
+its own pointer, the overlay draws no pointer.
+
+- Offline. The sandbox denied the vcpkg lock. With access to the shared
+  checkout, `./scripts/verify.ps1` passed 33 of 33 Debug tests.
+  `Get-FileHash` confirmed game version 1.2.0.9, build 26953348.
+  The shared index now includes the title write at `33E393`, the press
+  check at `33E3DB` and the tooltip read at `34AF3A`.
+  `./scripts/binding-check.ps1` matched all ten existing patterns.
+- SDK. `cmake --build --preset Release --target mbf_native_grid_test mbf_module_icons_test mbf_sdk_test`
+  passed. MSVC reported the existing C4459 warning in `src/plugin.cpp`.
+  After the mouse input test was added, `./scripts/verify.ps1 -Full -Preset Release`
+  passed 49 of 49 Release tests and the format check. Static analysis
+  stalled after file 23. I stopped that step and the script returned 1.
+  The three separate runs of
+  `./build/Release/mbf_${name}_test.exe --reporter compact` passed 484
+  assertions for `native_grid`, 59 for `module_icons` and 123 for `sdk`.
+  `./build/Release/mbf_native_grid_test.exe 'The library*' --reporter compact --order rand --rng-seed 20261228`
+  passed 145 assertions in six cases.
+- Static analysis. `clang-tidy -p build/Release src/native_section.cpp src/overlay_panel.cpp src/overlay.cpp src/installer.cpp src/library_window.cpp src/module_icons.cpp`
+  passed for all changed C++ sources. The separate check of file 24,
+  `clang-tidy -p build/Release src/native_inventory.cpp --enable-check-profile`,
+  also passed. Two runs of `clang-tidy -p build/Release @($sources.FullName)`
+  passed for the other 39 sources. From `Get-ChildItem src -Recurse -Filter *.cpp`,
+  I took the first 23 files and the files after 24 in separate groups.
+  I excluded the six files that passed the first check. All 46 sources
+  passed with the project checks active.
+- Renderer. `./build/library-pointer-check.exe` used the Release objects,
+  Direct3D 11 WARP, the installed cursor PNG and synthetic input.
+  At 960 x 640, 1920 x 1080 and 3840 x 2160, the draw list had one pointer
+  inside the Library and none outside or when Windows showed a pointer.
+  At each size, the second press closed the Library. In a second run,
+  the button closed the Library during a search. After a drag over the
+  button, the window received the click. After a resize, the button
+  was visible again and the next press closed the Library.
+- Consumer. All nine cases of
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case $heating $framework`
+  passed with both Release DLLs. The cases were `heating_first`,
+  `framework_first`, `duplicate_equipment`, `invalid_settings`, `registration_only`,
+  `auto_resume`, `trial_tools`, `wear_settings` and `old_wear`.
+- Installation pending. Republic MCP `list_game_processes` found
+  `SOVIET64` after the build. The installed files stayed unchanged.
+  Release DLL SHA-256 from `Get-FileHash`
+  `5F325B70547949DB9F6808A49B83C26554C37FF5B5BD6170AF376E9D5C69646E`.
+- In game. Pending [owner test in a disposable republic](building-modules.md#owner-test-in-a-disposable-republic).
+  Check one pointer over the map, the sidebar and the window. Select
+  the button again during a search and with a construction tool active.
+  Check that the Library closes and that the tool places no building.
+
+## Installer selection and quantity, 27 December 2026
+
+Private local changes on Modular Framework 0.4.0 at `484e811`.
+The [installer](building-modules.md#install-a-module) keeps the last accepted
+module ID for each category until the game stops. It opens at that row.
+Each new selection starts with one module. **Max** uses the selected slot
+first and checks the rules for each additional copy. Each construction
+order keeps its own bill and position in the queue. The public API, player
+settings and save format did not change.
+
+- Offline. The sandbox blocked the vcpkg lock. With access to the shared
+  checkout, `./scripts/verify.ps1` found a missing test helper. After the
+  correction, all 33 Debug tests passed. The cases include adjacent slots,
+  order reservations, limits, confirmation by a linked inventory and
+  duplicate connection spots. A second run passed all 33 tests after the
+  correction to show **Wait for the queue** for a blocked immediate change.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 49 of 49
+  Release tests. The mock window test used two categories with the same
+  label. It checked the quantity buttons, cancellation, a second building
+  and selection after an order. MSVC reported C4459 in `src/plugin.cpp`.
+  The first static analysis stalled in the optional access check. I stopped
+  it and changed the pending repeat to use the same storage method as the
+  pending inventory. `clang-tidy -p build/Release src/grid.cpp --enable-check-profile`
+  then completed with all project checks active.
+  The second full build passed all 49 tests. The separate checks
+  `./build/Release/mbf_native_grid_test.exe 'The installer remembers*' --reporter compact`
+  and `./build/Release/mbf_grid_test.exe 'Removal and immediate*' --reporter compact`
+  passed 34 and 24 assertions.
+  The second full analysis found one error. The connection queue did
+  not reserve space before adding the orders. After that correction,
+  `cmake --build --preset Release` and
+  `ctest --preset Release --output-on-failure --output-junit build/Release/tests.xml`
+  passed all 49 tests. `clang-format --dry-run --Werror` on all project
+  sources and `clang-tidy -p build/Release src/native_transformer.cpp`
+  on the only changed source passed. The final checks were separate.
+- Preview. `./build/quantity-check.exe 1` used the Release objects,
+  Direct3D 11 WARP and synthetic data. The window showed **3 of 3**,
+  **Install 3** and the cost per module after a click on **Max**.
+  `./build/recall-check.exe 1` queued one module. The next building had
+  the same module at position 13. The list scrolled to that module and
+  the installer selected it with a quantity of one.
+- Consumer. Heating Rework at `0d1a2e0` had local changes. All nine cases of
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case $heating $framework`
+  passed with both Release builds. The cases were `heating_first`,
+  `framework_first`, `duplicate_equipment`, `invalid_settings`, `registration_only`,
+  `auto_resume`, `trial_tools`, `wear_settings` and `old_wear`.
+- Installation. Republic MCP `list_game_processes` found `SOVIET64`
+  after the first two builds. After the final build, that check and
+  `Get-Process -Name 'SOVIET*'` found no game process.
+  `Copy-Item -LiteralPath 'build/Release/ModularFramework.dll' -Destination $dll -Force`
+  updated only `tesmioloader/plugins/ModularFramework.dll`.
+  `Get-FileHash` confirmed the build and installed DLL had the same SHA-256
+  `60850CF200E86FCDD1384385856ED4CFEDB534AFA3F0916B5E4B1CEF8D6F1C43`.
+  The INI hash stayed the same.
+- In game. Pending owner test in a disposable republic. Install two boilers
+  with maintenance off. With maintenance on, queue two and cancel one.
+  Check the selection in another plant and after a change of category.
+  Select two connection spots. Cancel before the second click and check
+  that no order starts. Repeat and complete both selections.
+
+## Save notification service, 27 December 2026
+
+Private local changes on framework `484e811` and Heating Rework `0d1a2e0`.
+Added [mbf.save version 1](save-events.md). The service reports a completed
+inventory replacement for a native folder save. Heating Rework checks
+the native snapshot and inventory before it replaces its companion.
+There is no change to the inventory file format.
+
+In this checkout, `./scripts/verify.ps1` passed 33 of 33 Debug tests.
+`./scripts/verify.ps1 -Full -Preset Release` passed 49 of 49 tests and
+the format and analysis checks after formatting the new headers.
+Heating Rework passed 137 of 137 Release tests with this checkout.
+The final consumer run passed the format check and all 137 tests. Its
+trial script used the framework Release DLL with the game executable as
+data. The callback tests, all three ten-year trials and the separate
+159-test observer run passed. See Heating Rework
+`build/trial/20261227-110014-103/inputs.csv`.
+
+The game was closed. Backed up the previous framework DLL as
+`build/ModularFramework.before-save-v1-20261227-1100.dll`. Installed the
+verified framework DLL. The installed SHA-256 is
+`FA765FA18F951F6C63DB7CD0400AC26EF0544C23D45B0581B30F79B000860316`.
+The original framework INI hash stayed the same. Heating Rework was
+built separately and its installed DLL was left in place. Native save
+order and a running autosave still need the owner checks in the service guide.
+
+## Local power storage study, 27 December 2026
+
+Modular Framework 0.4.0 at `484e811` had local changes. I also read
+the Waterworks study at `98f47ee` and the Heating Rework meter code at
+`6c2052e`. No public interface, save format or game plugin changed.
+
+The [study](power-storage.md) identifies the electricity buffer, the
+source factor and the transfer counter in game build 26953348. The
+proposed battery keeps a separate balance. The native capacity also
+limits the transfer rate. A stopped plant can have a zero supply factor
+with energy in its buffer.
+
+- Offline. `Get-FileHash D:\SteamLibrary\steamapps\common\SovietRepublic\SOVIET64.exe`
+  matched the shared index. `./scripts/production-evidence.ps1` found
+  the plant production call at `1D20D4`. `./scripts/verify.ps1` first
+  stopped at the vcpkg lock in the sandbox. The same command outside
+  the sandbox passed 33 of 33 Debug tests. `./scripts/power-storage-study.ps1`
+  passed 11 synthetic checks after a correction to use decimal inputs.
+- SDK. No SDK test or plugin build. No installation.
+- Read-only game check. Republic MCP `list_game_processes`, `attach`,
+  `list_modules`, `inspect_module`, `read_memory`, `export_finding` and
+  `detach` on PID 38564. All 15 samples matched the installed game file.
+  The local framework DLL hash matched `E7F3C5F7…0AD79` in the
+  control house test record. The local report in
+  `build/power-storage/observation.json` contains the paths and readings.
+- In-game delivery remains open. There was no type 17 plant during
+  the check. Next, measure stock and delivery at an isolated wind
+  plant through a loss of wind in a disposable republic.
+
+## Control house connections after a map generator rebuild, 27 December 2026
+
+Modular Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
+local changes. The public interface and save format did not change.
+
+The player saw “Connections unavailable” on a medium dam control house.
+On game build 26953348, Republic MCP confirmed that TesmioLoader loaded
+the previous fix (`3B8BB9B6`) from `tesmioloader/plugins`. A new local
+build of Advanced Map Generator 0.30.6 moved the height function again.
+The log showed `MBF transformer test rejected import 8B1060`.
+The [check](transformer-ports.md#advanced-map-generator-0306) now follows
+the live entry and verifies the call and its target independently of the
+locations of the function and the saved pointer.
+
+- Offline. `./scripts/verify.ps1` passed 33 of 33 Debug tests. The
+  transformer test covers three recorded layouts and a simulated move.
+  The local `relocated-replay.exe` check matched all 464 sampled bytes
+  in the installed map generator image. It accepted the recorded engine
+  address and rejected a different address.
+- SDK. With `BUILD_INTEGRATION=ON`, `cmake --build --preset Release`
+  and `ctest --preset Release --output-on-failure` passed all 49 tests.
+  After the pointer conversion correction, `clang-format --dry-run --Werror`
+  passed for the three changed C++ files. `clang-tidy -p build/Release src/native_transformer.cpp`
+  passed. `./scripts/binding-check.ps1` matched all ten game patterns.
+  `../wrsr-water/test_dam_modules.ps1` passed for all three houses.
+- Private Release DLL SHA-256
+  `E7F3C5F7205ED988F37A97B8573718E8B5FD6E8B1B0F244B803A1496A5B0AD79`.
+  After the game closed, Republic `list_game_processes` and
+  `Get-Process -Name 'SOVIET*'` found no game process. `Copy-Item`
+  installed the DLL in the local TesmioLoader plugins folder.
+  `Get-FileHash` confirmed the installed hash and unchanged settings.
+- In-game test pending. With the new DLL and Advanced Map Generator
+  active, check for `MBF transformer test terrain chain` and
+  `MBF transformer test ready`. In a disposable republic, open the
+  completed medium house. Check for three HV spots and one MV spot.
+  Add an HV module and wait for construction. Check the log for
+  `MBF transformer test verified` and connect a line to the new port.
+
+## Waterworks control house connections, 27 December 2026
+
+Modular Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
+local changes. The public interface and save format did not change.
+
+The loader log showed `MBF transformer test rejected import 8B1060`.
+The framework disabled connections before it checked a building.
+Republic MCP confirmed that the local build of Advanced Map Generator
+0.30.6 forwards terrain height to the expected engine function.
+The [import check](transformer-ports.md#advanced-map-generator-0306)
+now accepts both verified builds. It rejects a change to the entry,
+forwarding call or saved engine address.
+
+- Offline. `./scripts/verify.ps1` passed 33 of 33 Debug tests. With the
+  same recorded instructions and synthetic addresses, the old check
+  rejected the local build and the new check accepted it.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 49 of 49
+  tests, formatting and static analysis. `./scripts/binding-check.ps1`
+  matched the game file hash and all ten patterns.
+- Waterworks. `../wrsr-water/test_dam_modules.ps1` passed with the
+  Release build. It checked each voltage order and blocked removal
+  of wired ports. `./build/Release/mbf_validate.exe --building` accepted
+  the installed definitions with 1, 4 and 7 optional ports. The same
+  tool accepted the installed `mbf/manifest.jsonc` with six equipment
+  definitions and all three building profiles.
+- The private Release DLL has SHA-256
+  `3B8BB9B63BE1C15FFE38D962ADB64D1425D4E05978A64925F03F1A02A7E81D59`.
+  After the game closed, Republic `list_game_processes` and
+  `Get-Process -Name 'SOVIET*'` found no game process. `Copy-Item`
+  installed the DLL in the local TesmioLoader plugins folder.
+  `Get-FileHash` confirmed the installed hash and unchanged settings.
+- In-game checks are pending. Keep Advanced Map Generator enabled.
+  On the next start, check for `MBF transformer test terrain chain`
+  and `MBF transformer test ready`. In a disposable republic, add a
+  power module to a completed control house. After construction, check
+  for `MBF transformer test verified` and connect a line to the new port.
+
+## Review corrections, 26 December 2026
+
+Modular Framework 0.4.0 at `484e811` had local changes. The public C interface
+and save format did not change. The numbers refer to the [review](review-2026-12-26.md).
+
+| Findings | Correction | Regression tests |
+|---|---|---|
+| 1 and 2 | One handle has one site. A blocked grid returns `MBF_STALE` before the link or production binding. | [Grid](../tests/grid.cpp) checks repeat calls, two sites, two profiles, a mirror, both load failures, a display profile, retry and saved counts. |
+| 3 | The line tool blocks additions and removals. Check again before the write. A paid order waits. | [Ports](../tests/transformer.cpp) checks additions, removal of the last and earlier unwired ports, and reservations. |
+| 4 | An order without a visible cell has a cancel icon below the slots. | [Window](../tests/native_grid.cpp) checks two slots, zero slots, a connection behind the hidden order and a connection without a spot. |
+| 5 and 9 | Check unpaid orders against the remaining modules. Keep started work. Live properties come from the consumer after the load. | [Grid](../tests/grid.cpp) checks missing orders, replacements, conflicts, independent work, live properties and a started order. |
+| 6 | Use the original grid row positions to restore the mixed queue. | [Connection orders](../tests/connection_orders.cpp) removes the first or middle row and checks two loads. |
+| 7 | When slots return, check limits and exclusions in installation order. Keep the other records inactive. | [Grid](../tests/grid.cpp) compares counts, production, repair cost and saved records at full and reduced capacity. |
+| 8 | A stopped recipe shows zero electricity input. Mines keep their separate input rule. | [Production](../tests/native_production.cpp) checks factories, both treatment types, mines, power output and a consumer source. |
+
+### Verification
+
+- Offline. The sandbox denied the vcpkg lock on the first attempt.
+  `./scripts/verify.ps1` with access to the lock passed 33 of 33 Debug tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` built the DLL and passed
+  49 of 49 tests, formatting and static analysis.
+  `./scripts/binding-check.ps1` matched the executable hash
+  and all ten patterns. This check reads the game file.
+- I ran `./build/Release/mbf_${name}_test.exe --reporter compact --order rand --rng-seed 20261226`
+  for `grid`, `connection_orders`, `transformer`, `native_grid` and `native_production`.
+  All 104 cases passed. The two processes in `./build/review/retest.ps1` also
+  confirmed that a missing A left the MV connection before B and removed D.
+  The local diagnostics use synthetic data in the ignored build folder.
+- Heating Rework at `6c2052e` had local changes. All nine cases of
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case "$plugins/HeatingRework.dll" $framework`
+  passed with the installed Heating Rework DLL and the new Release DLL.
+  The cases were `heating_first`, `framework_first`, `duplicate_equipment`,
+  `invalid_settings`, `registration_only`, `auto_resume`, `trial_tools`,
+  `wear_settings` and `old_wear`.
+- Waterworks at `414f7e0` had local changes. `../wrsr-water/test_dam_modules.ps1`
+  stopped at `dam_capacity_test.cpp` line 53. The test expects three control
+  house profiles. The package defines only `9100000345/WaterworksDam`.
+  I copied the package to `build/review/water/dam-site` and added the small
+  and large names to the copy. From `build/review/water/bin` I ran
+  `$water/build/dam_capacity_test.exe` with that copy. It passed.
+  I built and ran `./dam_modules_test.exe` separately with the Release DLL.
+  It passed. The original package still needs the two profiles.
+- Installation. Republic `list_game_processes` and `Get-Process -Name 'SOVIET*'`
+  found no game process. `Copy-Item` installed the verified DLL in the local
+  TesmioLoader plugins folder. `Get-FileHash` confirmed the same SHA-256 for
+  the build and the installed DLL, and no change to the settings file.
+  The DLL hash is `35F6C3C9D610B4B2DB8DEC6F5C405C44B366B1519838F3227455E5CE035C5B01`.
+- In-game checks are pending. In a disposable republic, check a free port change
+  with the line tool open, then closed. Check cancellation with hidden slots,
+  a mixed queue after reload, and the electricity display at zero production.
+  No game session ran.
+
+## Code review, 26 December 2026
+
+Modular Framework 0.4.0 at `484e811` had local changes. The
+[review](review-2026-12-26.md) records eight findings and one open rule
+for cancellation. Correct inventory links and protect the port list first.
+
+- Offline. The first `./scripts/verify.ps1` could not take the vcpkg lock.
+  The same command with access to the lock passed 33 of 33 Debug tests.
+- SDK. `ninja -C build/Release -n` showed no work pending.
+  `ctest --preset Release --output-on-failure` passed 49 of 49 tests.
+  `./scripts/binding-check.ps1` matched all ten patterns in the game file.
+- Local diagnostics. `./build/review/run.ps1` reproduced the results with
+  synthetic data. The review lists the commands and the pending native checks.
+- No DLL build, installation or game test. The public interface did not change.
+
+## Module group spacing, 26 December 2026
+
+- Modular Framework 0.4.0 at `484e811` and Dynamic Rivers at `414f7e0` had local changes.
+  Only the framework changed for this fix. The turbine and connection groups now share space
+  for a tooltip or dialog. The window shows the building queue once. For four turbine slots,
+  the transformer heading starts 98 layout units below the turbine heading. It was 196.
+- Offline checks. `./scripts/verify.ps1` passed 33 tests.
+- SDK checks. `./scripts/verify.ps1 -Preset Release -Full` built the DLL with MSVC 19.38.
+  The first runs identified duplicate slot IDs and an incorrect free count in the new test data.
+  After correction, all 49 tests, formatting and static analysis passed.
+  `mbf_native_grid_test` passed 367 checks in eight cases. These include three interface scales,
+  a second row, tooltip clearance, dialog input and the transformer button.
+  `clang-tidy -p build/Release src/native_grid.cpp src/native_section.cpp` also passed.
+- Installation. Republic `list_game_processes` and `Get-Process -Name SOVIET64` found no game process.
+  `Copy-Item` installed the DLL in the local loader folder. `Get-FileHash` confirmed SHA-256
+  `267FAB4A23082AF8A8AB1A7BCDCFD6AAE0DFB06D3B8A7DC77CBCA0A7C08EBECE`.
+  The settings file did not change.
+- In-game check pending. In a disposable republic, check the gap and the slot buttons at a dam.
+  Check the tooltip, the dialog and scrolling with one and two turbine rows.
+
+## Module size at each dam, 26 December 2026
+
+- Modular Framework 0.4.0 at `484e811` and Dynamic Rivers 0.13.75-dev at `414f7e0` both had local changes.
+  Version 2 of the [capacity service](../include/mbf/capacity.h) checks each module at the selected site.
+  The framework still accepts version 1 for providers that specify only the slot count.
+  Dynamic Rivers supplies only version 2. Install both DLLs together.
+- Offline checks. `./scripts/verify.ps1` passed 33 tests. In the water project,
+  `./test_dam_modules.ps1` passed with dam package 0.2.0. Two dams had different bay sizes.
+  The checks included mixed types, replacement, stale orders, removal and a load from a save.
+  `python test_dam_power.py`, `./build/test.exe --sites` and `./build/reservoir_test.exe` passed.
+  `./build.ps1` built the DLL and passed the dam tests. The full water suite stopped at
+  the known winding river accuracy failure in `snake_test.h` at line 129.
+- SDK checks. `./scripts/verify.ps1 -Preset Release -Full` passed 49 tests and the format check.
+  The full analysis stopped after 23 files with no further progress. I stopped that scan and a separate
+  scan of `src/native_inventory.cpp`. The latter file had no changes for this task.
+  `clang-tidy -p build/Release src/grid.cpp src/package_loader.cpp src/plugin.cpp` passed.
+- Installation. Republic `list_game_processes` and `Get-Process -Name SOVIET64` confirmed that the game had closed.
+  `Copy-Item` installed both DLLs in the local loader folder. The settings did not change.
+  `Get-FileHash` confirmed SHA-256 `16AE18319722AA8896CC7F21C6F0550C683626768809116D6B0153A51D6003F4`
+  for Modular Framework and `C16999526893B5FFCC1431E465FDDD2E73AE10802CEE21168260CD4C988B44E1` for Dynamic Rivers.
+- In-game checks are pending. In a disposable republic, check the installation and replacement lists
+  for small and large bays. Replace a turbine of the wrong size and check **Start turbines**.
+
+## Connection icons, 26 December 2026
+
+- Installation. Republic `list_game_processes` and `Get-Process -Name SOVIET64` found no game process.
+  `Copy-Item` installed the approved `mv.png` and `hv.png` in
+  `workshop_wip/9100000031/media_soviet/gui/mbf/connections` in the private MBF transformer item.
+  `Get-FileHash` confirmed that both copies match the source files.
+  The DLL and settings did not change.
+- [New designs](../artwork/connections/preview.png). `./artwork/connections/export.ps1`
+  exported the two heating icons and six input and output pairs. Repeated exports gave
+  identical hashes. The 14 PNGs have transparency and measure 96 by 96 pixels.
+  A pixel comparison found no differences outside the arrow area in each pair.
+- Local SDK checks. `./build/Release/mbf_module_icons_test.exe --reporter compact` passed 52 checks.
+  The local test program `./build/check-connector-art.exe` found the two installed icons.
+  With the repository artwork it found all 16 types and checked them with a test canvas and Direct3D 11 WARP.
+  `./build/power-ui-check.exe 4` rendered the [Library preview](../artwork/connections/library.png).
+- After approval, `Copy-Item` installed the other 14 icons beside MV and HV with the game closed.
+  `Get-FileHash -Algorithm SHA256` confirmed that all 16 installed files match the source PNGs.
+  `./build/check-installed-icons.exe` loaded all 16 from `workshop_wip` alone and checked
+  their IDs with a test canvas and Direct3D 11 WARP. The in-game check is pending.
+
+## MV and HV icon designs, 26 December 2026
+
+The [transformer designs](../artwork/transformers/) include two transparent
+96 by 96 PNG files. The revised MV icon has a blue cylindrical tank,
+one insulator and a cyan bolt. The HV icon has a wide tank, three tall
+insulators, yellow cooling fins and a triangular warning sign.
+The local preview commands `./build/power-ui-check.exe 5` and
+`./build/power-ui-check.exe 9` showed both files in the Library
+with Direct3D 11 WARP and sample data. See the [light](../artwork/transformers/library-light.png)
+and [dark](../artwork/transformers/library-dark.png) themes.
+This design review made no change to the DLL or the installed game.
+The next entry above records the installation.
+
+## PNG module icons, 26 December 2026
+
+Framework 0.3.0 at `484e811` and Heating Rework at `6c2052e` both had local changes.
+The [PNG paths](building-modules.md#png-icons) use the module ID or connection type.
+This change keeps the public API, settings, save format and connector artwork.
+
+- Offline. `./scripts/verify.ps1` passed 33 of 33 with access to the shared vcpkg lock.
+- `clang-tidy -p build/Release src/module_icons.cpp src/native_section.cpp src/overlay_panel.cpp`
+  found an implicit conversion and a pointer size expression. Corrected both.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 49 of 49, formatting and static analysis.
+- `./build/Release/mbf_module_icons_test.exe --reporter compact` passed 52 checks.
+  The test reads the RGBA values from a Direct3D 11 WARP texture.
+  It checks duplicate paths, bad files, transparency, the native canvas and device changes.
+  `./build/Release/mbf_native_grid_test.exe --reporter compact` passed 341 checks in eight cases.
+  `./scripts/binding-check.ps1` matched all ten patterns.
+- Local test programs in the build folder used sample data.
+  `./build/png-start/png-start.exe` checked all 16 connection IDs, the configured Workshop path,
+  the development folder, size limits and a reduction from 1024 by 512 to 128 by 64 pixels.
+  `./build/png-ui-check.exe $i` for 0, 2, 5 and 9 showed the fallback icons with relative test roots.
+  With the same absolute paths that the plugin uses, the previews showed the test PNGs
+  in the Library and replacement window. Other entries kept their pixel icons.
+  An entry without a building showed the spare part.
+- Consumer. All nine cases of
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case "$plugins/HeatingRework.dll" $framework`
+  passed with the installed Heating Rework and the Release framework.
+- Installation. Republic `list_game_processes` and `Get-Process -Name SOVIET64` found no game process.
+  `Copy-Item` saved the previous DLL in `build/backup-before-png-bc6c8c06` and copied the Release
+  DLL to `tesmioloader/plugins`. `Get-FileHash` confirmed SHA-256
+  `093ED8984F360E9C6D30A49534D09301EED11CE787B90D1AB7F1C9B44171EA58` for both copies of the new DLL.
+  The INI hash stayed the same. All nine consumer cases passed again with the installed framework.
+- Pending in game. The owner checks [icons in a disposable republic](building-modules.md#check-the-icons-in-a-disposable-republic).
+
+## Slot count for each building, 26 December 2026
+
+Framework 0.3.0 at `484e811` and Dynamic Rivers at `b939424` both had local changes.
+The optional [capacity service](profiles.md#slots-for-each-building) uses a separate C table.
+The existing framework API, settings and save formats stay the same.
+
+- Offline. `./scripts/verify.ps1` passed 33 of 33. The first run exposed a test package name shared with another case. The new test now uses a separate name.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 48 of 48, formatting and static analysis on retry. Ninja could not replace its log on the first attempt.
+- Consumer. In wrsr-water, `./test_dam_modules.ps1` passed with the real dam package, two buildings and the Release framework. `python test_dam_power.py` and `../wrsr-modular-framework/build/Debug/mbf_validate.exe dam-site/9100000345/mbf/manifest.jsonc` passed.
+- In game. Check different dam layouts, the module windows, orders and reload in a disposable republic.
+
+## Module windows and connection groups, 26 December 2026
+
+Framework `484e811`, Heating Rework `6c2052e` and Vehicle Production Manager
+`67b64fa` had local changes. The Release build also includes the separate
+capacity work in the 0.3.0 checkout. The window changes use no new public API.
+
+- The [Library and installer](building-modules.md#module-library) share a
+  movable title bar, a theme switch, Arial with a fallback font, icons and
+  cost tables. The narrow Library has a category menu. **Connections** has
+  one heading for each network in the list. Search checks the module name
+  and network. The installer shows all choices in a scrollable list.
+  The action buttons stay visible. A replacement shows the effects and
+  waste of the current module.
+- Offline. `./scripts/verify.ps1` passed 33 of 33 with access to the
+  shared vcpkg lock. The sandbox alone could not take that lock.
+- SDK. The first `./scripts/verify.ps1 -Preset Release -Full` passed 47
+  of 48. The package loader test failed on the absent plugin case.
+  `./build/Release/mbf_package_loader_test.exe --reporter compact` passed
+  all 16 cases. The package test source changed during this work.
+  The next full run passed all 48 tests. Its analysis had read the
+  panel source before the three corrections below and reported those errors.
+- After the icon contrast change, `clang-tidy -p build/Release src/overlay_panel.cpp`
+  found three numeric conversion problems. The same check passed after
+  correction. `cmake --build --preset Release` and
+  `ctest --preset Release --output-on-failure --output-junit build/Release/tests.xml`
+  passed 48 of 48. `./build/Release/mbf_native_grid_test.exe --reporter compact`
+  passed 341 checks in eight cases. These include the search field,
+  key release, title drag, narrow layout, network search and selection
+  of the last of 13 choices. `./scripts/binding-check.ps1` matched all ten patterns.
+- Final SDK check. `./scripts/verify.ps1 -Preset Release -Full` passed
+  48 of 48, formatting and static analysis on the corrected sources.
+- Preview. `./build/ui-check.exe $i` for 0 through 9 rendered sample data
+  with Direct3D 11 WARP. One category held 16 connections in eight
+  networks. Simulated keys for **Power** left only the HV and MV transformers.
+  The preview also showed both themes and a replacement. A blocked choice
+  with nine materials kept the reason and buttons visible after scrolling.
+- Consumer. All nine cases of
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case "$plugins/HeatingRework.dll" $framework`
+  passed with the installed Heating Rework and the final Release DLL.
+  The cases were `heating_first`, `framework_first`, `duplicate_equipment`,
+  `invalid_settings`, `registration_only`, `auto_resume`, `trial_tools`,
+  `wear_settings` and `old_wear`.
+- `Get-FileHash` gave SHA-256
+  `BC6C8C06F1D9E912B94F512DA4123BD8CF5FAEF108D6CB9B713EAC0DE649E630`
+  for `build/Release/ModularFramework.dll`.
+- Installation verified. After the game closed, Republic `list_game_processes`
+  returned no processes. `Get-FileHash` confirmed that the DLL in
+  `tesmioloader/plugins` already had the Release hash above. No copy was
+  necessary. The INI hash stayed unchanged. All nine consumer cases passed
+  again with `$framework` set to the installed DLL.
+- Pending in game. The owner checks the [windows in a disposable republic](building-modules.md#owner-test-in-a-disposable-republic).
+
+## Library filter and module summary, 26 December 2026
+
+Framework `484e811` and Heating Rework `6c2052e`, both with local changes.
+The public headers, INI and save formats did not change.
+
+- [Hide empty](building-modules.md#module-library) hides modules with no
+  building profile and removes empty categories. The filter starts off and
+  keeps its state until the game stops. The window keeps the selection if
+  possible. If the category disappears, it shows **All categories**.
+- The four sections show compatible buildings, effects, installation costs
+  and requirements. A building and its mirror count once. The summary
+  shows each different cost once. The installer checks the specific site.
+- Offline. `./scripts/verify.ps1` passed 33 of 33.
+- SDK. `cmake --build --preset Release` and
+  `ctest --preset Release --output-on-failure --output-junit build/Release/tests.xml`
+  passed 48 of 48. In the first checkbox test, the click came before ImGui
+  positioned the window. The test now waits one frame.
+  `./build/Release/mbf_native_grid_test.exe 'The library*'` passed 61 checks
+  in four tests. The Direct3D 11 WARP preview with sample profiles went
+  from 23 modules to 22. Four plant profiles gave two building names.
+- `clang-format --dry-run --Werror src/library_window.cpp src/library_window.hpp src/installer.cpp tests/native_grid.cpp src/native_transformer.cpp`
+  and `clang-tidy -p build/Release src/library_window.cpp src/installer.cpp src/native_transformer.cpp` passed.
+- The game was running at the first installation check. After it closed,
+  `Copy-Item` installed the combined update. `Get-FileHash` confirmed an
+  unchanged INI and the same SHA-256 for the installed and Release DLLs,
+  `B9E18925D8C4A12A5C47653649B7C5653D533F1720A401AD573BF0DEA1D19221`.
+  The old DLL is in `build/backup-before-library-summary-6d799aa9`.
+  All nine `heating_loader_test.exe` cases below passed with the Release
+  build and again with both installed DLLs.
+
+Pending in game. The owner checks the [filter and summary](building-modules.md#owner-test-in-a-disposable-republic)
+in a disposable republic.
+
+## Module Library, 26 December 2026
+
+Framework `484e811` and Heating Rework `6c2052e`, both with local changes.
+The Vanilla UI Extender header came from `6c55b3e`. The public C headers
+and save formats did not change.
+
+- Select [Module Library](building-modules.md#module-library) in the left
+  sidebar. The button uses the game list icon and Vanilla UI Extender 1.21
+  or later. The building section has a separate registration.
+- The Library groups equipment by its registered category and connections
+  by network. **All categories** has a heading for each group. The details
+  show the compatible buildings. A shared module has one entry.
+- Each time the window opens, it reads the registered equipment and grid
+  profiles. The startup scan keeps valid connection definitions for both
+  windows. The Library needs no site, inventory or order. It shows the
+  limits of the profile. The installer checks the conditions at the site.
+- Offline. The first `./scripts/verify.ps1` could not lock the shared
+  vcpkg folder. With access to that folder, the command passed 33 of 33.
+  Tests cover package publication, rejected data, shared equipment, limits,
+  costs and a building with no bound type. After the change to categories,
+  the same command passed 33 of 33 with checks for the category ID and label.
+- SDK. The first `./scripts/verify.ps1 -Full -Preset Release` passed 48 of
+  48 tests. Static analysis reported a possible copy of the building map.
+  The cache now takes an rvalue reference. The second run passed 48 of 48
+  tests. Its analysis reported compiler errors during the category changes.
+  The separate check of `src/spot_overlay.cpp` and `src/library_window.cpp`
+  with `clang-tidy -p build/Release` passed.
+  The final `./scripts/verify.ps1 -Full -Preset Release` passed 48 of 48,
+  formatting and static analysis. `./build/Release/mbf_native_grid_test.exe 'The library*'`
+  passed 23 assertions in two tests.
+  The mock tests cover sidebar registration, an absent icon, filtering,
+  disabled connection families, an empty list, scrolling, resize and close.
+- A local test program rendered the window with Direct3D 11 WARP and sample
+  profiles. The category test showed 22 modules. A click on **Boilers**
+  left the two expected modules. Before the category change, `cmake --build --preset Release`
+  and `ctest --preset Release --output-on-failure --output-junit build/Release/tests.xml`
+  passed 48 of 48. Both `clang-format --dry-run --Werror src/library_window.cpp`
+  and `clang-tidy -p build/Release src/library_window.cpp` passed.
+- Consumer. All nine cases passed with
+  `../wrsr-heat-rework/build/Release/heating_loader_test.exe $case "$plugins/HeatingRework.dll" $framework`.
+  The cases were `heating_first`, `framework_first`, `duplicate_equipment`,
+  `invalid_settings`, `registration_only`, `auto_resume`, `trial_tools`,
+  `wear_settings` and `old_wear`. The test used the installed Heating Rework
+  0.34.0 and the Release build of ModularFramework. All nine cases passed
+  again with both installed DLLs.
+- Installation. With WRSR closed, `Copy-Item` replaced only the framework
+  DLL in `tesmioloader/plugins`. `Get-FileHash` confirmed that the INI stayed
+  unchanged and that the Release and installed DLLs have SHA-256
+  `6D799AA9902BCD0EA490423C80F901C46D7A3ADE874C2D58A798AC8407262805`.
+  The old DLL is in `build/backup-before-library-7943acef`.
+
+Pending game check for the owner. Use the [Library test](building-modules.md#owner-test-in-a-disposable-republic).
+The installed executable matches the supported SHA-256. The last loader log
+shows Vanilla UI Extender 1.26.0. No game test of this change has run.
+
+## Queue and construction cleanup, 26 December 2026
+
+Framework `484e811` and Heating Rework `6c2052e`, both with local changes.
+The public C headers and the save format did not change.
+
+- The connection window reads the mixed queue once per refresh. The grid
+  sorts references to the orders. A count no longer needs labels, icons or
+  copies of recipes. Tests read the grid heads directly.
+- The installation service searches the sorted list by site. When it must
+  clear old waits or log records, it indexes the orders once by kind and
+  generation. Planning and delivery use the same approval check.
+- The [construction probe](construction.md#construction-office-diagnostic)
+  controls office search messages and restart call stacks. Normal logs keep
+  the bills, state changes and failures. The probe skips the building table
+  between samples when no scan is due.
+- Offline checks passed 33 of 33 with `./scripts/verify.ps1`. The two-building
+  test adds sites in reverse order. The mixed queue test checks the order
+  numbers and counts before and after cancellation.
+- SDK checks passed 48 of 48 with `./scripts/verify.ps1 -Full -Preset Release`.
+  The repair test checks that a restart keeps the supplied amounts with the
+  probe off and on. After the extra site check, the Release test build and
+  `ctest --preset Release` again passed 48 of 48.
+- In Heating Rework, `ctest --preset Release --output-on-failure` passed
+  135 of 135 with the new framework DLL. Both tests in
+  `tools/observer/test_installation31.py` passed. `dumpbin /exports`
+  showed the same three exports and ordinals as the installed DLL.
+- Formatting and static analysis passed. With WRSR closed, the verified DLL
+  replaced the old one. Backup in `build/backup-before-cleanup-20261226-081822`.
+  The installed INI hash stayed the same. All nine paired tests with
+  `heating_loader_test.exe` passed with both installed DLLs.
+  Framework SHA-256 `7943ACEFF00F50DCAEAE15472DB47A000FDBA88CAF215B69229B419F765B6FFC`.
+
+Pending game check for the owner. In a disposable republic, enable maintenance.
+Queue a module and a connection at the same building. Cancel the waiting
+order and check the remaining position and bill. Save and reload. Check
+that supplied amounts stay the same. With the probe off, check that the
+log has no office search details or restart call stacks. For a trace,
+select the asset in the probe and restart the game before the next test.
+
 ## Materials of Construction Resources, 26 December 2026
 
 Request: find the resources of all registered modules and enable them in the plugin Construction Resources.

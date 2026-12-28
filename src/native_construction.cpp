@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <intrin.h>
+#include <string_view>
 
 namespace mbf::native {
 namespace {
@@ -178,7 +179,7 @@ void sample_construction(uint64_t now) noexcept {
     static int cursor{};
     static uint64_t next{}, scan{};
     static bool warned{};
-    if (samples >= 4096)
+    if (samples >= 4096 || (now < next && now < scan))
         return;
     auto buildings = list(world(), 0x11bb8);
     const int count = buildings.count(8, 1000000);
@@ -243,6 +244,9 @@ void sample_construction(uint64_t now) noexcept {
         cursor = 0;
         scan = now + 500;
     }
+}
+bool tracing_construction(std::string_view asset) noexcept {
+    return filter[0] && (all_assets() || asset == filter);
 }
 void start_construction_probe(const TsmHost& loader, const char* asset) noexcept {
     if (!asset || !*asset || std::strlen(asset) >= sizeof(filter) || host || !loader.exeBase ||

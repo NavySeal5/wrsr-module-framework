@@ -1,5 +1,9 @@
+#include "connection_orders.hpp"
 #include "equipment.hpp"
+#include "library_window.hpp"
 #include "native_section.hpp"
+#include "native_transformer.hpp"
+#include "search_input.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdarg>
@@ -18,6 +22,303 @@ namespace {
 using namespace mbf;
 using namespace mbf::native;
 namespace fs = std::filesystem;
+TEST_CASE("The library closes on a second sidebar press and only covers the pointer inside its window") {
+    std::vector<Byte> image(0xae9000);
+    TsmHost host{};
+    host.exeBase = image.data();
+    host.exeSize = image.size();
+    host.readablePtr = [](const void*, size_t) { return 1; };
+    auto* tip = image.data() + 0xa1ef20 + 0xd640;
+    constexpr wchar_t title[] = L"Module Library";
+    constexpr wchar_t other[] = L"Module Library settings";
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {1920, 1080};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int width{}, height{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+    ui::PanelMouse mouse;
+    std::array<Byte, 0x334> input{};
+    const auto frame = [&](float x, float y, bool down, bool hidden = true) {
+        input[0x300] = input[0x301] = down;
+        mouse.read(input.data(), installer_open());
+        CHECK_FALSE(input[0x300]);
+        CHECK_FALSE(input[0x301]);
+        io.AddMousePosEvent(x, y);
+        mouse.submit(io);
+        ImGui::NewFrame();
+        const bool covered = draw_installer(&host);
+        ui::draw_pointer(covered, hidden);
+        ImGui::Render();
+        return covered;
+    };
+    REQUIRE(toggle_library(nullptr));
+    std::memcpy(tip, title, sizeof(title));
+    CHECK_FALSE(frame(25, 830, true)); // The opening press is still down.
+    REQUIRE(installer_open());
+    CHECK_FALSE(frame(25, 830, false));
+    CHECK_FALSE(io.MouseDrawCursor);
+    CHECK(frame(960, 550, false));
+    CHECK(io.MouseDrawCursor); // No game texture in this test.
+    CHECK(frame(960, 550, true, false));
+    CHECK_FALSE(io.MouseDrawCursor);
+    REQUIRE(installer_open());
+    // Dragging out onto the button is not a new press.
+    CHECK_FALSE(frame(25, 830, true));
+    CHECK_FALSE(frame(25, 830, false));
+    REQUIRE(installer_open());
+    std::memcpy(tip, other, sizeof(other));
+    CHECK_FALSE(frame(25, 830, true));
+    CHECK_FALSE(frame(25, 830, false));
+    REQUIRE(installer_open());
+    std::memcpy(tip, title, sizeof(title));
+    host.readablePtr = [](const void*, size_t) { return 0; };
+    CHECK_FALSE(library_button_hovered(host));
+    host.readablePtr = [](const void*, size_t) { return 1; };
+    CHECK_FALSE(frame(25, 830, true));
+    CHECK_FALSE(installer_open());
+    // Holding the closing click cannot reopen the window or start a game tool.
+    input[0x300] = input[0x301] = 1;
+    mouse.read(input.data(), false);
+    CHECK_FALSE(input[0x300]);
+    CHECK_FALSE(input[0x301]);
+    mouse.read(input.data(), false);
+    input[0x300] = input[0x301] = 1;
+    mouse.read(input.data(), false);
+    CHECK(input[0x300]);
+    CHECK(input[0x301]);
+    mouse.reset();
+    REQUIRE(toggle_library(nullptr));
+    CHECK_FALSE(frame(25, 830, false));
+    CHECK(installer_open());
+    close_installer();
+    ImGui::DestroyContext(gui);
+}
+TEST_CASE("The library takes editing keys only during search and through their release") {
+    ui::SearchInput input;
+    std::array<Byte, 768> keys{};
+    constexpr int backspace = 14;
+    keys[backspace] = keys[backspace + 256] = 1;
+    keys[1] = 1;
+    input.read(keys.data(), false);
+    CHECK(keys[backspace] == 1);
+    CHECK(keys[backspace + 256] == 1);
+    input.read(keys.data(), true);
+    CHECK(keys[1] == 1);
+    CHECK_FALSE(keys[backspace]);
+    CHECK_FALSE(keys[backspace + 256]);
+    keys[backspace + 512] = keys[20] = 1;
+    input.read(keys.data(), false);
+    CHECK_FALSE(keys[backspace + 512]);
+    CHECK(keys[20] == 1);
+    keys[backspace] = 1;
+    input.read(keys.data(), false);
+    CHECK(keys[backspace] == 1);
+}
+TEST_CASE("The library summarizes a module once across buildings and mirrored profiles") {
+    grid::LibraryModule module{"test:heat", L"Heating", L"Controller", 2};
+    module.conditions = {L"Needs electricity"};
+    auto& plant = module.buildings["heat_plant"];
+    plant.part.details = L"Controls the heat supply.";
+    plant.part.effects = {L"Fuel use -5%", L""};
+    plant.part.requirements = {L"2 workdays", L"Steel 1 t"};
+    plant.part.dependency = L"Installed boiler";
+    module.buildings["MIRRORZ_heat_plant"] = plant;
+    auto& mill = module.buildings["MIRRORZ_mill"];
+    mill = plant;
+    mill.part.requirements[0] = L"3 workdays";
+    const auto summary = summarize(module);
+    CHECK(summary.buildingCount == 2);
+    CHECK(summary.buildings == L"Heat plant, Mill");
+    CHECK(summary.effects == std::vector<std::wstring>{L"Controls the heat supply.", L"Fuel use -5%"});
+    CHECK(summary.costs == std::vector<std::wstring>{L"2 workdays, Steel 1 t", L"3 workdays, Steel 1 t"});
+    CHECK(summary.requirements ==
+          std::vector<std::wstring>{L"2 adjacent free slots", L"Needs electricity", L"Installed boiler"});
+    CHECK_FALSE(summary.effectsVary);
+    CHECK_FALSE(summary.requirementsVary);
+    mill.part.effects[0] = L"Fuel use -10%";
+    mill.part.dependency = L"Heat exchanger";
+    const auto changed = summarize(module);
+    CHECK(changed.effectsVary);
+    CHECK(changed.requirementsVary);
+    CHECK(changed.effects.size() == 3);
+    CHECK(changed.requirements.size() == 4);
+}
+TEST_CASE("The library hides unassigned modules and empty categories and restores them") {
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {1160, 680};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int width{}, height{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+    auto click = [&](LibraryWindow& window, float x, float y) {
+        // Let ImGui position the centered window before the first press.
+        for (bool down : {false, false, true, false}) {
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, down);
+            ImGui::NewFrame();
+            CHECK(window.draw());
+            ImGui::Render();
+        }
+    };
+    grid::Library data;
+    data["a:empty"] = {"a:items", L"Accessories", L"Extra", 1};
+    LibraryWindow none(data, true);
+    CHECK(none.matches().empty());
+    click(none, 53, 593);
+    CHECK(none.matches().size() == 1);
+    data["b:empty"] = {"b:items", L"Boilers", L"Empty", 1};
+    data["b:working"] = {"b:items", L"Boilers", L"Working", 1};
+    data["b:working"].buildings["plant"].part.name = L"Working";
+    data["c:motor"] = {"c:items", L"Motors", L"Motor", 1};
+    data["c:motor"].buildings["mill"].part.name = L"Motor";
+    LibraryWindow window(std::move(data));
+    CHECK_FALSE(window.hides_empty());
+    CHECK(window.matches().size() == 4);
+    window.filter(1);
+    REQUIRE(window.matches() == std::vector<std::string>{"a:empty"});
+    // The selected category disappears. Show all remaining modules.
+    click(window, 53, 593);
+    CHECK(window.hides_empty());
+    CHECK(window.matches() == std::vector<std::string>{"b:working", "c:motor"});
+    click(window, 105, 159);
+    CHECK(window.matches() == std::vector<std::string>{"b:working"});
+    // Boilers stays selected when Accessories returns above it.
+    click(window, 53, 593);
+    CHECK_FALSE(window.hides_empty());
+    CHECK(window.matches() == std::vector<std::string>{"b:empty", "b:working"});
+    window.filter(0);
+    CHECK(window.matches().size() == 4);
+    click(window, 540, 96);
+    REQUIRE(window.editing());
+    io.AddInputCharactersUTF8("OrK");
+    ImGui::NewFrame();
+    CHECK(window.draw());
+    ImGui::Render();
+    CHECK(window.matches() == std::vector<std::string>{"b:working"});
+    io.AddInputCharactersUTF8("zzz");
+    ImGui::NewFrame();
+    CHECK(window.draw());
+    ImGui::Render();
+    CHECK(window.matches().empty());
+    // Rebuild a category while the search has no results.
+    window.filter(1);
+    click(window, 53, 593);
+    CHECK_FALSE(window.editing());
+    CHECK(window.hides_empty());
+    CHECK(window.matches().empty());
+    click(window, 540, 96);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_A, true);
+    ImGui::NewFrame();
+    CHECK(window.draw());
+    ImGui::Render();
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiKey_A, false);
+    io.AddKeyEvent(ImGuiKey_Backspace, true);
+    ImGui::NewFrame();
+    CHECK(window.draw());
+    ImGui::Render();
+    CHECK(window.matches() == std::vector<std::string>{"b:working", "c:motor"});
+    ImGui::DestroyContext(gui);
+}
+TEST_CASE("The library can scroll to a category below the first page") {
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {1160, 680};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int width{}, height{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+    auto render = [&](LibraryWindow& window, bool press = false) {
+        io.AddMousePosEvent(98, 148);
+        io.AddMouseButtonEvent(0, press);
+        ImGui::NewFrame();
+        CHECK(window.draw());
+        ImGui::Render();
+    };
+    LibraryWindow empty({});
+    render(empty);
+    CHECK(empty.matches().empty());
+    grid::Library modules;
+    for (int i = 10; i < 50; ++i) {
+        const auto key = "test:module" + std::to_string(i);
+        auto& module = modules[key];
+        module.name = L"Module " + std::to_wstring(i);
+        module.category = "test:group" + std::to_string(i);
+        module.categoryName = L"Category " + std::to_wstring(i);
+        module.slots = 1;
+        module.buildings["plant"].part.name = module.name;
+    }
+    LibraryWindow window(std::move(modules));
+    render(window);
+    render(window);
+    io.AddMouseWheelEvent(0, -8);
+    render(window);
+    render(window);
+    render(window, true);
+    render(window);
+    REQUIRE(window.matches().size() == 1);
+    CHECK(window.matches().front() > "test:module17");
+    ImGui::DestroyContext(gui);
+}
+TEST_CASE("The library groups enabled connections by family across buildings") {
+    grid::Library modules;
+    transformer::Building building{};
+    building.moduleSlots = 3;
+    building.spots = {{"shared", transformer::Access::shared},
+                      {"out", transformer::Access::mv},
+                      {"heat", transformer::only(2)}};
+    add_connections(modules, "12/plant", building, 1);
+    REQUIRE(modules.size() == 2);
+    const auto& mv = modules.at("mbf.test_mv").buildings.at("12/plant");
+    CHECK(mv.limit == 2);
+    CHECK(mv.capacity == 3);
+    CHECK(mv.part.pixels.size() == 120);
+    CHECK(modules.at("mbf.test_hv").buildings.at("12/plant").limit == 1);
+    add_connections(modules, "19/station", building, 3);
+    REQUIRE(modules.size() == 3);
+    CHECK(modules.at("mbf.test_mv").buildings.size() == 2);
+    CHECK(modules.at("mbf.test_mv").categoryName == L"Connections");
+    CHECK(modules.at("mbf.test_mv").subgroup == L"Power connections");
+    CHECK(modules.at("mbf.connection.heating_small").subgroup == L"Heating connections");
+    modules["test:motor"] = {"test:motors", L"Motors", L"Motor", 1};
+    LibraryWindow window(std::move(modules));
+    window.filter(1);
+    CHECK(window.matches() ==
+          std::vector<std::string>{"mbf.connection.heating_small", "mbf.test_hv", "mbf.test_mv"});
+    window.filter(2);
+    CHECK(window.matches() == std::vector<std::string>{"test:motor"});
+    window.filter(0);
+    CHECK(window.matches().size() == 4);
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {960, 640};
+    io.IniFilename = nullptr;
+    ui::load_font();
+    unsigned char* atlas{};
+    int w{}, h{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &w, &h);
+    for (bool press : {false, false, true, false}) {
+        io.AddMousePosEvent(350, 136);
+        io.AddMouseButtonEvent(0, press);
+        ImGui::NewFrame();
+        CHECK(window.draw());
+        ImGui::Render();
+    }
+    REQUIRE(window.editing());
+    io.AddInputCharactersUTF8("Power");
+    ImGui::NewFrame();
+    CHECK(window.draw());
+    ImGui::Render();
+    CHECK(window.matches() == std::vector<std::string>{"mbf.test_hv", "mbf.test_mv"});
+    ImGui::DestroyContext(gui);
+}
 using BoundaryCall = void (*)();
 using SaveCall = void (*)(Byte*);
 BoundaryCall loadCall{}, importCall{}, releaseCall{}, afterImport{};
@@ -100,6 +401,93 @@ bool shown(std::wstring_view value) {
     return std::find(labels.begin(), labels.end(), value) != labels.end();
 }
 } // namespace
+
+TEST_CASE("The installer remembers accepted choices by category and resets the quantity") {
+    grid::clear();
+    grid::enable_installation(false);
+    const auto& api = equipment_service();
+    const MbfEquipment parts[]{{sizeof(MbfEquipment), "multi:a", "multi:heat", 1},
+                               {sizeof(MbfEquipment), "multi:b", "multi:heat", 1},
+                               {sizeof(MbfEquipment), "multi:c", "multi:power", 1}};
+    for (const auto& part : parts)
+        REQUIRE(api.registerEquipment(&part) == MBF_OK);
+    const MbfBuildingGroup groups[]{{"multi:heat", "Units", 4, 0, nullptr},
+                                    {"multi:power", "Units", 2, 0, nullptr}};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 70, "multi_plant", 2, groups};
+    const MbfGridPart choices[]{{parts[0].id, "A", "A", nullptr, 4},
+                                {parts[1].id, "B", "B", nullptr, 4},
+                                {parts[2].id, "C", "C", nullptr, 2}};
+    REQUIRE(mbfGrid(&api)->configure(&spec, choices, 3, nullptr) == MBF_OK);
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {960, 640};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int width{}, height{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+    const auto click = [&](float x, float y) {
+        for (bool down : {false, false, true, false}) {
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, down);
+            ImGui::NewFrame();
+            draw_installer();
+            ImGui::Render();
+        }
+    };
+    const auto view = [](float x) { return grid::view({"multi_plant", x, 1}, 70, "plant"); };
+    REQUIRE(open_installer(nullptr, *view(1), 3));
+    click(100, 235); // B
+    click(330, 584); // Max
+    click(130, 584); // One fewer
+    click(840, 584);
+    REQUIRE_FALSE(installer_open());
+    const auto first = view(1);
+    for (auto index : {0, 1, 3}) {
+        const auto& cell = first->groups[0].cells[index];
+        REQUIRE(cell.installed);
+        CHECK(cell.installed->id == "multi:b");
+    }
+    CHECK_FALSE(first->groups[0].cells[2].installed);
+    REQUIRE(open_installer(nullptr, *first, 4));
+    click(840, 584); // C in a different category with the same label
+    REQUIRE_FALSE(installer_open());
+    REQUIRE(open_installer(nullptr, *view(2), 0));
+    click(100, 165); // A
+    click(680, 584); // Cancel
+    REQUIRE_FALSE(installer_open());
+    REQUIRE(open_installer(nullptr, *view(2), 0));
+    click(840, 584);
+    REQUIRE_FALSE(installer_open());
+    const auto second = view(2);
+    REQUIRE(second->groups[0].cells[0].installed);
+    CHECK(second->groups[0].cells[0].installed->id == "multi:b");
+    CHECK_FALSE(second->groups[0].cells[1].installed);
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:1"); });
+    grid::enable_installation(true);
+    REQUIRE(open_installer(nullptr, *view(2), 2));
+    click(270, 584); // Two copies
+    click(840, 584);
+    REQUIRE_FALSE(installer_open());
+    const auto queued = view(2);
+    REQUIRE(queued->queue.size() == 2);
+    CHECK(queued->queue[0].slot == 2);
+    CHECK(queued->queue[1].slot == 1);
+    CHECK(queued->queue[1].module == "multi:b");
+    REQUIRE(open_installer(nullptr, *queued, 3));
+    click(100, 165);
+    click(840, 584);
+    REQUIRE_FALSE(installer_open());
+    REQUIRE(open_installer(nullptr, *view(3), 0));
+    click(840, 584);
+    REQUIRE_FALSE(installer_open());
+    REQUIRE(view(3)->queue.size() == 1);
+    CHECK(view(3)->queue.front().module == "multi:a");
+    ImGui::DestroyContext(gui);
+    grid::enable_installation(false);
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
+}
 
 TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same saved slot") {
     static TsmHost host{};
@@ -190,9 +578,9 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         base[0xa9ef51] = press;
         const auto model = grid::view(site, 70);
         REQUIRE(model);
-        Controls controls{print, nullptr, nullptr, base, model.get()};
+        Controls controls{print, nullptr, nullptr, base};
         float top = 0;
-        draw_grid(controls, context, window, state, 0, top, 1);
+        draw_grid(controls, context, window, {{model.get(), state}}, 0, top, 1);
         CHECK(top == (model->blocked ? 54 : 196));
     };
     frame(0, 0, false);
@@ -220,7 +608,34 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         render(x, y, true);
         render(x, y, false);
     };
+    // The library has no site or install button. Open, filter, resize and close it.
+    REQUIRE(toggle_library(nullptr));
+    render(0, 0, false);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+    io.DisplaySize = {1160, 680};
+    click(110, 200);
+    click(330, 220);
+    CHECK(installer_open());
+    click(510, 96);
+    CHECK(library_editing());
+    REQUIRE(toggle_library(nullptr));
+    CHECK_FALSE(installer_open());
+    CHECK_FALSE(library_editing());
+    REQUIRE(toggle_library(nullptr));
+    render(0, 0, false);
+    CHECK_FALSE(library_editing());
+    // Pull the title bar to the left edge. Close follows the window.
+    render(280, 45, false);
+    render(280, 45, true);
+    render(230, 45, true);
+    render(230, 45, false);
+    click(1094, 45);
+    CHECK_FALSE(installer_open());
+    CHECK_FALSE(grid::view(site, 70)->groups[0].cells[1].installed);
+    io.DisplaySize = {960, 640};
     frame(205, 59);
+    REQUIRE(installer_open());
+    CHECK_FALSE(toggle_library(nullptr));
     REQUIRE(installer_open());
     frame(118, 40);
     CHECK(state.selected == -1);
@@ -229,7 +644,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     render(0, 0, false);
     CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
     // No building draw calls between selecting a blocked entry and cancelling.
-    click(100, 280);
+    click(100, 235);
     click(840, 584);
     CHECK(installer_open());
     CHECK_FALSE(grid::view(site, 70)->groups[0].cells[1].installed);
@@ -241,7 +656,19 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK_FALSE(grid::change(*grid::view(site, 70), 1, extra.id));
     click(680, 584);
     REQUIRE_FALSE(installer_open());
-    frame(205, 59);
+    // The only available option is at the end of a long list.
+    auto many = *grid::view(site, 70);
+    auto& choices = many.groups[0].cells[1].choices;
+    const auto available = choices.at(0);
+    choices.assign(12, boost);
+    choices.push_back(available);
+    REQUIRE(open_installer(nullptr, many, 1));
+    render(100, 300, false);
+    render(100, 300, false);
+    io.AddMouseWheelEvent(0, -12);
+    render(100, 300, false);
+    render(100, 300, false);
+    click(100, 510);
     click(840, 584);
     CHECK_FALSE(installer_open());
 
@@ -577,9 +1004,9 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
         my = at;
         base[0xa9ef51] = press;
         windowsOpened = 0;
-        const Controls controls{overlayPrint, nullptr, nullptr, base, &model, nullptr, ordered};
+        const Controls controls{overlayPrint, nullptr, nullptr, base, nullptr, ordered};
         float height = 0;
-        draw_grid(controls, overlayContext, overlayWindow, state, 0, height, 1);
+        draw_grid(controls, overlayContext, overlayWindow, {{&model, state}}, 0, height, 1);
         return height;
     };
     const auto labelled = [&](std::wstring_view value) {
@@ -590,6 +1017,68 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
         return at;
     };
     const auto tip = [] { return std::wstring(reinterpret_cast<const wchar_t*>(overlayContext + 0xd640)); };
+
+    // Two four-slot groups share room for the tooltip and the popup.
+    {
+        grid::View turbines{}, transformers{};
+        transformers.power = true;
+        turbines.groups.push_back({L"Turbines", std::vector<grid::Cell>(4)});
+        transformers.groups.push_back({L"Transformers", std::vector<grid::Cell>(4)});
+        for (unsigned i = 0; i < 4; ++i) {
+            turbines.groups.front().cells[i].index = i;
+            transformers.groups.front().cells[i].index = i;
+        }
+        transformers.spotStatus = {L"1 HV free", L"4 MV free"};
+        WindowState turbineState, transformerState;
+        const Controls controls{overlayPrint, nullptr, nullptr, base};
+        auto combined = [&](float scale, float mouseY, bool click = false, float mouseX = 66) {
+            texts.clear();
+            mx = mouseX * scale;
+            my = 12 + mouseY * scale;
+            base[0xa9ef51] = click;
+            float y = 12;
+            draw_grid(controls, overlayContext, overlayWindow,
+                      {{&turbines, turbineState}, {&transformers, transformerState}}, 0, y, scale);
+            return (y - 12) / scale;
+        };
+        for (const float scale : {0.5F, 1.F, 1.5F}) {
+            CHECK(combined(scale, 0) == 256);
+            CHECK(labelled(L"Transformers    4 of 4 slots free").at(0).second == 12 + 98 * scale);
+            CHECK(labelled(L"Spots    4 MV free").at(0).second == 12 + 230 * scale);
+        }
+        auto part = std::make_shared<grid::Part>();
+        part->name = L"Turbine";
+        part->details = L"Small turbine";
+        turbines.groups.front().cells.front().installed = part;
+        turbines.groups.front().cells.front().serial = 1;
+        CHECK(combined(1, 59) == 256);
+        CHECK(labelled(L"Small turbine").size() == 1);
+        CHECK(labelled(L"Transformers    4 of 4 slots free").empty());
+        CHECK(combined(1, 59, true) == 256);
+        CHECK(turbineState.selected == 0);
+        CHECK(combined(1, 157) == 256);
+        CHECK(labelled(L"Cancel").size() == 1);
+        CHECK(labelled(L"Transformers    4 of 4 slots free").empty());
+        auto transformer = std::make_shared<grid::Part>();
+        transformer->name = L"HV transformer";
+        auto& connection = transformers.groups.front().cells.front();
+        connection.installed = transformer;
+        connection.serial = 1;
+        CHECK(combined(1, 138, true, 118) == 256);
+        CHECK(transformerState.selected == -1);
+        turbineState = {};
+        CHECK(combined(1, 138, true, 118) == 256);
+        CHECK(transformerState.selected == 0);
+        CHECK(turbineState.selected == -1);
+        transformerState = {};
+        turbines.groups.front().cells.emplace_back().index = 4;
+        CHECK(combined(1, 0) == 328);
+        CHECK(labelled(L"Transformers    3 of 4 slots free").at(0).second == 182);
+        transformers.queue = turbines.queue = view()->queue;
+        transformers.queue.front().slot = -1;
+        CHECK(combined(1, 0) == 354);
+        CHECK(labelled(L"1 waiting.").size() == 1);
+    }
 
     // A queued order. The section does not pass the building, and the overlay does not react.
     for (const Byte* ordered :
@@ -627,6 +1116,49 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
     ask();
     press(L"Cancel order", *view());
     CHECK(view()->queue.empty());
+    // An order keeps its cancel control when the provider hides the slot.
+    {
+        static uint32_t capacity = 4;
+        const MbfBuildingGroup units{"over:unit", "Units", 4, 0, nullptr};
+        const MbfBuildingProfile dynamic{sizeof(MbfBuildingProfile), 7, "overlay_dynamic", 1, &units};
+        REQUIRE(grid::configure_package(&dynamic, options, 1, nullptr, nullptr, 1,
+                                        [](const char*, float, float) { return capacity; }) == MBF_OK);
+        const grid::Site yard{dynamic.asset, 3, 3};
+        const auto current = [&] { return grid::view(yard, 7, "yard"); };
+        for (auto remaining : {2U, 0U}) {
+            capacity = 4;
+            REQUIRE(grid::change(*current(), 3, single.id));
+            REQUIRE(connections::add({yard, "yard", 0, grid::InstallPhase::queued, 0, 7, "mbf.test_mv",
+                                      connections::default_cost(0), "line"}));
+            capacity = remaining;
+            REQUIRE(current()->groups.at(0).cells.size() == remaining);
+            REQUIRE(current()->queue.size() == 2);
+            CHECK(connections::installations().empty());
+            frame(0, *current(), overlayBuilding, false);
+            const auto row = labelled(L"Queued 1    Small    Slot 4 unavailable");
+            REQUIRE(row.size() == 1);
+            at = row.front().second + 8;
+            frame(538, *current());
+            CHECK(state.cancel == current()->queue.front().generation);
+            CHECK_FALSE(state.cancelConnection);
+            press(L"Cancel order", *current());
+            REQUIRE(current()->queue.size() == 1);
+            CHECK(current()->queue.front().connection);
+            REQUIRE(connections::installations().size() == 1);
+            // A connection without a usable spot has its own cancel control.
+            auto power = *current();
+            power.power = true;
+            power.groups.clear();
+            frame(0, power, overlayBuilding, false);
+            const auto line = labelled(L"Queued 1    MV transformer    Slot unavailable");
+            REQUIRE(line.size() == 1);
+            at = line.front().second + 8;
+            frame(538, power);
+            CHECK(state.cancelConnection);
+            press(L"Cancel order", power);
+            CHECK(current()->queue.empty());
+        }
+    }
     REQUIRE(grid::change(*view(), 1, wide.id));
 
     // A popup does not act on a different order.

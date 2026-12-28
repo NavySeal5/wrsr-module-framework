@@ -1,6 +1,11 @@
 # Modular Building Framework
 
-Install and enable Vanilla UI Extender 1.6 or later for the Modules section. With ModulesProbe enabled, the framework registers mbf.modules at startup. The equipment service and inventory hooks can run without the UI plugin.
+Select **Module Library** in the left sidebar to [inspect modules before construction](docs/building-modules.md#module-library).
+Browse all modules by category. Select a module to see its effects, costs and compatible buildings.
+You can [add PNG icons](docs/building-modules.md#png-icons) to a Workshop item for modules and connections.
+
+Enable Vanilla UI Extender 1.21 or later for the Library. The **Modules** section in a building requires version 1.7 or later.
+Leave `ModulesProbe=1` for both controls. The equipment service and inventory hooks can run without the UI plugin.
 
 This private project provides the foundation for reusable building equipment in Workers & Resources: Soviet Republic. Each mod owns its equipment and simulation rules. The framework will manage common functions such as installation, construction and storage of equipment state.
 

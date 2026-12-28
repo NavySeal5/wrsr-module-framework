@@ -15,6 +15,7 @@
 namespace mbf {
 namespace {
 struct Link {
+    std::string asset;
     double x, z;
     std::shared_ptr<const ModuleRows> rows;
 };
@@ -160,15 +161,24 @@ uint32_t link_inventory(const char* asset, uint32_t generation, double x, double
         auto& p = it->second;
         if (p.generation != generation)
             return MBF_STALE;
+        // A mirrored asset can share its profile, but each inventory belongs to one site.
+        for (const auto& entry : profiles) {
+            const auto prior = entry.second.links.find(handle);
+            if (prior != entry.second.links.end() && (&entry.second != &p || prior->second.asset != asset ||
+                                                      prior->second.x != x || prior->second.z != z))
+                return MBF_DUPLICATE;
+        }
         for (const auto& [key, location] : p.links)
             if (key != handle && location.x == x && location.z == z)
                 return MBF_DUPLICATE;
         auto rows = describe(p, *panel, true);
         if (!rows)
             return MBF_INVALID;
-        grid::link({asset, static_cast<float>(x), static_cast<float>(z)}, handle, panel->inventory(),
-                   panel->conditions());
-        p.links.insert_or_assign(handle, Link{x, z, std::move(rows)});
+        const auto status = grid::link({asset, static_cast<float>(x), static_cast<float>(z)}, handle,
+                                       panel->inventory(), panel->conditions());
+        if (status != MBF_OK)
+            return status;
+        p.links.insert_or_assign(handle, Link{asset, x, z, std::move(rows)});
         const auto type = p.type != grid::anyType ? p.type : grid::bound_type(asset);
         lock.unlock();
         // The link stays valid if the production binding fails.
@@ -200,7 +210,7 @@ std::shared_ptr<const ModuleRows> building_rows(std::string_view asset, uint32_t
     if (it->second.type != type)
         return {};
     for (const auto& [key, location] : it->second.links)
-        if (location.x == x && location.z == z)
+        if (location.asset == asset && location.x == x && location.z == z)
             return location.rows;
     return it->second.defaults;
 }

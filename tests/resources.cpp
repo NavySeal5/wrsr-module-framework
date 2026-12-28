@@ -200,6 +200,9 @@ TEST_CASE("The scan requests the materials of building files with the priority o
     const auto result = scan_building_costs(roots);
     CHECK(result.files == 2);
     CHECK(result.rejected == 1);
+    REQUIRE(result.buildings.size() == 2);
+    CHECK(result.buildings.at("11/typed").moduleSlots == 1);
+    CHECK(result.buildings.at("12/default").spots.size() == 1);
     std::sort(sent.begin(), sent.end());
     CHECK(sent == std::vector<std::string>{"scan_default", "scan_type"});
     resources::set_sink(nullptr);

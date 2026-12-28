@@ -3,6 +3,7 @@
 #include "inventory.hpp"
 #include <array>
 #include <limits>
+#include <mbf/capacity.h>
 #include <mbf/grid.h>
 #include <memory>
 #include <optional>
@@ -36,7 +37,28 @@ struct Part {
     std::vector<std::wstring> requirements;
     // A saved module that cannot be active. It has no effect and the player can only remove it.
     bool placeholder{};
+    unsigned slots{1};
 };
+// A read-only description of one module. Each building can supply a different bill and effects.
+struct LibraryUse {
+    std::wstring group;
+    unsigned capacity{}, limit{};
+    Part part;
+};
+struct LibraryModule {
+    std::string category;
+    std::wstring categoryName;
+    std::wstring name;
+    unsigned slots{};
+    std::vector<std::wstring> conditions;
+    std::map<std::string, LibraryUse> buildings;
+    // Optional heading within one category, such as the network of a connection.
+    std::wstring subgroup;
+};
+using Library = std::map<std::string, LibraryModule>;
+// Read the definitions after startup. Do not bind a building type or create a site.
+Library library();
+Part unassigned_part(const std::string& id);
 struct Cell {
     unsigned index{};
     InstanceId serial{};
@@ -48,6 +70,7 @@ struct Cell {
 struct Group {
     std::wstring name;
     std::vector<Cell> cells;
+    std::string category;
 };
 enum class Block { none, waiting, unavailable, snapshot, file, building };
 // One order in the queue of a building. Both order stores use it.
@@ -64,6 +87,7 @@ struct Queued {
     unsigned place{};
     // Name of the module that a replacement order replaces. Empty for a usual order.
     std::wstring previous{};
+    std::string module{};
     bool operator==(const Queued&) const = default;
 };
 struct View {
@@ -98,6 +122,8 @@ struct Installation {
     uint64_t rank{};
     // ID of the module that a replacement order replaces. Empty for a usual order.
     std::string replaces{};
+    // Number of earlier grid rows in the save, including rows that failed to load.
+    uint64_t savedEarlier{};
     bool operator==(const Installation&) const = default;
 };
 // A started order is always first.
@@ -125,7 +151,9 @@ struct Production {
 // `bills` can be null.
 uint32_t configure_package(const MbfBuildingProfile* spec, const MbfGridPart* parts, uint32_t count,
                            const MbfInstallation* info, const MbfConstructionBill* bills,
-                           double baseProduction) noexcept;
+                           double baseProduction, MbfCapacityQuery capacity = nullptr,
+                           MbfEquipmentFit accepts = nullptr,
+                           MbfCostPermille costPermille = nullptr) noexcept;
 // Empty keeps the native behaviour. Does not create a store.
 // While the module data is blocked, a base other than 1 gives the base.
 std::optional<Production> production(const Site&, uint32_t type, std::string_view anchor) noexcept;
@@ -135,8 +163,6 @@ void set_production(uint64_t handle, const Production*) noexcept;
 // Counts only the modules that are bound to 'source'.
 RepairCost repair_cost(const Site&, uint32_t type, std::string_view anchor, double wear,
                        WearSource source = WearSource::building);
-// The head of each building. A building that waits for its consumer is not included.
-std::vector<Installation> installations();
 // The head of this store.
 std::unique_ptr<Installation> installation(const Site&);
 // The head of each building, with 'true' if the building waits for its consumer.
@@ -144,7 +170,9 @@ std::vector<std::pair<Installation, bool>> heads();
 // All orders of this store.
 std::vector<Installation> orders_of_all();
 // The orders of both stores in queue order. The slot of a connection order is -1.
-std::vector<Queued> queue(const Site&);
+// The optional output gives the connection orders from the same read, in their original order.
+std::vector<Queued> queue(const Site&, std::vector<Installation>* connectionOrders = nullptr);
+std::size_t queue_size(const Site&);
 // Removes a queued order of this store. Then it drops the orders that depend on it.
 bool cancel(const Site&, uint64_t generation);
 // Orders that could not stay in the queue. Each call empties the list.
@@ -168,12 +196,16 @@ void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr, Deposit che
                  WasteOff wasteOff = nullptr);
 // A replacement of a module that this profile does not have gives no waste.
 bool deposit_bound(uint64_t handle, const std::string& id, bool replacement = false);
-bool change(const View& view, unsigned index, std::string_view install);
+// The selected cell comes first. Further copies use the first free runs in the same category.
+unsigned install_limit(const View&, unsigned index, const std::string& id);
+bool change(const View& view, unsigned index, std::string_view install, unsigned count = 1);
+// Submit the next immediate change only after a linked simulation confirms the previous one.
+bool continue_installations();
 // Replaces the installed module that covers this cell. The new module starts at the first cell of the old
 // one.
 bool replace(const View& view, unsigned index, std::string_view id);
 // The properties are the conditions of the linked inventory. Each call replaces the stored copy.
-void link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties = {});
+uint32_t link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties = {});
 void sync(uint64_t handle, const Inventory& actual, const Properties& properties = {}) noexcept;
 void set_properties(uint64_t handle, const Properties& properties) noexcept;
 void unlink(uint64_t handle) noexcept;

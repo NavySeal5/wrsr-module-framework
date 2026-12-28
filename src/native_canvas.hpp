@@ -1,5 +1,6 @@
 #pragma once
 // Draw helper for the native window. The grid uses it.
+#include "module_icons.hpp"
 #include "native_section.hpp"
 #include <stdexcept>
 
@@ -59,6 +60,10 @@ struct Canvas {
         return click(over);
     }
     void icon(float x, float y, const grid::Part& part, float pixel) const {
+        if (!part.placeholder && icons::draw(ui.canvas, part.id, {x, y, 12 * pixel, 10 * pixel}))
+            return;
+        if (part.pixels.size() != 120)
+            return;
         texture(0xb078);
         for (unsigned row = 0; row < 10; ++row) {
             for (unsigned col = 0; col < 12;) {

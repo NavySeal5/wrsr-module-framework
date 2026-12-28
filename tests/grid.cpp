@@ -1,4 +1,5 @@
 #include "grid.hpp"
+#include "building_modules.hpp"
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "inventory_service.hpp"
@@ -11,6 +12,11 @@
 #include <mbf/buildings.h>
 #include <mbf/effects.h>
 using namespace mbf;
+namespace {
+auto ready_heads() {
+    return std::ranges::count_if(grid::heads(), [](const auto& head) { return !head.second; });
+}
+} // namespace
 TEST_CASE("Native chain accepts original code and Tesmio jump only") {
     constexpr unsigned char original[16]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     unsigned char jump[16]{0xff, 0x25, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0x90, 0x90};
@@ -22,6 +28,45 @@ TEST_CASE("Native chain accepts original code and Tesmio jump only") {
     CHECK(native::chain_size(jump, original) == 14);
     jump[2] = 1;
     CHECK(native::chain_size(jump, original) == 0);
+}
+TEST_CASE("The library lists each loaded module once before a building exists") {
+    const auto& api = equipment_service();
+    const MbfEquipment motor{sizeof(MbfEquipment), "library:motor", "library:power", 2};
+    REQUIRE(api.registerEquipment(&motor) == MBF_OK);
+    const auto unbound = grid::library();
+    CHECK(unbound.at(motor.id).buildings.empty());
+    CHECK(unbound.at(motor.id).categoryName == L"Power");
+    const MbfBuildingGroup group{motor.category, "Drive systems", 4, 0, nullptr};
+    MbfBuildingProfile profile{sizeof(profile), grid::anyType, "library_mill", 1, &group};
+    MbfGridPart part{motor.id, "Large motor", "Drives the mill.", nullptr, 3};
+    REQUIRE(mbfGrid(&api)->configure(&profile, &part, 1, nullptr) == MBF_OK);
+    profile.asset = "library_pump";
+    part.details = "Drives the pump.";
+    part.limit = 1;
+    REQUIRE(mbfGrid(&api)->configure(&profile, &part, 1, nullptr) == MBF_OK);
+    grid::enable_installation(true);
+    const auto library = grid::library();
+    const auto& module = library.at(motor.id);
+    CHECK(module.category == motor.category);
+    CHECK(module.categoryName == L"Drive systems");
+    CHECK(module.name == L"Large motor");
+    CHECK(module.slots == 2);
+    REQUIRE(module.buildings.size() == 2);
+    const auto& mill = module.buildings.at("library_mill");
+    CHECK(mill.group == L"Drive systems");
+    CHECK(mill.limit == 2);
+    CHECK(mill.capacity == 4);
+    CHECK(mill.part.details == L"Drives the mill.");
+    CHECK_FALSE(mill.part.requirements.empty());
+    CHECK(module.buildings.at("library_pump").limit == 1);
+    CHECK(module.buildings.at("library_pump").part.details == L"Drives the pump.");
+    CHECK(grid::bound_type("library_mill") == grid::anyType);
+    grid::set_free(true);
+    const auto free = grid::library();
+    CHECK(free.at(motor.id).buildings.at("library_mill").part.requirements.empty());
+    CHECK_FALSE(mill.part.requirements.empty());
+    grid::set_free(false);
+    grid::enable_installation(false);
 }
 TEST_CASE("Grid preserves gaps, verifies anchors and rejects stale choices") {
     auto& api = equipment_service();
@@ -122,6 +167,7 @@ TEST_CASE("Controller order reserves a slot through reload and commits only once
     CHECK(queuedView->queue.at(0).slot == 1);
     CHECK(queuedView->queue.at(0).slots == 1);
     CHECK(queuedView->queue.at(0).pixels.size() == 120);
+    CHECK(queuedView->queue.at(0).module == id);
     REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
     CHECK(view() != queuedView);
     REQUIRE_FALSE(view()->queue.at(0).queued);
@@ -186,7 +232,7 @@ TEST_CASE("Construction bills and orders are independent across buildings") {
     auto save = grid::capture(anchors);
     grid::clear();
     grid::restore(save, anchors);
-    REQUIRE(grid::installations().size() == 2);
+    REQUIRE(ready_heads() == 2);
     REQUIRE_FALSE(grid::abandon(old));
     REQUIRE(grid::installation(a)->recipe == grid::parse_recipe("workdays:3.6,steel:0.9,bricks:2"));
     REQUIRE(grid::installation(b)->recipe.days == 5);
@@ -288,7 +334,6 @@ TEST_CASE("Grid production uses stored, initial and linked inventories") {
 }
 
 TEST_CASE("A base production applies before the module effects and while module data is blocked") {
-    auto& api = equipment_service();
     constexpr char package[] = R"({"version":1,"equipment":[
 {"id":"base:turbine","category":"base:unit","slots":1,"effects":[{"id":"base:turbine_rate",
  "property":"mbf:production_rate","group":"mbf:flat","value":0.25,"electricity":"scale"}]},
@@ -472,6 +517,179 @@ TEST_CASE("Grid choices use the properties of the linked inventory") {
     grid::clear();
 }
 
+TEST_CASE("One inventory links to one site and only after the grid accepts it") {
+    configure_rules();
+    const auto& buildings = building_service();
+    const auto& inventory = *equipment_service().inventory;
+    const MbfSlotGroup group{sizeof(MbfSlotGroup), 8, "rule:unit"};
+    const char* ids[]{"rule:pump"};
+    const MbfInventorySpec spec{sizeof(MbfInventorySpec), 1, 10, 1, &group, 1, ids};
+    uint64_t handle{};
+    REQUIRE(inventory.create(&spec, &handle) == MBF_OK);
+    const MbfBuildingGroup displayGroup{"rule:unit", "Units", 8, 0, nullptr};
+    const MbfBuildingProfile display{sizeof(MbfBuildingProfile), ruleType, "rule_display", 1, &displayGroup};
+    REQUIRE(buildings.registerProfile(&display) == MBF_OK);
+    buildings.reset(display.asset, 1);
+    buildings.reset("rule_local", 1);
+    for (auto block : {grid::Block::waiting, grid::Block::file}) {
+        grid::clear(block);
+        CHECK(buildings.link("rule_owned", 1, 1, 2, handle) == MBF_STALE);
+        CHECK_FALSE(building_rows("rule_owned", ruleType, 1, 2)->live);
+        REQUIRE(buildings.link(display.asset, 1, 1, 2, handle) == MBF_OK);
+        buildings.reset(display.asset, 1);
+    }
+    const grid::Anchors sites{{{"rule_owned", 1, 2}, "first"},
+                              {{"rule_owned", 3, 2}, "second"},
+                              {{"MIRRORZ_rule_owned", 1, 2}, "mirror"},
+                              {{"rule_local", 1, 2}, "other"}};
+    grid::restore(save::encode_equipment({{"first", Inventory{}}}), sites);
+    REQUIRE(buildings.link("rule_owned", 1, 1, 2, handle) == MBF_OK);
+    CHECK(buildings.link("rule_owned", 1, 1, 2, handle) == MBF_OK);
+    CHECK(buildings.link("rule_owned", 1, 3, 2, handle) == MBF_DUPLICATE);
+    CHECK(buildings.link("rule_local", 1, 1, 2, handle) == MBF_DUPLICATE);
+    CHECK(buildings.link("MIRRORZ_rule_owned", 1, 1, 2, handle) == MBF_DUPLICATE);
+    CHECK_FALSE(building_rows("MIRRORZ_rule_owned", ruleType, 1, 2)->live);
+    MbfInventoryState state{sizeof(MbfInventoryState)};
+    REQUIRE(inventory.state(handle, &state) == MBF_OK);
+    const MbfInventoryChange change{sizeof(MbfInventoryChange), handle, state.revision, 0, ids[0]};
+    MbfInventoryTicket ticket{sizeof(MbfInventoryTicket)};
+    REQUIRE(inventory.preview(&change, &ticket) == MBF_OK);
+    REQUIRE(inventory.apply(handle, ticket.token) == MBF_OK);
+    REQUIRE(inventory.state(handle, &state) == MBF_OK);
+    REQUIRE(state.count == 1);
+    const auto saved = save::decode_equipment(grid::capture(sites));
+    CHECK(saved.at("first").records().size() == state.count);
+    for (auto name : {"second", "mirror", "other"})
+        CHECK(saved.at(name).records().empty());
+    REQUIRE(inventory.close(handle) == MBF_OK);
+    grid::clear();
+}
+
+TEST_CASE("Cancelling a replacement removes new conflicts and keeps independent orders") {
+    configure_rules();
+    grid::clear();
+    const grid::Site site{"rule_local", 1, 2};
+    const auto view = [&] { return grid::view(site, ruleType, "anchor"); };
+    REQUIRE(grid::change(*view(), 0, "rule:a"));
+    grid::enable_installation(true);
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:1"); });
+    REQUIRE_FALSE(grid::change(*view(), 1, "rule:b"));
+    REQUIRE(grid::replace(*view(), 0, "rule:pump"));
+    REQUIRE(grid::change(*view(), 1, "rule:b"));
+    REQUIRE(grid::change(*view(), 2, "rule:needs"));
+    REQUIRE(grid::change(*view(), 3, "rule:c"));
+    REQUIRE(grid::cancel(site, grid::installation(site)->generation));
+    REQUIRE(view()->queue.size() == 1);
+    CHECK(view()->queue.front().module == "rule:c");
+    CHECK(view()->groups[0].cells[0].installed->id == "rule:a");
+    grid::enable_installation(false);
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
+}
+
+TEST_CASE("A lost order cannot supply a registered requirement after load") {
+    configure_rules();
+    const grid::Site site{"rule_local", 1, 2};
+    const grid::Anchors sites{{site, "anchor"}};
+    const auto view = [&] { return grid::view(site, ruleType, "anchor"); };
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:1"); });
+    for (const bool replace : {false, true}) {
+        grid::clear();
+        grid::enable_installation(false);
+        if (replace)
+            REQUIRE(grid::change(*view(), 0, "rule:a"));
+        REQUIRE(grid::change(*view(), 3, "rule:low"));
+        grid::enable_installation(true);
+        if (replace)
+            REQUIRE(grid::replace(*view(), 0, "rule:pump"));
+        else
+            REQUIRE(grid::change(*view(), 0, "rule:pump"));
+        REQUIRE(grid::change(*view(), 1, "rule:needs"));
+        REQUIRE(grid::replace(*view(), 3, "rule:needs"));
+        REQUIRE(grid::change(*view(), 2, "rule:c"));
+        auto saved = grid::capture(sites);
+        grid::restore(saved, sites);
+        CHECK(view()->queue.size() == 4);
+        saved.replace(saved.find("rule:pump"), 9, "gone:pump");
+        grid::restore(saved, sites);
+        REQUIRE(view()->queue.size() == 1);
+        CHECK(view()->queue.front().module == "rule:c");
+        CHECK(view()->groups[0].cells[3].installed->id == "rule:low");
+        if (replace)
+            CHECK(view()->groups[0].cells[0].installed->id == "rule:a");
+    }
+    // The consumer restores live properties after the saved orders.
+    const grid::Site linked{"rule_owned", 1, 2};
+    const grid::Anchors owned{{linked, "owned"}};
+    const auto payload = "MBFI2 1\n0 0 " + std::to_string(ruleType) + " rule:powered workdays:1 owned\n" +
+                         save::encode_equipment({{"owned", Inventory{}}});
+    grid::restore(payload, owned);
+    REQUIRE(grid::queue(linked).size() == 1);
+    CHECK(grid::queue(linked).front().module == "rule:powered");
+    grid::enable_installation(false);
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
+}
+
+TEST_CASE("Returning slots and reload select the same modules for production and repair") {
+    grid::clear();
+    static uint32_t capacity = 4;
+    constexpr char package[] = R"({"version":1,"equipment":[
+{"id":"return:a","category":"return:unit","slots":1,"limit":1,"excludes":["return:b"],
+ "effects":[{"id":"return:rate","property":"mbf:production_rate","group":"mbf:additive",
+ "value":0.5,"electricity":"keep"}]},
+{"id":"return:b","category":"return:unit","slots":1}]})";
+    REQUIRE(effect_service().loadEquipment("return", package, sizeof(package) - 1) == MBF_OK);
+    const MbfGridPart parts[]{{"return:a", "A", "A", nullptr, 4}, {"return:b", "B", "B", nullptr, 4}};
+    const MbfBuildingGroup group{"return:unit", "Units", 4, 0, nullptr};
+    const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), ruleType, "return_factory", 1, &group};
+    REQUIRE(grid::configure_package(&profile, parts, 2, nullptr, nullptr, 1,
+                                    [](const char*, float, float) { return capacity; }) == MBF_OK);
+    for (const auto& part : parts)
+        REQUIRE(grid::bind_wear(part.id, 1) == MBF_OK);
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:2,steel:1"); });
+    const grid::Site site{profile.asset, 1, 2};
+    const grid::Anchors sites{{site, "anchor"}};
+    const auto view = [&] { return grid::view(site, ruleType, "anchor"); };
+    const auto counts = [&] {
+        std::array<uint32_t, 2> result{};
+        REQUIRE(grid::service().counts(profile.asset, 1, 2, result.data(), 2) == MBF_OK);
+        return result;
+    };
+    for (const auto& part : parts) {
+        grid::clear();
+        capacity = 4;
+        REQUIRE(grid::change(*view(), 3, parts[0].id));
+        capacity = 2;
+        REQUIRE(grid::change(*view(), 0, part.id));
+        const auto reduced = grid::capture(sites);
+        capacity = 4;
+        for (int pass = 0; pass < 2; ++pass) {
+            CHECK(counts() == std::array<uint32_t, 2>{1, 0});
+            CHECK(grid::inactive().modules == 1);
+            CHECK(view()->groups[0].cells[0].installed->placeholder);
+            CHECK_FALSE(view()->groups[0].cells[3].installed->placeholder);
+            REQUIRE(grid::production(site, ruleType, "anchor"));
+            CHECK(grid::production(site, ruleType, "anchor")->amount == 1.5);
+            const auto cost = grid::repair_cost(site, ruleType, "anchor", .5);
+            CHECK(cost.modules == 1);
+            CHECK(cost.recipe.days == 1);
+            const auto saved = grid::capture(sites);
+            CHECK(save::decode_equipment(saved).at("anchor").records().size() == 2);
+            grid::clear();
+            grid::restore(saved, sites);
+        }
+        capacity = 2;
+        grid::restore(reduced, sites);
+        CHECK(view()->groups[0].cells[0].installed->id == part.id);
+        CHECK_FALSE(view()->groups[0].cells[0].installed->placeholder);
+        capacity = 4;
+        CHECK(counts() == std::array<uint32_t, 2>{1, 0});
+    }
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
+}
+
 TEST_CASE("Grid rules keep saved modules, paid orders and removal") {
     configure_rules();
     grid::clear();
@@ -482,13 +700,14 @@ TEST_CASE("Grid rules keep saved modules, paid orders and removal") {
     grid::set_recipe_reader([](const char*) { return std::string("workdays:4,bricks:1"); });
     // A paid order for A. Then the actual inventory gets B, which conflicts.
     REQUIRE(grid::change(*view(), 1, "rule:a"));
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
     grid::link(site, 91, Inventory({Installed{1, "rule:b", "rule:unit", 1, "B"}}, 1));
     grid::unlink(91);
     const auto saved = grid::capture(anchors);
     grid::clear();
     grid::restore(saved, anchors);
     CHECK(grid::capture(anchors) == saved);
-    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
+    REQUIRE(grid::installation(site)->phase == grid::InstallPhase::active);
     REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::complete));
     REQUIRE(grid::activate(*grid::installation(site)));
     CHECK(view()->groups[0].cells[0].installed->id == "rule:b");
@@ -803,7 +1022,7 @@ TEST_CASE("Orders for a missing module or profile do not block the load") {
     CHECK(grid::activate(ticket));
     CHECK_FALSE(grid::activate(ticket));
     CHECK_FALSE(grid::installation(dormantSite));
-    CHECK(grid::installations().empty());
+    CHECK(ready_heads() == 0);
     CHECK_FALSE(dormant_view().pending);
     CHECK(grid::inactive().orders == 1);
     CHECK(grid::inactive().owners == "gone");
@@ -859,7 +1078,7 @@ TEST_CASE("Paid orders survive disabled construction and use a free cell later")
     REQUIRE(grid::installation(dormantSite));
     CHECK(grid::installation(dormantSite)->phase == active);
     CHECK(grid::installation(dormantSite)->slot == 1);
-    CHECK(grid::installations().size() == 1);
+    CHECK(ready_heads() == 1);
     CHECK(order_count(grid::capture(sites)) == 3);
     // The complete order gets a free cell, because its saved cell is in use.
     grid::restore(order_payload({order_row(complete, 0, "dorm:a")}, used), sites);
@@ -951,6 +1170,32 @@ void end_queue_test() {
 using Modules = std::vector<std::string>;
 } // namespace
 
+TEST_CASE("Repeated orders start at the selected slot and respect the projected category") {
+    start_queue_test();
+    CHECK(grid::install_limit(*queue_view(), 3, "q:dep") == 0);
+    REQUIRE(order(0, "q:base"));
+    const auto view = queue_view();
+    CHECK(view->groups[1].category == "q:unit");
+    CHECK(grid::install_limit(*view, 3, "q:lim") == 2);
+    CHECK_FALSE(grid::change(*view, 3, "q:lim", 3));
+    CHECK_FALSE(grid::change(*view, 3, "q:lim", 0));
+    REQUIRE(grid::change(*view, 3, "q:lim", 2));
+    CHECK_FALSE(grid::change(*view, 2, "q:dep", 2));
+    CHECK(grid::install_limit(*queue_view(), 2, "q:lim") == 0);
+    CHECK(grid::install_limit(*queue_view(), 6, "q:dep") == 4);
+    REQUIRE(grid::change(*queue_view(), 6, "q:dep", 4));
+    const auto list = queue_view()->queue;
+    REQUIRE(list.size() == 7);
+    const int slots[]{0, 3, 1, 6, 2, 4, 5};
+    for (size_t i = 0; i < list.size(); ++i) {
+        CHECK(list[i].slot == slots[i]);
+        CHECK(list[i].place == i + 1);
+        finish_head();
+    }
+    CHECK(queue_view()->queue.empty());
+    end_queue_test();
+}
+
 TEST_CASE("Five queued modules complete one at a time and in order") {
     start_queue_test();
     // A dependency can be an earlier queued order.
@@ -976,7 +1221,7 @@ TEST_CASE("Five queued modules complete one at a time and in order") {
     CHECK_FALSE(grid::transition(grid::orders_of_all().at(1), grid::InstallPhase::active));
     const Modules expected{"q:base", "q:dep", "q:lim", "q:lim", "q:dep"};
     for (unsigned i = 0; i < expected.size(); ++i) {
-        CHECK(grid::installations().size() == 1);
+        CHECK(ready_heads() == 1);
         CHECK(grid::installation(queueSite)->module == expected[i]);
         finish_head();
     }
@@ -1014,14 +1259,24 @@ TEST_CASE("Cancel drops the orders that depend on it and refuses a started order
 
 TEST_CASE("Removal and immediate installation wait for the queue") {
     start_queue_test();
+    REQUIRE(order(0, "q:base"));
+    finish_head();
     REQUIRE(order(1, "q:lim"));
     finish_head();
     REQUIRE(order(2, "q:lim"));
     CHECK_FALSE(grid::change(*queue_view(), 1, {}));
     grid::enable_installation(false);
+    const auto waiting = queue_view();
+    CHECK(grid::install_limit(*waiting, 3, "q:dep") == 0);
+    const auto& choice = waiting->groups[1].cells[2].choices.front();
+    REQUIRE(choice.id == "q:dep");
+    CHECK_FALSE(choice.available);
+    CHECK(choice.reason == L"Wait for the queue");
+    CHECK_FALSE(grid::change(*waiting, 3, "q:dep", 2));
     CHECK_FALSE(order(3, "q:lim"));
     CHECK_FALSE(grid::change(*queue_view(), 1, {}));
     REQUIRE(grid::cancel(queueSite, generation_at(1)));
+    CHECK(grid::install_limit(*queue_view(), 3, "q:dep") == 5);
     CHECK(grid::change(*queue_view(), 1, {}));
     end_queue_test();
 }
@@ -1062,7 +1317,7 @@ TEST_CASE("A linked inventory change prunes the queue and completion avoids rese
     REQUIRE(grid::transition(*grid::installation(linkedSite), grid::InstallPhase::complete));
     REQUIRE(grid::activate(*grid::installation(linkedSite)));
     // The consumer waits. No order of this building gets work.
-    CHECK(grid::installations().empty());
+    CHECK(ready_heads() == 0);
     grid::sync(queueConsumer, Inventory({unit(2, "q:needs"), unit(3, "q:lim")}, 3));
     const auto view = queue_view(linkedSite);
     // Cell 2 stays reserved. The finished module uses the next one.
@@ -1495,6 +1750,55 @@ void complete_head(const grid::Site& site = swapSite) {
 }
 const grid::Anchors swapAnchors{{swapSite, "swap"}};
 } // namespace
+
+TEST_CASE("Immediate copies need adjacent slots and stay in the selected category") {
+    begin_swap(false);
+    CHECK(grid::install_limit(swap_view(), 1, "swap:big") == 1);
+    CHECK(grid::install_limit(swap_view(), 2, "swap:big") == 2);
+    CHECK(grid::install_limit(swap_view(), 3, "swap:big") == 0);
+    CHECK(grid::install_limit(swap_view(), 2, "swap:once") == 1);
+    CHECK_FALSE(grid::change(swap_view(), 1, "swap:big", 2));
+    CHECK(at(1).empty());
+    REQUIRE(grid::change(swap_view(), 2, "swap:big", 2));
+    CHECK(at(0) == "swap:big");
+    CHECK(at(3) == "swap:big");
+    CHECK(at(4).empty());
+    CHECK_FALSE(grid::change(swap_view(), 0, {}, 2));
+    end_swap();
+}
+
+TEST_CASE("A linked installation waits for each confirmation and stops on a mismatch") {
+    const auto unit = [](InstanceId serial, const char* id) {
+        return Installed{serial, id, "swap:unit", 1, "Saved"};
+    };
+    begin_swap(false);
+    REQUIRE(grid::link(swapLinked, 71, Inventory{}) == MBF_OK);
+    REQUIRE(grid::change(swap_view(swapLinked), 2, "swap:a", 3));
+    CHECK(swap_view(swapLinked).pending);
+    CHECK(grid::continue_installations());
+    const Inventory first({unit(1, "swap:a")}, 1);
+    grid::sync(71, first);
+    CHECK(at(2, swapLinked) == "swap:a");
+    CHECK_FALSE(swap_view(swapLinked).pending);
+    REQUIRE(grid::continue_installations());
+    CHECK(swap_view(swapLinked).pending);
+    SECTION("All copies are confirmed") {
+        grid::sync(71, Inventory({unit(1, "swap:a"), unit(2, "swap:a")}, 2));
+        REQUIRE(grid::continue_installations());
+        REQUIRE(swap_view(swapLinked).pending);
+        grid::sync(71, Inventory({unit(1, "swap:a"), unit(2, "swap:a"), unit(3, "swap:a")}, 3));
+        CHECK(at(0, swapLinked) == "swap:a");
+        CHECK(at(1, swapLinked) == "swap:a");
+    }
+    SECTION("The second copy did not arrive") {
+        grid::sync(71, first);
+        CHECK(at(0, swapLinked).empty());
+    }
+    CHECK(grid::continue_installations());
+    CHECK_FALSE(swap_view(swapLinked).pending);
+    grid::unlink(71);
+    end_swap();
+}
 
 TEST_CASE("Replacement keeps the first cell and needs free cells for a larger module") {
     begin_swap(false);

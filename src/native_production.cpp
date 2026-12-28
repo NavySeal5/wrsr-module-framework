@@ -90,7 +90,9 @@ bool resolve(Sources& sources, const void* building, const Identity& id, uint32_
     if (!run || !definition_kind(id.definition, type, subtype) || !run(building, id, type, subtype, value) ||
         !usable(value.amount) || !usable(value.electricity))
         return false;
-    out = {value.amount, value.amount, value.amount, value.electricity, true};
+    // A zero recipe has no electricity input. Mines set their input in a separate call.
+    const auto power = type != 7 && static_cast<float>(value.amount) == 0 ? 0.0 : value.electricity;
+    out = {value.amount, value.amount, value.amount, power, true};
     return true;
 }
 

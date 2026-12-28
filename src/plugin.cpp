@@ -4,10 +4,12 @@
 #include "grid.hpp"
 #include "local_input.hpp"
 #include "native_section.hpp"
+#include "native_transformer.hpp"
 #include "package_loader.hpp"
 #include "production.hpp"
 #include "production_test.hpp"
 #include "resource_requests.hpp"
+#include "save_events.hpp"
 #include <construction_resources_api.h>
 #include <tesmio_api.h>
 
@@ -98,7 +100,8 @@ void scan_buildings(const TsmHost& host) noexcept {
     try {
         const auto start = std::chrono::steady_clock::now();
         const auto roots = mbf::local::item_roots();
-        const auto found = mbf::scan_building_costs(roots);
+        auto found = mbf::scan_building_costs(roots);
+        mbf::native::cache_buildings(std::move(found.buildings));
         host.log("ModularFramework  building costs read files=%zu rejected=%zu ms=%lld", found.files,
                  found.rejected, milliseconds(start));
     } catch (...) {
@@ -181,7 +184,16 @@ void log_messages(const std::vector<mbf::PackageMessage>& messages) {
 void commit_packages() noexcept {
     try {
         const auto start = std::chrono::steady_clock::now();
-        const auto report = packageLoader.commit();
+        const auto report = packageLoader.commit([](const char* name) -> const MbfCapacityApi* {
+            if (!logHost || logHost->structSize < offsetof(TsmHost, consume) + sizeof(logHost->consume) ||
+                !logHost->consume)
+                return nullptr;
+            if (const auto* api = logHost->consume(name, MBF_CAPACITY_COST_VERSION))
+                return static_cast<const MbfCapacityApi*>(api);
+            if (const auto* api = logHost->consume(name, MBF_CAPACITY_FIT_VERSION))
+                return static_cast<const MbfCapacityApi*>(api);
+            return static_cast<const MbfCapacityApi*>(logHost->consume(name, MBF_CAPACITY_VERSION));
+        });
         if (!report || !logHost)
             return;
         log_messages(report->messages);
@@ -263,6 +275,9 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
         return 1;
     }
     host->log("ModularFramework  published %s v%u", MBF_SERVICE_NAME, MBF_API_VERSION);
+    mbf::events::inventory = {};
+    if (!host->provide(MBF_SAVE_SERVICE_NAME, MBF_SAVE_VERSION, &mbf::events::api))
+        host->log("ModularFramework  cannot publish optional save notifications.");
     const bool probe = enabled(*host, "ModulesProbe");
     host->log("ModularFramework  ModulesProbe=%d", static_cast<int>(probe));
     showModules = probe;

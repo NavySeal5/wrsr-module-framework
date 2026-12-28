@@ -223,7 +223,8 @@ struct Slots {
     unsigned base{}, limit{};
     std::vector<unsigned> typeCode, index;
     std::vector<bool> occupied;
-    bool sealed{}; // Blocks installation. Removal stays possible.
+    bool sealed{};   // Blocks installation. Removal stays possible.
+    bool toolBusy{}; // The open line tool holds pointers into the port list.
     Slots() = default;
     Slots(Profile rules, unsigned permanent, unsigned moduleSlots)
         : profile(std::move(rules)), base(permanent), limit(moduleSlots), typeCode(profile.size()),
@@ -270,8 +271,8 @@ struct Slots {
         return none;
     }
     bool can_add(unsigned spot, unsigned type) const {
-        return valid() && !sealed && size() - base < limit && spot < profile.size() && index[spot] == none &&
-               has(profile[spot], type);
+        return !toolBusy && valid() && !sealed && size() - base < limit && spot < profile.size() &&
+               index[spot] == none && has(profile[spot], type);
     }
     // Automatic order: dedicated spots first, then shared spots. Used only without the game view overlay.
     unsigned target(unsigned type) const {
@@ -293,6 +294,8 @@ struct Slots {
     Removal removal(unsigned spot, Move last) const {
         if (!valid() || spot >= profile.size() || index[spot] == none)
             return {Block::absent};
+        if (toolBusy)
+            return {Block::tool, spot};
         if (occupied[spot])
             return {Block::wired, spot};
         const auto end = tail();
@@ -353,8 +356,29 @@ struct Projection {
     Layout layout;
     std::vector<unsigned> cells;
 };
+// Start at the selected cell. Each copy needs its own compatible spot.
+inline std::vector<Waiting> placements(const Projection& after, unsigned first, unsigned type, unsigned count,
+                                       const std::vector<unsigned>& spots = {}) {
+    if (!spots.empty() && spots.size() != count)
+        return {};
+    auto slots = after.slots;
+    auto layout = after.layout;
+    std::vector<Waiting> result;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto cell = i ? free_cell(layout.cells, none, {}) : first;
+        const auto spot = spots.empty() ? slots.target(type) : spots.at(i);
+        if (!layout.accepts_add(slots, cell, spot, type))
+            break;
+        result.push_back({cell, spot, type});
+        layout.cells[cell] = spot;
+        slots = slots.added(spot, type);
+    }
+    return result;
+}
 inline Projection project(const Slots& slots, const Layout& layout, const std::vector<Waiting>& orders) {
     Projection out{slots, layout, {}};
+    // Existing orders keep their reservations while the tool is open.
+    out.slots.toolBusy = false;
     for (size_t i = 0; i < orders.size(); ++i) {
         const auto& order = orders[i];
         std::vector<unsigned> later;
@@ -369,6 +393,7 @@ inline Projection project(const Slots& slots, const Layout& layout, const std::v
         }
         out.cells.push_back(cell);
     }
+    out.slots.toolBusy = slots.toolBusy;
     return out;
 }
 } // namespace mbf::transformer

@@ -82,6 +82,14 @@ bool complete(const WorkOrder& job) {
 void release(WorkOrder& job) {
     job.phase = job.index == job.policy.stages.size() ? WorkPhase::activation : WorkPhase::execution;
 }
+void check_delivery(WorkOrder& job) {
+    if (!complete(job))
+        return;
+    if (job.policy.wait_for_approval)
+        job.phase = WorkPhase::approval;
+    else
+        release(job);
+}
 WorkStatus status(const WorkOrder& job) {
     switch (job.phase) {
     case WorkPhase::delivery: {
@@ -212,13 +220,7 @@ Decision Construction::plan(EquipmentPanel& panel, const EquipmentPreview& ticke
     if (!valid_schedule(*job) || (job->placeholder && !job->policy.stages.empty())) {
         return invalid();
     }
-    if (complete(*job)) {
-        if (job->policy.wait_for_approval) {
-            job->phase = WorkPhase::approval;
-        } else {
-            release(*job);
-        }
-    }
+    check_delivery(*job);
     publish(panel, std::move(job));
     return {};
 }
@@ -239,11 +241,12 @@ Decision Construction::deliver(EquipmentPanel& panel, PanelKey key, const Proper
     }
     bool changed = job->paid > old.paid;
     for (const auto& entry : materials) {
-        if (!amount(entry.second) || entry.second == 0 || !job->quote.materials.contains(entry.first)) {
+        const auto quoted = job->quote.materials.find(entry.first);
+        if (!amount(entry.second) || entry.second == 0 || quoted == job->quote.materials.end()) {
             return invalid();
         }
         auto& total = job->delivered[entry.first];
-        if (!credit(total, entry.second, job->quote.materials.at(entry.first))) {
+        if (!credit(total, entry.second, quoted->second)) {
             return invalid();
         }
 
@@ -252,13 +255,7 @@ Decision Construction::deliver(EquipmentPanel& panel, PanelKey key, const Proper
     if (!changed) {
         return invalid();
     }
-    if (complete(*job)) {
-        if (job->policy.wait_for_approval) {
-            job->phase = WorkPhase::approval;
-        } else {
-            release(*job);
-        }
-    }
+    check_delivery(*job);
     publish(panel, std::move(job));
     return {};
 }

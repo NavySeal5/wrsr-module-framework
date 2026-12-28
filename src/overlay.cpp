@@ -1,7 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "module_icons.hpp"
 #include "native_section.hpp"
 #include "native_transformer.hpp"
+#include "overlay_panel.hpp"
+#include "search_input.hpp"
 #include <atomic>
 #include <backends/imgui_impl_dx11.h>
 #include <d3d11.h>
@@ -12,6 +15,85 @@
 #include <wrl/client.h>
 
 namespace mbf::native {
+void ui::SearchInput::read(Byte* keys, bool editing) {
+    std::lock_guard lock(guard);
+    if (!editing) {
+        used = 0;
+        if (held.none())
+            return;
+    }
+    const auto layout = GetKeyboardLayout(0);
+    BYTE state[256]{};
+    if (editing)
+        GetKeyboardState(state);
+    for (unsigned i = 2; i < 256; ++i) {
+        if (!held[i] && (!editing || (!keys[i] && !keys[256 + i])))
+            continue;
+        if (editing && keys[256 + i] && i < 128 && !(state[VK_CONTROL] & 128)) {
+            const auto vk = MapVirtualKeyExW(i, MAPVK_VSC_TO_VK_EX, layout);
+            wchar_t chars[4]{};
+            // Flag 4 leaves the system dead-key state unchanged.
+            const int n = vk ? ToUnicodeEx(vk, i, state, chars, 4, 4, layout) : 0;
+            for (int j = 0; j < n && used < text.size(); ++j)
+                if (chars[j] >= 32)
+                    text[used++] = chars[j];
+        }
+        held[i] = keys[i] != 0;
+        keys[i] = keys[i + 256] = keys[i + 512] = 0;
+    }
+}
+void ui::SearchInput::submit(ImGuiIO& io, bool editing) {
+    std::lock_guard lock(guard);
+    const auto key = [&](ImGuiKey code, unsigned scan) { io.AddKeyEvent(code, editing && held[scan]); };
+    key(ImGuiKey_Backspace, 0x0e);
+    key(ImGuiKey_Enter, 0x1c);
+    key(ImGuiKey_Delete, 0xd3);
+    key(ImGuiKey_LeftArrow, 0xcb);
+    key(ImGuiKey_RightArrow, 0xcd);
+    key(ImGuiKey_Home, 0xc7);
+    key(ImGuiKey_End, 0xcf);
+    io.AddKeyEvent(ImGuiMod_Ctrl, editing && (held[0x1d] || held[0x9d]));
+    io.AddKeyEvent(ImGuiMod_Shift, editing && (held[0x2a] || held[0x36]));
+    key(ImGuiKey_A, 0x1e);
+    if (editing)
+        for (size_t i = 0; i < used; ++i)
+            io.AddInputCharacterUTF16(text[i]);
+    used = 0;
+}
+
+void ui::PanelMouse::reset() {
+    armed = false;
+    leftDown = false;
+    wheelSteps = 0;
+}
+void ui::PanelMouse::read(Byte* input, bool active) {
+    auto* buttons = input + 0x300;
+    if (!active) {
+        // A sidebar press closes the Library before release. Keep a held press out of the game.
+        if (leftDown && buttons[0])
+            buttons[0] = buttons[1] = 0;
+        else
+            leftDown = false;
+        armed = false;
+        return;
+    }
+    // Wait for the release of the opening click.
+    if (!buttons[0])
+        armed = true;
+    leftDown = armed.load() && (buttons[0] || buttons[1]);
+    float delta{};
+    std::memcpy(&delta, input + 0x330, sizeof(delta));
+    if (delta > 0 || delta < 0)
+        wheelSteps += delta > 0 ? 1 : -1;
+    std::memset(buttons, 0, 6);
+    std::memset(input + 0x330, 0, sizeof(delta));
+}
+void ui::PanelMouse::submit(ImGuiIO& io) {
+    io.AddMouseButtonEvent(0, leftDown.load());
+    if (const int steps = wheelSteps.exchange(0))
+        io.AddMouseWheelEvent(0, static_cast<float>(steps));
+}
+
 namespace {
 using Microsoft::WRL::ComPtr;
 using Display = void (*)(void*);
@@ -20,8 +102,9 @@ Display previousDisplay{};
 void* previousInput{};
 const TsmHost* loader{};
 IDXGISwapChain** chain{};
-std::atomic_bool armed{}, leftDown{};
+ui::PanelMouse mouse;
 std::atomic_bool failed{};
+ui::SearchInput search;
 void refresh(void* input, HWND hwnd, void* timer) {
     reinterpret_cast<Refresh>(previousInput)(input, hwnd, timer);
     if (input != loader->exeBase + 0xa9ec50)
@@ -29,10 +112,17 @@ void refresh(void* input, HWND hwnd, void* timer) {
     retry_inventory(GetTickCount64());
     service_transformers();
     service_installation(GetTickCount64());
+    try {
+        if (!grid::continue_installations())
+            loader->log("MBF stopped repeated installation. Check the building and module limits.");
+    } catch (...) {
+        loader->log("MBF could not continue the installation.");
+    }
     sample_construction(GetTickCount64());
     auto* bytes = static_cast<Byte*>(input);
     static bool escape{};
     const bool active = installer_open();
+    mouse.read(bytes, active);
     if (!active)
         spot_overlay_input(bytes);
     if (active || escape) {
@@ -42,16 +132,7 @@ void refresh(void* input, HWND hwnd, void* timer) {
         if (active && cancel)
             close_installer();
     }
-    if (!active) {
-        armed = false;
-        leftDown = false;
-        return;
-    }
-    if (!bytes[0x300])
-        armed = true;
-    leftDown = armed.load() && bytes[0x300] != 0;
-    std::memset(bytes + 0x300, 0, 6);
-    std::memset(bytes + 0x330, 0, 4);
+    search.read(bytes, active && library_editing() && GetForegroundWindow() == hwnd);
 }
 void check(bool valid) {
     if (!valid)
@@ -67,6 +148,7 @@ struct Graphics {
         ComPtr<ID3D11Device> current;
         check(SUCCEEDED(swap->GetDevice(IID_PPV_ARGS(current.GetAddressOf()))));
         if (gui && device.Get() != current.Get()) {
+            icons::upload(nullptr);
             ImGui::SetCurrentContext(gui);
             ImGui_ImplDX11_Shutdown();
             ImGui::DestroyContext(gui);
@@ -80,10 +162,12 @@ struct Graphics {
             auto& io = ImGui::GetIO();
             io.IniFilename = nullptr;
             io.LogFilename = nullptr;
-            io.Fonts->AddFontDefaultVector();
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+            ui::load_font();
             ImGui::GetStyle().WindowPadding = {0, 0};
             ImGui::GetStyle().WindowBorderSize = 0;
             check(ImGui_ImplDX11_Init(device.Get(), context.Get()));
+            icons::upload(device.Get());
         }
         ImGui::SetCurrentContext(gui);
         RECT client{};
@@ -106,19 +190,20 @@ struct Graphics {
             cancel_spot_overlay();
             return;
         }
+        search.submit(io, library_editing());
         io.AddMousePosEvent(
             static_cast<float>(cursor.x) * io.DisplaySize.x / static_cast<float>(client.right),
             static_cast<float>(cursor.y) * io.DisplaySize.y / static_cast<float>(client.bottom));
-        io.AddMouseButtonEvent(0, leftDown.load());
-        // The spot overlay draws a pointer only on its bar and only if the system pointer is hidden.
-        CURSORINFO system{sizeof(system)};
-        const bool hidden = GetCursorInfo(&system) && !(system.flags & CURSOR_SHOWING);
-        io.MouseDrawCursor = installer_open() || (hidden && spot_overlay_cursor());
+        mouse.submit(io);
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
-        draw_installer();
-        if (!installer_open())
+        bool covered = draw_installer(loader);
+        if (!installer_open()) {
             draw_spot_overlay();
+            covered = covered || spot_overlay_cursor();
+        }
+        CURSORINFO system{sizeof(system)};
+        ui::draw_pointer(covered, GetCursorInfo(&system) && !(system.flags & CURSOR_SHOWING));
         ImGui::Render();
         ComPtr<ID3D11RenderTargetView> prior;
         ComPtr<ID3D11DepthStencilView> depth;
@@ -218,9 +303,8 @@ bool attach_input(const TsmHost& host) {
     return ready;
 }
 bool attach_overlay(const TsmHost& host) {
-    armed = false;
-    leftDown = false;
-    // Wait for the first + click so all startup display callbacks are installed.
+    mouse.reset();
+    // Wait for the first window request so all startup display callbacks are installed.
     static const bool ready = bind(host);
     if (!ready || failed) {
         host.log("ModularFramework standalone installer unavailable. Check display and input bindings.");

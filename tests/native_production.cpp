@@ -202,7 +202,8 @@ bool fallback(const void* building, const mbf::native::Identity&, uint32_t type,
               mbf::grid::Production& out) noexcept {
     ++fallbacks;
     out = {fallbackAmount, fallbackElectricity};
-    return building == fallbackBuilding && type == 6 && subtype == 2;
+    return building == fallbackBuilding &&
+           (type == 6 || type == 7 || type == 0x11 || type == 0x61 || type == 0x62) && subtype == 2;
 }
 struct Fallbacks {
     explicit Fallbacks(Building& building) {
@@ -382,6 +383,15 @@ TEST_CASE("The window shows the framework electricity in its input row") {
     const auto* output = shown_list(sources, object, plant.list(0x8C8), plant.output[0].resource);
     CHECK(output->first->amount == 21000);
     CHECK(shown_list(sources, object, plant.list(0x898))->first[0].amount == 8.4F * 2);
+    fallbackAmount = 0;
+    fallbackElectricity = 1;
+    for (auto type : {6U, 0x61U, 0x62U, 0x11U, 7U}) {
+        Building::put(plant.definition, 0x368, type);
+        const auto* stopped = shown_list(sources, object, plant.list(0x898), electricity);
+        CHECK(stopped->first[0].amount == (type == 7 ? 8.4F : 0.F));
+        CHECK(stopped->first[1].amount == 0);
+        CHECK(shown_list(sources, object, plant.list(0x8C8), plant.output[0].resource)->first->amount == 0);
+    }
     // A consumer source keeps its input factor for electricity.
     Building sourced("sourced");
     accepted = sourced.object.data();

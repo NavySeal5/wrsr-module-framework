@@ -28,6 +28,9 @@ contains the year factor once. Do not keep a copy of the row values.
 
 ### Power plants
 
+See the [local storage study](power-storage.md) for the supply factor,
+the transfer limit and the test for a stopped plant.
+
 The electricity output is a normal output row (multiply at 0x191606). The
 present hook scales the fuel and the electricity output by the same factor.
 The wind factor at 0x18EBCF and the sun factor at 0x18EC53 are in the rate

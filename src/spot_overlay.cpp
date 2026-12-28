@@ -23,6 +23,8 @@ struct State {
     unsigned cell{};
     std::string id, name;
     std::vector<Marker> markers;
+    unsigned count{};
+    std::vector<unsigned> spots;
 };
 State picking, pointing;
 Pick pick;
@@ -129,7 +131,8 @@ void start_spot_overlay(const TsmHost& host) noexcept {
 bool spot_overlay_available() noexcept {
     return available;
 }
-bool begin_pick(const grid::View& model, unsigned cell, std::string_view id, const std::wstring& name) {
+bool begin_pick(const grid::View& model, unsigned cell, std::string_view id, const std::wstring& name,
+                unsigned count) {
     unsigned type = 0;
     while (type < typeCount && id != types[type].id)
         ++type;
@@ -139,7 +142,7 @@ bool begin_pick(const grid::View& model, unsigned cell, std::string_view id, con
     if (markers.empty())
         return false;
     std::lock_guard lock(guard);
-    picking = {model, cell, std::string(id), narrow(name), std::move(markers)};
+    picking = {model, cell, std::string(id), narrow(name), std::move(markers), count, {}};
     pick.start();
     return true;
 }
@@ -188,7 +191,8 @@ void draw_spot_overlay() {
     }
     const bool current = active && module_current(model);
     std::string id;
-    unsigned cell = 0, spot = none;
+    unsigned cell = 0;
+    std::vector<unsigned> spots;
     {
         std::lock_guard lock(guard);
         const bool highlight = hover.frame();
@@ -215,7 +219,10 @@ void draw_spot_overlay() {
                 c.label(at[i].x + 22 * c.s, at[i].y - 10 * c.s, shown.markers[i].label);
         if (!pickMode)
             return;
-        const auto title = shown.name + ": select a spot";
+        const auto title =
+            shown.name + (shown.count == 1 ? " - Select a spot"
+                                           : " - Select spot " + std::to_string(shown.spots.size() + 1) +
+                                                 " of " + std::to_string(shown.count));
         const auto width = c.width(title) + 190 * c.s;
         const ImVec2 min{(c.screen.x - width) / 2, 70 * c.s}, max{min.x + width, min.y + 48 * c.s};
         const ImVec2 buttonMin{max.x - 130 * c.s, min.y + 8 * c.s},
@@ -236,14 +243,24 @@ void draw_spot_overlay() {
         if (inside(buttonMin, buttonMax))
             pick.stop();
         else if (!ownCursor && over < shown.markers.size() && shown.markers[over].bright) {
-            spot = shown.markers[over].spot;
+            auto& marker = picking.markers[over];
+            picking.spots.push_back(marker.spot);
+            marker.bright = false;
+            marker.label += " (selected)";
+            if (picking.spots.size() < picking.count)
+                return;
+            spots = std::move(picking.spots);
             id = shown.id;
             cell = shown.cell;
             pick.stop();
         }
     }
-    if (spot != none && !module_change(model, cell, id, spot))
-        loader->log("MBF connection overlay: change refused at spot %u", spot + 1);
+    if (!spots.empty()) {
+        if (module_change(model, cell, id, static_cast<unsigned>(spots.size()), spots))
+            remember_connection(id);
+        else
+            loader->log("MBF connection overlay: change refused at spot %u", spots.front() + 1);
+    }
 }
 void cancel_spot_overlay(bool disable) noexcept {
     if (disable)

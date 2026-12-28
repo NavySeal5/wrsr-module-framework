@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <mbf/capacity.h>
 #include <mbf/wear.h>
 
 #include <cstddef>
@@ -26,6 +27,9 @@ static_assert(sizeof(MbfProductionValues) == 32);
 static_assert(offsetof(MbfProductionExtension, production) == sizeof(MbfEffectsExtension));
 
 static_assert(MBF_CMAKE_API_VERSION == MBF_API_VERSION);
+static_assert(MBF_CMAKE_CAPACITY_COST_VERSION == MBF_CAPACITY_COST_VERSION);
+static_assert(offsetof(MbfCapacityCostApi, fit) == 0);
+static_assert(offsetof(MbfCapacityCostApi, costPermille) == sizeof(MbfCapacityFitApi));
 static_assert(MBF_API_VERSION == 2u);
 static_assert(std::is_standard_layout_v<MbfApi> && std::is_trivially_copyable_v<MbfApi>);
 static_assert(offsetof(MbfApi, structSize) == 0);

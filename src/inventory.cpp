@@ -31,8 +31,12 @@ bool accepts(const Category& category, const Definition& definition) {
     return category.shared || mod == owner(definition.category) || category.allowed_mods.contains(mod);
 }
 
-Decision evaluate(const std::vector<Requirement>& checks, const Conditions& context) {
+Decision evaluate(const std::vector<Requirement>& checks, const Conditions& context,
+                  CheckMode mode = CheckMode::all) {
     for (const auto& check : checks) {
+        // A consumer supplies live properties only after it links the inventory.
+        if (mode == CheckMode::savedEquipment && check.needsProperty)
+            continue;
         try {
             if (!check.test(context)) {
                 return {Reason::unmet_requirement, check.message};
@@ -182,7 +186,7 @@ Quantities Inventory::quantities(const Catalog& catalog, InstanceId skip) const 
 }
 
 Decision Inventory::preview(const SlotProfile& profile, const Catalog& catalog, const Properties& properties,
-                            std::string_view id, InstanceId replace) const {
+                            std::string_view id, InstanceId replace, CheckMode mode) const {
     const auto* definition = catalog.find(id);
     if (!definition) {
         return {Reason::missing_definition, std::string(id)};
@@ -221,7 +225,7 @@ Decision Inventory::preview(const SlotProfile& profile, const Catalog& catalog, 
     if (check_slots(category->capacity, used, definition->slots) != SlotResult::fits) {
         return {Reason::insufficient_space, definition->category};
     }
-    return evaluate(definition->rules.installation, {properties, quantities(catalog, replace)});
+    return evaluate(definition->rules.installation, {properties, quantities(catalog, replace)}, mode);
 }
 
 Decision Inventory::install(const SlotProfile& profile, const Catalog& catalog, const Properties& properties,

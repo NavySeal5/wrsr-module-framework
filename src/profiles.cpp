@@ -158,7 +158,12 @@ BuildingProfile profile(Reader& reader) {
             result.asset = asset_name(reader);
         else if (field == "type")
             result.type = unsigned_value(reader);
-        else if (field == "baseProduction") {
+        else if (field == "capacityProvider") {
+            result.capacityProvider = text(reader, 21);
+            if (result.capacityProvider.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") !=
+                std::string::npos)
+                reader.error_at(key, "Invalid capacity provider name");
+        } else if (field == "baseProduction") {
             const auto at = reader.position();
             bool exact = false;
             const auto n = reader.number(&exact);
@@ -188,6 +193,8 @@ BuildingProfile profile(Reader& reader) {
     });
     if (result.asset.empty() || result.groups.empty() || result.modules.empty())
         reader.error_at(start, "A profile requires asset, groups and modules");
+    if (!result.capacityProvider.empty() && (result.groups.size() != 1 || result.groups[0].initial))
+        reader.error_at(start, "A capacity provider requires one empty group");
     for (const auto& m : result.modules)
         for (const auto& item : m.replacements)
             if (!equipment.contains(item.equipment))
@@ -306,6 +313,8 @@ std::vector<std::string> check_profiles(const std::vector<BuildingProfile>& prof
                 reject(m.location, "no group has the category " + definition->category);
             if (space != prefix(definition->category))
                 reject(m.location, "equipment and category namespaces differ: " + m.equipment);
+            if (!item.capacityProvider.empty() && definition->slots != 1)
+                reject(m.location, "A capacity provider requires one slot per module");
             if (definition->slots > group->second->capacity)
                 reject(m.location, m.equipment + " does not fit in its group");
             const auto& name = definition->rules.display_name;

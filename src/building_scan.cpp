@@ -21,7 +21,7 @@ template <class Visit> void folders(const fs::path& root, Visit visit) {
             visit(it->path());
     }
 }
-void read(const fs::path& folder, BuildingScan& result) {
+void read(const fs::path& folder, const std::string& asset, BuildingScan& result) {
     const auto file = folder / "mbf.building.jsonc";
     std::error_code error;
     if (!fs::exists(file, error))
@@ -29,12 +29,13 @@ void read(const fs::path& folder, BuildingScan& result) {
     try {
         local::local_path(folder / "building.ini");
         const auto safe = local::local_path(file);
-        const auto building = transformer::read_building(local::utf8(safe), local::read_input(safe));
+        auto building = transformer::read_building(local::utf8(safe), local::read_input(safe));
         for (const auto& cost : building.typeCosts)
             if (cost)
                 resources::request(*cost);
         if (building.defaultCost)
             resources::request(*building.defaultCost);
+        result.buildings.emplace(asset, std::move(building));
         ++result.files;
     } catch (...) {
         ++result.rejected;
@@ -53,7 +54,7 @@ BuildingScan scan_building_costs(std::span<const fs::path> roots) noexcept {
                         std::error_code error;
                         if (transformer::workshop_asset(asset) &&
                             fs::exists(folder / "building.ini", error) && seen.insert(asset).second)
-                            read(folder, result);
+                            read(folder, asset, result);
                     } catch (...) {
                         ++result.rejected;
                     }

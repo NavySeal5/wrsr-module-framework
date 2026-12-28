@@ -38,6 +38,7 @@ struct BuildingProfile {
     std::optional<std::uint32_t> type;
     // Value of mbf:production_rate before the module effects. It applies to both factors.
     double baseProduction = 1;
+    std::string capacityProvider;
     std::vector<ProfileGroup> groups;
     std::vector<ProfileModule> modules;
     std::string location;

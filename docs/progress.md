@@ -1,5 +1,32 @@
 # Development log
 
+## Repository name, 29 December 2026
+
+Use `wrsr-module-framework` for the checkout and the vcpkg package.
+The DLL, INI, CMake targets and service names stay the same. Commit
+`7c6d7d0` contains the 0.5.2 update. The checks below used that revision
+with local changes to the checkout name and UI header location.
+
+- Build. In the new folder, run `cmake --fresh --preset Debug` and
+  `cmake --fresh --preset Release` to replace the old absolute paths.
+  Both runs used `-DBUILD_TESTING=ON`. Debug used `-DBUILD_INTEGRATION=OFF`.
+  Release used `-DBUILD_INTEGRATION=ON`,
+  `-DTESMIO_SDK:PATH=D:/dev/wrsr-vehicle-production-manager/third_party/tesmio`
+  and `-DVUE_SDK:PATH=D:/dev/wrsr-vanilla-ui-extender/include`.
+- Offline. The first `./scripts/verify.ps1` run failed the profile test.
+  `ctest --preset Debug -R '^mbf_profiles_test$' --repeat until-fail:5 --output-on-failure`
+  passed five times. The next `./scripts/verify.ps1` passed all 34 tests.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed all 50 tests,
+  formatting and static analysis on 48 sources. The build used Vehicle
+  Production Manager at `67b64fa` and Vanilla UI Extender at `140b24b`
+  with its header under `include`.
+- Installation. Republic MCP `list_game_processes` and `Get-Process` found
+  no game. `Copy-Item` installed the private DLL. `Get-FileHash` confirmed
+  the original INI and a matching Release DLL with SHA-256
+  `4C9D7E9C50059F51266E5932C8350DD5CEEC5F5F3A1B3002EF7AE2C9DBD84D16`.
+- In game. The [owner checks](save-compatibility.md#owner-checks-in-disposable-republics)
+  remain pending. No game session or Workshop upload ran.
+
 ## Workshop folders, save names and ZIP warning, 29 December 2026
 
 Private Modular Building Framework 0.5.2 at `b920e02` and Heating Rework
@@ -704,7 +731,7 @@ The existing framework API, settings and save formats stay the same.
 
 - Offline. `./scripts/verify.ps1` passed 33 of 33. The first run exposed a test package name shared with another case. The new test now uses a separate name.
 - SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 48 of 48, formatting and static analysis on retry. Ninja could not replace its log on the first attempt.
-- Consumer. In wrsr-water, `./test_dam_modules.ps1` passed with the real dam package, two buildings and the Release framework. `python test_dam_power.py` and `../wrsr-modular-framework/build/Debug/mbf_validate.exe dam-site/9100000345/mbf/manifest.jsonc` passed.
+- Consumer. In wrsr-water, `./test_dam_modules.ps1` passed with the real dam package, two buildings and the Release framework. `python test_dam_power.py` and `../wrsr-module-framework/build/Debug/mbf_validate.exe dam-site/9100000345/mbf/manifest.jsonc` passed.
 - In game. Check different dam layouts, the module windows, orders and reload in a disposable republic.
 
 ## Module windows and connection groups, 26 December 2026

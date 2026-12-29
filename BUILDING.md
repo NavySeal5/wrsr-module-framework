@@ -14,6 +14,8 @@ Run the commands from the Modular Building Framework checkout in PowerShell 7.2 
 
 ## Prepare the workstation once
 
+Clone [Modular Building Framework](https://github.com/NavySeal5/wrsr-module-framework) into `wrsr-module-framework` beside the other mod repositories. Heating Rework and Waterworks use this folder name by default.
+
 Install Git and Visual Studio 2022 with the MSVC x64 C++ tools, a Windows SDK, CMake 3.25 or newer and Ninja. The scripts use vswhere. Use the optional Visual Studio LLVM tools for formatting and static analysis. The initial verification used MSVC 19.38, CMake 3.27.2, Ninja 1.11 and LLVM 16.
 
 Use the existing sibling vcpkg checkout if available. On a new machine with no checkout, run these commands once in the parent directory.

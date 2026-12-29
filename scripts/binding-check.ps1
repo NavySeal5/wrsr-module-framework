@@ -1,5 +1,5 @@
 #requires -Version 7.2
-# Compare the vanilla byte patterns of the order overlay and the native priority with the game file. Read-only.
+# Compare the order overlay, native priority and ZIP save checks with the game file. Read-only.
 # The unit tests use synthetic memory. Only this script finds a wrong byte in the source.
 [CmdletBinding()]
 param([string]$Exe = 'D:\SteamLibrary\steamapps\common\SovietRepublic\SOVIET64.exe')
@@ -25,15 +25,29 @@ foreach ($m in [regex]::Matches($source, 'constexpr Byte (\w+)\[\]\{([^}]*)\}'))
 }
 $checks = [regex]::Matches($source, 'matches\(0x([0-9a-f]+), (\w+)\)')
 if ($checks.Count -eq 0 -or $checks.Count -ne $patterns.Count) { throw 'Cannot read the patterns from the source.' }
+$inventory = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/native_inventory.cpp')
+$flag = [regex]::Match($inventory, 'constexpr size_t zipFlag = 0x([0-9a-f]+);')
+$zip = [regex]::Match($inventory, 'constexpr Byte check\[\]\{([^}]*)\};\s+for \(auto rva : \{([^}]*)\}\)')
+if (!$flag.Success -or !$zip.Success) { throw 'Cannot read the ZIP flag checks from the source.' }
+$patterns.zip = [byte[]]([regex]::Matches($zip.Groups[1].Value, '0x[0-9a-f]+') |
+    ForEach-Object { [Convert]::ToByte($_.Value, 16) })
+if ($patterns.zip.Length -ne 7 -or
+    [BitConverter]::ToUInt32($patterns.zip, 2) -ne [Convert]::ToUInt32($flag.Groups[1].Value, 16)) {
+    throw 'The ZIP flag offset differs from the native field check.'
+}
+$sites = [regex]::Matches($zip.Groups[2].Value, '0x([0-9a-f]+)U')
+if ($sites.Count -ne 2) { throw 'Expected two ZIP flag checks.' }
+$targets = foreach ($m in $checks) { @{ offset = $m.Groups[1].Value; name = $m.Groups[2].Value } }
+$targets += foreach ($m in $sites) { @{ offset = $m.Groups[1].Value; name = 'zip' } }
 $failed = 0
-foreach ($m in $checks) {
-    $rva = [Convert]::ToInt32($m.Groups[1].Value, 16)
-    $want = $patterns[$m.Groups[2].Value]
+foreach ($target in $targets) {
+    $rva = [Convert]::ToInt32($target.offset, 16)
+    $want = $patterns[$target.name]
     $s = $sections | Where-Object { $rva -ge $_.rva -and $rva + $want.Length -le $_.rva + $_.size }
-    if (!$s) { throw "RVA $($m.Groups[1].Value) is not in the file." }
+    if (!$s) { throw "RVA $($target.offset) is not in the file." }
     $at = $rva - $s.rva + $s.file
     $same = [Convert]::ToHexString($data, $at, $want.Length) -eq [Convert]::ToHexString($want)
     if (!$same) { $failed++ }
-    '{0} {1} {2}' -f $m.Groups[1].Value, $m.Groups[2].Value, ($same ? 'match' : 'DIFFERENT')
+    '{0} {1} {2}' -f $target.offset, $target.name, ($same ? 'match' : 'DIFFERENT')
 }
 if ($failed) { throw "$failed patterns are different from the game file." }

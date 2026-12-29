@@ -7,6 +7,7 @@
 #include "search_input.hpp"
 #include <atomic>
 #include <backends/imgui_impl_dx11.h>
+#include <cfloat>
 #include <d3d11.h>
 #include <imgui.h>
 #include <stdexcept>
@@ -15,6 +16,49 @@
 #include <wrl/client.h>
 
 namespace mbf::native {
+namespace {
+// 0 is idle. 1 waits for the first focused frame. Other values are expiry times.
+std::atomic_uint64_t zipUntil{};
+bool display_ready(const TsmHost& host);
+} // namespace
+void queue_zip_warning() noexcept {
+    zipUntil = 1;
+}
+void clear_zip_warning() noexcept {
+    zipUntil = 0;
+}
+bool ui::draw_zip_warning(uint64_t now) {
+    auto until = zipUntil.load();
+    if (!until)
+        return false;
+    if (until == 1) {
+        if (!zipUntil.compare_exchange_strong(until, now + 15000))
+            return false;
+    } else if (now >= until) {
+        zipUntil.compare_exchange_strong(until, 0);
+        return false;
+    }
+    // A foreground draw list creates no window and takes no keyboard or mouse input.
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const auto scale = std::clamp(screen.y / 900.F, 1.F, 2.F);
+    auto* font = ImGui::GetFont();
+    auto* list = ImGui::GetForegroundDrawList();
+    constexpr auto title = "ZIP saves omit module data";
+    constexpr auto text = "Use Save As. Turn off ZIP compression and save to a new folder.";
+    const auto width = std::max(1.F, std::min(screen.x - 56 * scale, 490 * scale));
+    const auto heading = font->CalcTextSizeA(18 * scale, FLT_MAX, width, title);
+    const auto body = font->CalcTextSizeA(16 * scale, FLT_MAX, width, text);
+    const float x = (screen.x - width) / 2, y = 52 * scale;
+    const ImVec2 top{x - 16 * scale, y - 12 * scale};
+    const ImVec2 bottom{x + width + 16 * scale, y + heading.y + body.y + 18 * scale};
+    list->AddRectFilled(top, bottom, IM_COL32(42, 34, 30, 246), 4 * scale);
+    list->AddRectFilled(top, {top.x + 5 * scale, bottom.y}, IM_COL32(251, 166, 69, 255));
+    list->AddText(font, 18 * scale, {x, y}, IM_COL32(255, 193, 110, 255), title, nullptr, width);
+    list->AddText(font, 16 * scale, {x, y + heading.y + 6 * scale}, IM_COL32(255, 247, 237, 255), text,
+                  nullptr, width);
+    return true;
+}
+
 void ui::SearchInput::read(Byte* keys, bool editing) {
     std::lock_guard lock(guard);
     if (!editing) {
@@ -109,6 +153,10 @@ void refresh(void* input, HWND hwnd, void* timer) {
     reinterpret_cast<Refresh>(previousInput)(input, hwnd, timer);
     if (input != loader->exeBase + 0xa9ec50)
         return;
+    if (zipUntil == 1 && !display_ready(*loader)) {
+        clear_zip_warning();
+        loader->log("ModularFramework cannot display the ZIP warning. Check the overlay bindings.");
+    }
     retry_inventory(GetTickCount64());
     service_transformers();
     service_installation(GetTickCount64());
@@ -202,6 +250,7 @@ struct Graphics {
             draw_spot_overlay();
             covered = covered || spot_overlay_cursor();
         }
+        ui::draw_zip_warning(GetTickCount64());
         CURSORINFO system{sizeof(system)};
         ui::draw_pointer(covered, GetCursorInfo(&system) && !(system.flags & CURSOR_SHOWING));
         ImGui::Render();
@@ -214,7 +263,7 @@ struct Graphics {
     }
 };
 void display(void* device) {
-    if (installer_open() || spot_overlay_active()) {
+    if (installer_open() || spot_overlay_active() || zipUntil != 0) {
         auto* prior = ImGui::GetCurrentContext();
         try {
             static Graphics graphics;
@@ -222,6 +271,7 @@ void display(void* device) {
             graphics.frame(*chain);
         } catch (...) {
             failed = true;
+            clear_zip_warning();
             close_installer();
             cancel_spot_overlay(true);
             loader->log("ModularFramework installer rendering failed");
@@ -297,6 +347,11 @@ bool bind(const TsmHost& host) {
                  previousInput);
     return original == previous;
 }
+bool display_ready(const TsmHost& host) {
+    // Bind after startup. A warning must not reset an open window's input.
+    static const bool ready = bind(host);
+    return ready && !failed;
+}
 } // namespace
 bool attach_input(const TsmHost& host) {
     static const bool ready = bind_input(host);
@@ -304,9 +359,7 @@ bool attach_input(const TsmHost& host) {
 }
 bool attach_overlay(const TsmHost& host) {
     mouse.reset();
-    // Wait for the first window request so all startup display callbacks are installed.
-    static const bool ready = bind(host);
-    if (!ready || failed) {
+    if (!display_ready(host)) {
         host.log("ModularFramework standalone installer unavailable. Check display and input bindings.");
         return false;
     }

@@ -8,7 +8,8 @@ It does not read the Heating Rework inventory, change equipment or write save da
 With the game closed, copy build/Release/ModularFramework.dll to the game's tesmioloader/plugins folder.
 Keep the existing ModularFramework.ini. For a new installation, use the INI in the build folder.
 The default for ModulesProbe is 1. To disable only the test, put ModulesProbe=0 under [ModularFramework] and restart.
-To remove the hook from the installation, close the game and restore the previous framework DLL.
+To remove the hook, [rebuild and verify the DLL](../BUILDING.md#commands) from a compatible revision without the hook.
+Close the game and replace only the DLL.
 Do not remove the service while a dependent mod needs it.
 
 ## Owner checks

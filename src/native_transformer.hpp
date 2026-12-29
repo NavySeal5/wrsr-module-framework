@@ -11,6 +11,9 @@ bool supports_transformers(std::string_view) noexcept;
 // 'families' has one bit for each connection family that permits installation.
 void start_transformers(const TsmHost&, bool, uint32_t families);
 void reset_transformers() noexcept;
+// Restore the orders first. A mismatch blocks the inventory and keeps the native ports intact.
+std::string capture_ports(const grid::Anchors&, const grid::Others&);
+void restore_ports(std::string_view, const grid::Anchors&, const grid::Others&);
 void service_transformers() noexcept;
 std::shared_ptr<const grid::View> transformer_view(const grid::Site&, uint32_t, const Byte*);
 bool module_current(const grid::View&);

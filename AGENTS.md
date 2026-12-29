@@ -7,5 +7,6 @@ Use ASD STE 100. Read the local WRSR modding guidelines before changes to the ga
 - Update the public header and CMake version together. Check the consumer after interface changes. Record the revisions of both repositories and the test result.
 - Agents cannot start the game. The owner runs tests in disposable republics. Document pending native checks. Use no player data in fixtures.
 - After each new game plugin DLL build, check whether the game is running. If the game is closed, try to install the verified DLL automatically. Preserve the installed settings and verify the installed hash. If the game is running, leave the installation unchanged and report the pending update.
+- Do not make DLL backups. If you need an earlier version, rebuild and verify the DLL from that source revision.
 - Keep development private. Obtain explicit owner authorization before publication. Review checkpoints allow independent work to continue.
 - Update the progress log when a task changes the interface, verification status, unresolved issues or next action.

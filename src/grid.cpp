@@ -108,6 +108,7 @@ Profile& profile_of(std::string_view asset) {
 std::map<Site, Store> stores;
 uint64_t clockId{};
 Block failure{};
+bool (*currentAnchor)(std::string_view){};
 Deposit deposit{};
 Deposit depositCheck{};
 WasteOff wasteOff{};
@@ -163,18 +164,41 @@ void check(bool valid) {
     if (!valid)
         throw std::invalid_argument("Invalid module grid");
 }
-std::optional<unsigned> saved_cell(const Installed& item) {
+// The grid uses absolute cells in memory. New saves use a zero-based offset in the
+// saved category. Unmarked settings are absolute cells from older saves.
+constexpr std::string_view slotPrefix = "slot1:";
+std::optional<unsigned> saved_cell(std::string_view text) {
     unsigned n{};
-    const auto* end = item.settings.data() + item.settings.size();
-    auto r = std::from_chars(item.settings.data(), end, n);
+    const auto* end = text.data() + text.size();
+    auto r = std::from_chars(text.data(), end, n);
     if (r.ec != std::errc{} || r.ptr != end)
         return std::nullopt;
     return n;
 }
 unsigned position(const Installed& item) {
-    const auto n = saved_cell(item);
+    const auto n = saved_cell(item.settings);
     check(n.has_value());
     return *n;
+}
+const Range* find_range(const Profile& p, const std::string& category) {
+    for (const auto& g : p.groups)
+        if (g.id == category)
+            return &g;
+    return nullptr;
+}
+std::optional<unsigned> resolve_cell(const Profile& p, const Installed& item, bool required = true) {
+    const std::string_view text(item.settings);
+    if (!text.starts_with(slotPrefix))
+        return required ? std::optional{position(item)} : saved_cell(text);
+    const auto offset = saved_cell(text.substr(slotPrefix.size()));
+    if (!offset || *offset >= 128 || item.slots > 128 - *offset) {
+        check(!required);
+        return std::nullopt;
+    }
+    const auto* group = find_range(p, item.category);
+    if (!group || *offset >= group->size || item.slots > group->size - *offset)
+        return std::nullopt;
+    return group->first + *offset;
 }
 unsigned capacity_at(const Profile& p, const Site& site) {
     if (!p.capacity)
@@ -201,12 +225,13 @@ void select_capacity(const Profile& p, Store& store, unsigned count) {
             dormant.push_back(std::move(item));
             continue;
         }
-        const auto cell = position(item);
-        if (cell >= count && cell < p.groups.front().size)
+        const auto cell = resolve_cell(p, item);
+        if (cell && *cell >= count && *cell < p.groups.front().size)
             outside.push_back(std::move(item));
-        else if (cell < count && add(p, validation, item.id, cell))
+        else if (cell && *cell < count && add(p, validation, item.id, *cell)) {
+            item.settings = std::to_string(*cell);
             active.push_back(std::move(item));
-        else
+        } else
             dormant.push_back(std::move(item));
     }
     store.inventory = Inventory(std::move(active), store.inventory.last_serial());
@@ -223,6 +248,9 @@ bool accepted_at(const Profile& p, const Site& site, const std::string& id) {
     return !p.accepts || p.accepts(site.asset.c_str(), site.x, site.z, id.c_str()) == 1;
 }
 bool order_fits(const Installation& ticket) {
+    // Let the game finish an active order even if its slot has gone.
+    if (ticket.unavailable)
+        return true;
     const auto& p = profile_of(ticket.site.asset);
     return ticket.slot < capacity_at(p, ticket.site) && accepted_at(p, ticket.site, ticket.module);
 }
@@ -255,9 +283,8 @@ bool fits(const Inventory& inv, const Range& g, unsigned cell, unsigned slots) {
     return true;
 }
 const Range& range(const Profile& p, const std::string& category) {
-    for (const auto& g : p.groups)
-        if (g.id == category)
-            return g;
+    if (const auto* group = find_range(p, category))
+        return *group;
     throw std::invalid_argument("Unknown module category");
 }
 bool add(const Profile& p, Inventory& inv, const std::string& id, unsigned cell) {
@@ -313,11 +340,9 @@ bool covers(const Shown& shown, unsigned cell, unsigned slots) {
 Shown placeholders(const Profile& p, const Inventory& inv, const std::vector<Installed>& dormant) {
     Shown result;
     for (const auto& item : dormant) {
-        const auto cell = saved_cell(item);
-        const auto group = std::find_if(p.groups.begin(), p.groups.end(),
-                                        [&](const Range& g) { return g.id == item.category; });
-        if (cell && group != p.groups.end() && fits(inv, *group, *cell, item.slots) &&
-            !covers(result, *cell, item.slots))
+        const auto cell = resolve_cell(p, item, false);
+        const auto* group = find_range(p, item.category);
+        if (cell && group && fits(inv, *group, *cell, item.slots) && !covers(result, *cell, item.slots))
             result.emplace_back(&item, *cell);
     }
     return result;
@@ -517,6 +542,8 @@ uint32_t counts(const char* asset, double x, double z, uint32_t* output, uint32_
         const auto it = stores.find({asset, static_cast<float>(x), static_cast<float>(z)});
         if (it == stores.end() || it->second.foreign)
             return MBF_NOT_FOUND;
+        if (currentAnchor && !it->second.anchor.empty() && !currentAnchor(it->second.anchor))
+            return MBF_STALE;
         refresh_capacity(p, it->first, it->second);
         const auto& inv = it->second.inventory;
         for (uint32_t i = 0; i < count; ++i)
@@ -646,7 +673,7 @@ Taken order_cells(const Site& site, const Profile& p, bool swaps = false) {
     const auto it = orders.find(site);
     if (it != orders.end())
         for (const auto& t : it->second)
-            if (!swaps || !t.replaces.empty())
+            if (!t.unavailable && (!swaps || !t.replaces.empty()))
                 result.emplace_back(t.slot, reach(p, t));
     return result;
 }
@@ -664,6 +691,8 @@ Taken waiting_cells(const Site& site, const Profile& p, size_t from = 0) {
 // A paid replacement also has the fallback of a paid order.
 void forecast(const Profile& p, Inventory& inv, const std::vector<Installed>& dormant, const Installation& t,
               const Taken& taken = {}) {
+    if (t.unavailable)
+        return;
     if (t.replaces.empty() ||
         (!exchange(p, inv, t.replaces, t.module, t.slot) && t.phase != InstallPhase::queued))
         place(p, inv, dormant, t.module, t.slot, taken);
@@ -1385,7 +1414,8 @@ std::vector<Queued> queue_of(const Site& site, std::vector<Installation>* connec
                     entry.name = type.label;
         } else {
             // The order slot is a cell index. A large module covers the cells that follow.
-            entry.slot = static_cast<int>(t.slot);
+            if (!t.unavailable)
+                entry.slot = static_cast<int>(t.slot);
             if (found != profiles.end()) {
                 if (const auto* def = found->second.catalog.find(t.module))
                     entry.slots = def->slots;
@@ -1770,8 +1800,9 @@ bool activate(const Installation& ticket) {
         if (!matches(ticket) || ticket.phase != InstallPhase::complete)
             return false;
         auto& store = stores.at(ticket.site);
-        // The module of a paid order is missing. Keep the order until the module returns.
-        if (!blocked() && (store.foreign || !profile_of(ticket.site.asset).catalog.find(ticket.module))) {
+        // Keep a paid order until both its module and its original slot return.
+        if (!blocked() && (ticket.unavailable || store.foreign ||
+                           !profile_of(ticket.site.asset).catalog.find(ticket.module))) {
             parked.push_back(ticket);
             const auto site = parked.back().site;
             const auto generation = parked.back().generation;
@@ -1864,14 +1895,40 @@ Inventory merged(const Inventory& active, const std::vector<Installed>& dormant,
         records.push_back(item);
         last = std::max(last, item.serial);
     }
+    // Keep an unknown record intact if its original group or cell cannot be identified.
+    if (p)
+        for (auto& item : records) {
+            const auto* group = find_range(*p, item.category);
+            const auto cell = saved_cell(item.settings);
+            if (group && cell && *cell >= group->first && *cell < group->first + group->size &&
+                item.slots <= group->first + group->size - *cell)
+                item.settings = std::string(slotPrefix) + std::to_string(*cell - group->first);
+        }
     // Serials give the order of installation.
     if (!dormant.empty())
         std::sort(records.begin(), records.end(),
                   [](const Installed& a, const Installed& b) { return a.serial < b.serial; });
     return Inventory(std::move(records), last);
 }
+Installation::SavedSlot target(const Installation& t) {
+    if (t.unavailable)
+        return *t.unavailable;
+    const auto found = lookup(t.site.asset);
+    if (found != profiles.end()) {
+        const auto& p = found->second;
+        if (const auto* def = p.catalog.find(t.module)) {
+            const auto& group = range(p, def->category);
+            if (t.slot >= group.first && t.slot < group.first + group.size &&
+                def->slots <= group.first + group.size - t.slot)
+                return {group.id, t.slot - group.first, def->slots};
+        }
+    }
+    // No reliable mapping for this legacy order. Retain the absolute cell.
+    return {"-", t.slot, 0};
+}
 } // namespace
-std::string capture(const Anchors& live, const Others& others) {
+std::string capture(const Anchors& live, const Others& others,
+                    const std::map<std::string, std::string>& saved) {
     std::lock_guard lock(guard);
     check(!blocked());
     save::Inventories output;
@@ -1891,10 +1948,11 @@ std::string capture(const Anchors& live, const Others& others) {
         if (store.foreign && it != others.end() && it->second == key)
             check(output.emplace(store.anchor, merged(store.inventory, store.dormant, nullptr)).second);
     }
-    auto encoded = save::encode_equipment(output);
+    const auto disk = [&](const std::string& key) -> const std::string& {
+        return saved.empty() ? key : saved.at(key);
+    };
     std::string rows;
     std::vector<const Installation*> kept;
-    bool replacing = false;
     const auto select = [&](const Installation& t) {
         const auto active = live.find(t.site);
         const auto other = others.find(t.anchor);
@@ -1902,7 +1960,6 @@ std::string capture(const Anchors& live, const Others& others) {
                                             (other != others.end() && other->second == t.site)))
             return;
         check(t.anchor.find('\n') == std::string::npos);
-        replacing = replacing || !t.replaces.empty();
         kept.push_back(&t);
     };
     // The live queue goes first, in queue order, so that it stays the live queue after a load.
@@ -1911,22 +1968,36 @@ std::string capture(const Anchors& live, const Others& others) {
             select(t);
     for (const auto& t : parked)
         select(t);
+    if (!saved.empty()) {
+        save::Inventories translated;
+        for (auto& [key, inventory] : output)
+            check(translated.emplace(disk(key), std::move(inventory)).second);
+        output.swap(translated);
+    }
+    auto encoded = save::encode_equipment(output);
     if (kept.empty())
         return encoded;
-    // Only a save with a replacement order needs the field of the old module.
+    // MBFI4 stores the category, the offset in that category and the width of the ordered module.
     for (const auto* t : kept) {
-        rows += std::to_string(static_cast<unsigned>(t->phase)) + " " + std::to_string(t->slot) + " " +
-                std::to_string(t->type) + " " + t->module + " ";
-        if (replacing)
-            rows += (t->replaces.empty() ? "-" : t->replaces) + " ";
-        rows += encode_recipe(t->recipe) + " " + t->anchor + "\n";
+        const auto cell = target(*t);
+        rows += std::to_string(static_cast<unsigned>(t->phase)) + " " + std::to_string(cell.offset) + " " +
+                std::to_string(t->type) + " " + t->module + " " + (t->replaces.empty() ? "-" : t->replaces) +
+                " " + cell.category + " " + std::to_string(cell.width) + " " + encode_recipe(t->recipe) +
+                " " + disk(t->anchor) + "\n";
     }
-    return (replacing ? "MBFI3 " : "MBFI2 ") + std::to_string(kept.size()) + "\n" + rows + encoded;
+    return "MBFI4 " + std::to_string(kept.size()) + "\n" + rows + encoded;
 }
-void restore(std::string_view payload, const Anchors& live, const Others& others) {
+void restore(std::string_view payload, const Anchors& live, const Others& others,
+             const std::map<std::string, std::string>& remap) {
+    const auto mapped = [&](const std::string& anchor) -> const std::string& {
+        const auto it = remap.find(anchor);
+        check(remap.empty() || it != remap.end());
+        return it == remap.end() ? anchor : it->second;
+    };
     std::vector<Installation> rows;
-    bool legacy = payload.starts_with("MBFI1 ");
-    const bool replacing = payload.starts_with("MBFI3 ");
+    const bool legacy = payload.starts_with("MBFI1 ");
+    const bool relative = payload.starts_with("MBFI4 ");
+    const bool replacing = relative || payload.starts_with("MBFI3 ");
     if (legacy || replacing || payload.starts_with("MBFI2 ")) {
         payload.remove_prefix(6);
         auto field = [&](char separator) {
@@ -1961,21 +2032,45 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
                 old.clear();
             else
                 check(identifier(old.c_str()) == old && old != module);
+            std::optional<Installation::SavedSlot> targetSlot;
+            if (relative) {
+                std::string category(field(' '));
+                const auto width = number(' ');
+                if (category == "-")
+                    check(!width);
+                else {
+                    check(identifier(category.c_str()) == category && slot < 128 && width &&
+                          width <= 128 - slot);
+                    targetSlot = Installation::SavedSlot{std::move(category), slot, width};
+                }
+            }
             auto recipe = parse_recipe(legacy ? "workdays:2,steel:0.2" : field(' '));
             std::string anchor(field('\n'));
             check(identifier(module.c_str()) == module);
-            const auto found = sites.find(anchor);
-            const auto other = found == sites.end() ? others.find(anchor) : others.end();
+            const auto found = sites.find(mapped(anchor));
+            const auto other = found == sites.end() ? others.find(mapped(anchor)) : others.end();
             check(found != sites.end() || other != others.end());
             const auto& site = found != sites.end() ? found->second : other->second;
             check(!legacy || base_asset(site.asset) == "heating_plant_small");
             rows.push_back(
                 {site, anchor, slot, static_cast<InstallPhase>(phase), 0, type, module, std::move(recipe)});
             rows.back().replaces = std::move(old);
+            rows.back().unavailable = std::move(targetSlot);
             rows.back().savedEarlier = positions[site]++;
         }
     }
     auto saved = save::decode_equipment(payload);
+    if (!remap.empty()) {
+        // An order must have an inventory at the original anchor. Reject a many-to-one mapping.
+        for (auto& row : rows) {
+            check(saved.contains(row.anchor));
+            row.anchor = mapped(row.anchor);
+        }
+        save::Inventories renamed;
+        for (auto& [anchor, inventory] : saved)
+            check(renamed.emplace(mapped(anchor), std::move(inventory)).second);
+        saved.swap(renamed);
+    }
     std::lock_guard lock(guard);
     std::map<Site, Store> staged;
     for (const auto& [key, anchor] : live) {
@@ -2003,18 +2098,18 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
         for (size_t i = 0; i < records.size(); ++i) {
             if (!known(records[i]))
                 unknown.push_back(records[i]);
-            else if (const auto cell = position(records[i]); add(p, validation, records[i].id, cell))
+            else if (const auto cell = resolve_cell(p, records[i]);
+                     cell && add(p, validation, records[i].id, *cell))
                 cells[i] = cell;
         }
-        // A new group size can move the other known records.
+        // Only a legacy absolute cell can move. A missing relative slot stays dormant.
         std::vector<Installed> active, dormant;
         for (size_t i = 0; i < records.size(); ++i) {
             auto item = records[i];
-            if (!cells[i] && known(item)) {
+            if (!cells[i] && !item.settings.starts_with(slotPrefix) && known(item))
                 cells[i] = place(p, validation, unknown, item.id);
-                if (cells[i])
-                    item.settings = std::to_string(*cells[i]);
-            }
+            if (cells[i])
+                item.settings = std::to_string(*cells[i]);
             (cells[i] ? active : dormant).push_back(std::move(item));
         }
         Store store{Inventory(std::move(active), it->second.last_serial()), ++clockId, 0, {}, anchor};
@@ -2061,6 +2156,17 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
                 check(accepts(*p, t.site.asset, t.type));
                 part = find_part(*p, t.module);
             }
+            // A paid order must never change category, width or target on a profile update.
+            if (part && t.unavailable) {
+                const auto& targetSlot = *t.unavailable;
+                const auto* def = p->catalog.find(t.module);
+                const auto* group = find_range(*p, targetSlot.category);
+                if (!group || !def || def->category != targetSlot.category ||
+                    def->slots != targetSlot.width || targetSlot.offset + targetSlot.width > group->size)
+                    part = nullptr;
+                else
+                    t.slot = group->first + targetSlot.offset;
+            }
             const auto queue = restored.find(t.site);
             const bool free = available && (phase == InstallPhase::queued || queue == restored.end());
             std::optional<unsigned> cell;
@@ -2070,11 +2176,21 @@ void restore(std::string_view payload, const Anchors& live, const Others& others
                     for (const auto& other : queue->second)
                         forecast(*p, trial, store.dormant, other);
                 const auto* old = t.replaces.empty() ? nullptr : record_at(trial, t.slot, t.replaces);
-                if (phase != InstallPhase::queued ||
-                    trial
-                        .preview(p->slots, p->choices, store.properties, t.module, old ? old->serial : 0,
-                                 CheckMode::savedEquipment)
-                        .allowed()) {
+                if (t.unavailable) {
+                    // A returning module can occupy the space for a wider replacement.
+                    // Check the whole target before any legacy fallback can choose a free cell.
+                    auto exact = trial;
+                    if (t.replaces.empty() ? add(*p, exact, t.module, t.slot)
+                                           : exchange(*p, exact, t.replaces, t.module, t.slot))
+                        t.unavailable.reset();
+                    else
+                        part = nullptr;
+                }
+                if (part && (phase != InstallPhase::queued ||
+                             trial
+                                 .preview(p->slots, p->choices, store.properties, t.module,
+                                          old ? old->serial : 0, CheckMode::savedEquipment)
+                                 .allowed())) {
                     // A replacement keeps its cell. A started one always stays.
                     if (!t.replaces.empty()) {
                         if (phase != InstallPhase::queued || exchanged(*p, store.properties, trial, t))
@@ -2135,6 +2251,10 @@ Inactive inactive() {
         result.owners += (result.owners.empty() ? "" : " ") + name;
     }
     return result;
+}
+void set_anchor_check(bool (*current)(std::string_view)) {
+    std::lock_guard lock(guard);
+    currentAnchor = current;
 }
 bool usable() {
     std::lock_guard lock(guard);

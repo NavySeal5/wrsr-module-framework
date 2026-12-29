@@ -1,6 +1,7 @@
 #include "native_transformer.hpp"
 #include "connection_orders.hpp"
 #include "mirrored_asset.hpp"
+#include "port_manifest.hpp"
 #include "resource_requests.hpp"
 #include "terrain_import.hpp"
 #include <tesmio_api.h>
@@ -15,6 +16,7 @@
 #include <windows.h>
 
 namespace mbf::native {
+Byte* tracked_building(std::string_view);
 std::string building_anchor(const Byte*, std::string_view, uint32_t);
 uintptr_t removal_building(const grid::Site&, uint32_t, std::string_view);
 namespace {
@@ -218,8 +220,8 @@ void log_tool(const Byte* b) {
                 std::bit_cast<void*>(tool.object), std::bit_cast<void*>(tool.building), b);
 }
 // 'working' permits a construction job of an order. Ports do not change then.
-Snapshot inspect(const Byte* b, unsigned type, std::string_view expectedAsset, const Building& definition,
-                 bool working = false) {
+Snapshot inspect_ports(const Byte* b, unsigned type, std::string_view expectedAsset,
+                       const Building& definition, bool working) {
     const auto* def = read<const Byte*>(b, 0x318);
     auto name = read<std::array<char, 64>>(def, 0);
     if (std::string_view(name.data(), strnlen(name.data(), name.size())) != expectedAsset ||
@@ -280,6 +282,11 @@ Snapshot inspect(const Byte* b, unsigned type, std::string_view expectedAsset, c
     }
     if (!out.slots.valid())
         throw std::runtime_error("port conflicts with configured connection spots");
+    return out;
+}
+Snapshot inspect(const Byte* b, unsigned type, std::string_view expectedAsset, const Building& definition,
+                 bool working = false) {
+    auto out = inspect_ports(b, type, expectedAsset, definition, working);
     const auto net = network(b);
     const bool busy = connection_tool().building == std::bit_cast<Address>(b);
     out.slots.toolBusy = busy;
@@ -647,21 +654,63 @@ void marker_points(Entry& e, const Building& definition) {
         e.ground.push_back(ground);
     }
 }
-// The connection orders of a building as cells, spots and types of this definition.
-std::vector<Waiting> waiting(const std::vector<grid::Installation>& orders, const Building& definition) {
-    std::vector<Waiting> out;
-    for (const auto& order : orders) {
-        Waiting w{order.slot, none, 0};
-        while (w.type < typeCount && order.module != types[w.type].id)
-            ++w.type;
-        for (unsigned p = 0; p < definition.spots.size(); ++p)
-            if (definition.spots[p].id == order.spot)
-                w.spot = p;
-        out.push_back(w);
+// Only use a key from the current scan. Check the live building and its anchor.
+void collect_ports(PortManifest& manifest, const grid::Site& site, const std::string& anchor) {
+    auto orders = connections::queued(site);
+    std::erase_if(orders, [&](const auto& order) { return order.anchor != anchor; });
+    const auto* definition = find_definition(site.asset);
+    if (!definition) {
+        if (!orders.empty())
+            throw std::runtime_error("connection order without a building definition");
+        return;
     }
-    return out;
+    const auto* b = tracked_building(anchor);
+    if (!b || read<float>(b, 0x604) != 1)
+        throw std::runtime_error("connection building unavailable");
+    const auto* def = read<const Byte*>(b, 0x318);
+    const auto type = read<uint32_t>(def, 0x368);
+    const auto name = read<std::array<char, 64>>(def, 0);
+    if (site.asset != std::string_view(name.data(), strnlen(name.data(), name.size())) ||
+        building_anchor(b, site.asset, type) != anchor)
+        throw std::runtime_error("connection building changed during the scan");
+    if (orders.empty() &&
+        read<Range>(b, 0xa10).count(sizeof(Port)) == read<Range>(def, 0x300).count(sizeof(Port)))
+        return;
+    for (const auto& order : orders)
+        if (order.type != type)
+            throw std::runtime_error("connection order building type changed");
+    const auto snapshot = inspect_ports(b, type, site.asset, *definition, true);
+    const auto& ports = snapshot.slots;
+    if (std::find(ports.occupied.begin(), ports.occupied.end(), true) != ports.occupied.end()) {
+        const auto net = network(b);
+        for (size_t i = ports.base; i < net.ports.size(); ++i) {
+            const auto& port = net.ports[i];
+            if (port.wired() && (!port.segmentReadable || !port.links ||
+                                 std::none_of(port.links->begin(), port.links->end(), [&](const auto& link) {
+                                     return link.building == std::bit_cast<Address>(b) &&
+                                            link.index == static_cast<int32_t>(i);
+                                 })))
+                throw std::runtime_error("invalid network link on a saved connection");
+        }
+    }
+    manifest.add(anchor, *definition, ports, orders);
+}
+PortManifest port_manifest(const grid::Anchors& live, const grid::Others& others) {
+    std::lock_guard lock(guard);
+    PortManifest manifest;
+    for (const auto& [site, anchor] : live)
+        collect_ports(manifest, site, anchor);
+    for (const auto& [anchor, site] : others)
+        collect_ports(manifest, site, anchor);
+    return manifest;
 }
 } // namespace
+std::string capture_ports(const grid::Anchors& live, const grid::Others& others) {
+    return port_manifest(live, others).encode();
+}
+void restore_ports(std::string_view saved, const grid::Anchors& live, const grid::Others& others) {
+    port_manifest(live, others).verify(saved);
+}
 void cache_buildings(std::map<std::string, transformer::Building>&& buildings) {
     std::lock_guard lock(files);
     for (auto& [asset, building] : buildings)
@@ -743,7 +792,7 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
     std::lock_guard lock(guard);
     v->blocked = true;
     v->reason = grid::Block::unavailable;
-    if (!ready || !definition)
+    if (!ready || !definition || !grid::usable())
         return v;
     v->reason = grid::Block::building;
     try {
@@ -870,7 +919,7 @@ bool module_current(const grid::View& v) {
         return grid::current(v);
     std::lock_guard lock(guard);
     auto it = entries.find(v.site);
-    return ready && !pending && it != entries.end() && it->second.revision == v.revision &&
+    return ready && grid::usable() && !pending && it != entries.end() && it->second.revision == v.revision &&
            it->second.paid == construction_requested();
 }
 std::vector<Marker> spot_markers(const grid::View& v, unsigned cell, unsigned type) {
@@ -962,7 +1011,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
     std::lock_guard lock(guard);
     auto it = entries.find(v.site);
     bool add = !id.empty();
-    if (!ready || !definition || pending || v.blocked || it == entries.end() ||
+    if (!ready || !definition || !grid::usable() || pending || v.blocked || it == entries.end() ||
         it->second.revision != v.revision || it->second.paid != construction_requested())
         return false;
     auto& e = it->second;
@@ -1022,7 +1071,7 @@ void service_transformers() noexcept {
     auto request = std::move(*pending);
     pending.reset();
     auto it = entries.find(request.site);
-    if (!ready || it == entries.end() || it->second.revision != request.revision ||
+    if (!ready || !grid::usable() || it == entries.end() || it->second.revision != request.revision ||
         grid::queue_size(request.site) != 0)
         return;
     auto& e = it->second;
@@ -1099,7 +1148,7 @@ void service_transformers() noexcept {
 }
 void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
     std::lock_guard lock(guard);
-    if (!ready || pending)
+    if (!ready || !grid::usable() || pending)
         return;
     bool writing = false;
     try {

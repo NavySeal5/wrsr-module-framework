@@ -1,4 +1,5 @@
 #include "save_transaction.hpp"
+#include "save_file_io.hpp"
 #include <set>
 #include <stdexcept>
 #include <system_error>
@@ -40,6 +41,7 @@ struct File {
     HANDLE value;
 };
 
+} // namespace
 void write_new(const fs::path& path, std::string_view bytes) {
     File file(path, true);
     DWORD actual{};
@@ -70,6 +72,7 @@ std::string read_file(const fs::path& path) {
     return bytes;
 }
 
+namespace {
 fs::path location(const fs::path& dir, const std::string& owner, bool temporary) {
     return dir / (owner + (temporary ? ".dat.tmp" : ".dat"));
 }

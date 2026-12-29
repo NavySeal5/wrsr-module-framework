@@ -40,7 +40,12 @@ void log_line(const char* format, ...) {
 }
 const MbfApi* published = nullptr;
 const MbfSaveApi* saveApi{};
+const MbfSaveApi* asciiApi{};
 int publish(const char* name, unsigned version, const void* table) {
+    if (!std::strcmp(name, MBF_SAVE_SERVICE_NAME) && version == MBF_SAVE_ASCII_VERSION) {
+        asciiApi = static_cast<const MbfSaveApi*>(table);
+        return 1;
+    }
     if (!std::strcmp(name, MBF_SAVE_SERVICE_NAME) && version == MBF_SAVE_VERSION) {
         saveApi = static_cast<const MbfSaveApi*>(table);
         return 1;
@@ -66,10 +71,37 @@ TEST_CASE("Save notifications identify a slot after inventory replacement") {
     auto host = mock_host();
     TsmPluginInfo info{};
     saveApi = nullptr;
+    asciiApi = nullptr;
     REQUIRE(TsmPluginInit(&host, &info) == 0);
     REQUIRE(saveApi);
+    REQUIRE(asciiApi);
+    REQUIRE(asciiApi->apiVersion == 1);
+    REQUIRE(asciiApi->structSize == saveApi->structSize);
     REQUIRE(saveApi->structSize >= sizeof(MbfSaveApi));
     REQUIRE(saveApi->apiVersion == MBF_SAVE_VERSION);
+    REQUIRE(saveApi->structSize >= sizeof(MbfSaveIdentityApi));
+    const auto* details = reinterpret_cast<const MbfSaveIdentityApi*>(saveApi);
+    REQUIRE(details->identityVersion == MBF_SAVE_IDENTITY_VERSION);
+    MbfSaveSnapshot snapshot{};
+    CHECK(details->snapshot(&snapshot) == MBF_INVALID);
+    snapshot.structSize = sizeof(snapshot);
+    REQUIRE(details->snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_UNAVAILABLE);
+    uint64_t instance = 8;
+    CHECK(details->buildingId(1, &instance) == MBF_STALE);
+    CHECK(instance == 8);
+    CHECK(details->buildingId(1, nullptr) == MBF_INVALID);
+    mbf::events::update(MBF_SAVE_VERIFIED, "0123456789abcdef0123456789abcdef");
+    REQUIRE(details->snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_VERIFIED);
+    CHECK(std::string_view(snapshot.id) == "0123456789abcdef0123456789abcdef");
+    for (auto state :
+         {MBF_SAVE_WAITING, MBF_SAVE_UNMARKED, MBF_SAVE_REJECTED, MBF_SAVE_LEGACY, MBF_SAVE_NEW}) {
+        mbf::events::update(state);
+        REQUIRE(details->snapshot(&snapshot) == MBF_OK);
+        CHECK(snapshot.status == state);
+        CHECK(!snapshot.id[0]);
+    }
     static std::vector<std::string> events;
     events.clear();
     const MbfSaved fn = [](uint64_t serial, const char* slot) {
@@ -78,10 +110,18 @@ TEST_CASE("Save notifications identify a slot after inventory replacement") {
     CHECK(saveApi->subscribe(nullptr) == MBF_INVALID);
     REQUIRE(saveApi->subscribe(fn) == MBF_OK);
     CHECK(saveApi->subscribe(fn) == MBF_DUPLICATE);
-    mbf::events::inventory.saved("../bad");
-    mbf::events::inventory.saved("manual");
-    mbf::events::inventory.saved("autosave2");
-    CHECK(events == std::vector<std::string>{"1/manual", "2/autosave2"});
+    CHECK(asciiApi->subscribe(fn) == MBF_DUPLICATE);
+    REQUIRE(asciiApi->subscribe([](uint64_t serial, const char* slot) {
+        events.push_back("old" + std::to_string(serial) + "/" + slot);
+    }) == MBF_OK);
+    for (auto bad : {"../bad", "x\\y", "x:", "bad.", "bad ", "\x7f", "a\nb"})
+        CHECK_FALSE(mbf::events::inventory.saved(bad));
+    CHECK(mbf::events::inventory.saved("manual"));
+    CHECK_FALSE(mbf::events::inventory.saved(L"café"));
+    CHECK_FALSE(mbf::events::inventory.saved(L"工場"));
+    CHECK(mbf::events::inventory.saved("autosave2"));
+    CHECK(events == std::vector<std::string>{"1/manual", "old1/manual", "2/café", "3/工場", "4/autosave2",
+                                             "old4/autosave2"});
 }
 
 TEST_CASE("Init publishes the service before Start without a dependent plugin") {

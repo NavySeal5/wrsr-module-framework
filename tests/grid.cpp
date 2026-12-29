@@ -252,7 +252,7 @@ TEST_CASE("Construction bills and orders are independent across buildings") {
     REQUIRE_FALSE(grid::activate(completed));
     REQUIRE(calls == 2);
     REQUIRE(grid::installation(b));
-    REQUIRE(grid::capture(anchors).starts_with("MBFI2 1"));
+    REQUIRE(grid::capture(anchors).starts_with("MBFI4 1"));
     grid::sync(73, Inventory({Installed{1, "test:fan", "test:vent", 1, "Fan"}}, 1));
     REQUIRE_FALSE(grid::installation(b));
     REQUIRE(view(b)->groups[0].cells[1].installed);
@@ -754,10 +754,27 @@ void configure_dormant() {
     REQUIRE(ext->configure(&local, parts, 3, nullptr) == MBF_OK);
     REQUIRE(ext->configure(&owned, parts, 3,
                            [](uint64_t, const char*, uint32_t) -> uint32_t { return MBF_OK; }) == MBF_OK);
+    // Alternate versions of the same layout for save migration tests.
+    MbfBuildingGroup updated[]{{"dorm:aux", "Auxiliary", 2, 0, nullptr},
+                               {"dorm:unit", "Units", 5, 0, nullptr}};
+    MbfBuildingProfile profile{sizeof(MbfBuildingProfile), dormantType, "dorm_reordered", 2, updated};
+    REQUIRE(ext->configure(&profile, parts, 3, nullptr) == MBF_OK);
+    profile.asset = "dorm_missing";
+    const MbfGridPart fewer[]{parts[0], parts[2]};
+    REQUIRE(ext->configure(&profile, fewer, 2, nullptr) == MBF_OK);
+    profile.asset = "dorm_small";
+    updated[1].capacity = 2;
+    REQUIRE(ext->configure(&profile, parts, 3, nullptr) == MBF_OK);
 }
 Installed record(InstanceId serial, const char* id, unsigned cell, uint32_t slots = 1,
                  const char* category = "dorm:unit") {
     return {serial, id, category, slots, "Saved name", .25, std::to_string(cell), "opaque state"};
+}
+Installed relative_record(InstanceId serial, const char* id, unsigned offset, uint32_t slots = 1,
+                          const char* category = "dorm:unit") {
+    auto item = record(serial, id, offset, slots, category);
+    item.settings = "slot1:" + item.settings;
+    return item;
 }
 } // namespace
 
@@ -777,7 +794,8 @@ TEST_CASE("A missing module does not block the other modules of the republic") {
     CHECK(ext->counts("dorm_works", 3, 4, counts, 3) == MBF_OK);
     CHECK(counts[0] == 1);
     const auto kept = save::decode_equipment(grid::capture(sites));
-    CHECK(kept.at("a").records() == save::decode_equipment(payload).at("a").records());
+    CHECK(kept.at("a").records() ==
+          std::vector<Installed>{relative_record(1, "gone:pump", 0), relative_record(2, "dorm:a", 1)});
     grid::clear();
 }
 
@@ -809,11 +827,160 @@ std::string order_row(grid::InstallPhase phase, unsigned slot, const char* modul
            std::to_string(dormantType) + " " + module + " " + orderRecipe + " " + anchor;
 }
 size_t order_count(const std::string& payload) {
-    return payload.starts_with("MBFI2 ") ? std::stoul(payload.substr(6)) : 0;
+    return payload.starts_with("MBFI4 ") ? std::stoul(payload.substr(6)) : 0;
 }
 } // namespace
 
-TEST_CASE("Changed and unknown records stay inactive and return byte for byte") {
+TEST_CASE("Legacy cells upgrade once and keep their category when groups move") {
+    configure_dormant();
+    grid::clear();
+    grid::enable_installation(true);
+    using enum grid::InstallPhase;
+    const grid::Site changed{"dorm_reordered", 1, 2};
+    const grid::Anchors original{{dormantSite, "a"}}, moved{{changed, "b"}};
+    // Both old targets have the same ID. Absolute cell 2 after the move is the wrong one.
+    const auto legacy =
+        "MBFI3 2\n1 5 31 dorm:c - workdays:2 a\n0 2 31 dorm:b dorm:a workdays:3 a\n" +
+        save::encode_equipment({{"a", Inventory({record(1, "dorm:a", 0), record(2, "dorm:a", 2)}, 8)}});
+    grid::restore(legacy, original);
+    const auto upgraded = grid::capture(original);
+    REQUIRE(upgraded.starts_with("MBFI4 2\n1 1 31 dorm:c - dorm:aux 1 workdays:2 a\n"
+                                 "0 2 31 dorm:b dorm:a dorm:unit 2 workdays:3 a\n"));
+    grid::restore(upgraded, moved, {}, {{"a", "b"}});
+    const auto queue = grid::queue(changed);
+    REQUIRE(queue.size() == 2);
+    CHECK(queue[0].slot == 1);
+    CHECK(queue[1].slot == 4);
+    REQUIRE(grid::transition(*grid::installation(changed), complete));
+    REQUIRE(grid::activate(*grid::installation(changed)));
+    REQUIRE(grid::transition(*grid::installation(changed), active));
+    const auto started = grid::capture(moved);
+    grid::restore(started, original, {}, {{"b", "a"}});
+    REQUIRE(grid::installation(dormantSite));
+    CHECK(grid::installation(dormantSite)->slot == 2);
+    REQUIRE(grid::transition(*grid::installation(dormantSite), complete));
+    REQUIRE(grid::activate(*grid::installation(dormantSite)));
+    const auto view = dormant_view();
+    CHECK(cell_at(view, 0).serial == 1);
+    CHECK(cell_at(view, 2).installed->id == "dorm:b");
+    CHECK(cell_at(view, 3).serial == cell_at(view, 2).serial);
+    CHECK(cell_at(view, 5).installed->id == "dorm:c");
+    grid::enable_installation(false);
+    grid::clear();
+}
+
+TEST_CASE("A removed slot parks paid work and dormant modules until their original slot returns") {
+    configure_dormant();
+    grid::clear();
+    grid::enable_installation(true);
+    using enum grid::InstallPhase;
+    const grid::Site small{"dorm_small", 1, 2}, missing{"dorm_missing", 1, 2};
+    const grid::Anchors original{{dormantSite, "a"}}, reduced{{small, "a"}}, partial{{missing, "a"}};
+    std::string paid;
+    SECTION("Installation") {
+        grid::restore(
+            order_payload({order_row(active, 2, "dorm:b")}, {{"a", Inventory({record(1, "dorm:a", 0)}, 1)}}),
+            original);
+        paid = grid::capture(original);
+    }
+    SECTION("Replacement") {
+        grid::restore("MBFI3 1\n1 2 31 dorm:b dorm:a workdays:3 a\n" +
+                          save::encode_equipment(
+                              {{"a", Inventory({record(1, "dorm:a", 0), record(2, "dorm:a", 2)}, 2)}}),
+                      original);
+        paid = grid::capture(original);
+    }
+    grid::restore(paid, reduced);
+    REQUIRE(grid::installation(small));
+    CHECK(grid::queue(small).at(0).slot == -1);
+    CHECK(grid::capture(reduced) == paid);
+    REQUIRE(grid::transition(*grid::installation(small), complete));
+    REQUIRE(grid::activate(*grid::installation(small)));
+    CHECK_FALSE(grid::installation(small));
+    CHECK(grid::inactive().orders == 1);
+    CHECK(cell_at(dormant_view(small), 2).serial == 1);
+    const auto parked = grid::capture(reduced);
+    grid::restore(parked, partial);
+    CHECK(grid::inactive().orders == 1);
+    CHECK(grid::capture(partial) == parked);
+    const grid::Others others{{"other", goneSite}};
+    grid::restore(parked, {}, others, {{"a", "other"}});
+    grid::restore(grid::capture({}, others), original, {}, {{"other", "a"}});
+    REQUIRE(grid::installation(dormantSite));
+    CHECK(grid::installation(dormantSite)->phase == complete);
+    REQUIRE(grid::activate(*grid::installation(dormantSite)));
+    CHECK(cell_at(dormant_view(), 0).serial == 1);
+    CHECK(cell_at(dormant_view(), 2).installed->id == "dorm:b");
+    CHECK(grid::inactive().orders == 0);
+    CHECK(grid::inactive().modules == 0);
+    grid::enable_installation(false);
+    grid::clear();
+}
+
+TEST_CASE("Saved categories and widths must agree before modules and orders can resume") {
+    configure_dormant();
+    grid::clear();
+    grid::enable_installation(true);
+    const grid::Site missing{"dorm_missing", 1, 2};
+    const grid::Anchors original{{dormantSite, "a"}}, partial{{missing, "a"}};
+    const auto items = save::encode_equipment(
+        {{"a", Inventory({relative_record(1, "dorm:b", 1, 2), relative_record(2, "dorm:a", 0, 1, "dorm:aux")},
+                         2)}});
+    grid::restore(items, partial);
+    CHECK(grid::inactive().modules == 2);
+    const auto view = dormant_view(missing);
+    CHECK(cell_at(view, 3).installed->placeholder);
+    CHECK(cell_at(view, 4).serial == 1);
+    CHECK(cell_at(view, 0).installed->placeholder);
+    CHECK(grid::capture(partial) == items);
+    grid::restore(items, original);
+    CHECK(grid::inactive().modules == 1);
+    CHECK(cell_at(dormant_view(), 1).serial == 1);
+    CHECK_FALSE(cell_at(dormant_view(), 1).installed->placeholder);
+    // A changed category or width cannot turn an old order into a different paid item.
+    for (const auto* target : {"dorm:aux 1", "dorm:unit 2"}) {
+        const auto row = std::string(" 0 31 dorm:a - ") + target + " workdays:3 a\n";
+        grid::restore("MBFI4 2\n2" + row + "0" + row + items, original);
+        CHECK(grid::inactive().orders == 1);
+        CHECK(grid::take_dropped().size() == 1);
+        CHECK_FALSE(grid::installation(dormantSite));
+        CHECK(grid::capture(original) == "MBFI4 1\n2" + row + items);
+    }
+    // The old module is present but the next slot has become occupied. Slots 2 and 3 are free.
+    const auto blocked =
+        "MBFI4 1\n2 0 31 dorm:b dorm:a dorm:unit 2 workdays:3 a\n" +
+        save::encode_equipment(
+            {{"a", Inventory({relative_record(1, "dorm:a", 0), relative_record(2, "dorm:a", 1)}, 2)}});
+    grid::restore(blocked, original);
+    CHECK_FALSE(grid::installation(dormantSite));
+    CHECK(grid::inactive().orders == 1);
+    CHECK(grid::capture(original) == blocked);
+    grid::enable_installation(false);
+    grid::clear();
+}
+
+TEST_CASE("Invalid slot metadata and duplicate remapped anchors cannot change the active grid") {
+    configure_dormant();
+    grid::clear();
+    const grid::Anchors sites{{dormantSite, "a"}};
+    const auto initial = save::encode_equipment({{"a", Inventory({relative_record(1, "dorm:a", 0)}, 1)}});
+    grid::restore(initial, sites);
+    for (const auto* text : {"slot1:", "slot1:128", "slot1:-1", "slot1:0x"}) {
+        auto item = record(1, "dorm:a", 0);
+        item.settings = text;
+        CHECK_THROWS(grid::restore(save::encode_equipment({{"a", Inventory({item}, 1)}}), sites));
+    }
+    for (const auto* target : {"dorm:unit 0", "dorm:unit 129", "- 1", "DORM:unit 1"})
+        CHECK_THROWS(grid::restore(
+            std::string("MBFI4 1\n2 0 31 dorm:a - ") + target + " workdays:2 a\n" + initial, sites));
+    const auto collision = save::encode_equipment({{"a", Inventory{}}, {"b", Inventory{}}});
+    CHECK_THROWS(grid::restore(collision, sites, {}, {{"b", "a"}}));
+    CHECK_THROWS(grid::restore("MBFI2 1\n2 0 31 dorm:a workdays:2 b\n" + initial, sites, {}, {{"b", "a"}}));
+    CHECK(grid::capture(sites) == initial);
+    grid::clear();
+}
+
+TEST_CASE("Changed and unknown records stay inactive and retain their data") {
     configure_dormant();
     grid::clear();
     const grid::Anchors sites{{dormantSite, "a"}};
@@ -825,7 +992,13 @@ TEST_CASE("Changed and unknown records stay inactive and return byte for byte") 
                           record(3, "gone:pump", 3), bad, record(5, "dorm:a", 2)},
                          9)}});
     grid::restore(payload, sites);
-    CHECK(grid::capture(sites) == payload);
+    const auto upgraded = save::encode_equipment(
+        {{"a", Inventory({record(1, "dorm:a", 0, 1, "dorm:other"), relative_record(2, "dorm:a", 1, 2),
+                          relative_record(3, "gone:pump", 3), bad, relative_record(5, "dorm:a", 2)},
+                         9)}});
+    CHECK(grid::capture(sites) == upgraded);
+    grid::restore(upgraded, sites);
+    CHECK(grid::capture(sites) == upgraded);
     CHECK(installed_count(dormantSite, 0) == 1);
     CHECK(grid::production(dormantSite, dormantType, "a")->amount == 1.5);
     REQUIRE(grid::bind_wear("dorm:a", 1) == MBF_OK);
@@ -896,7 +1069,7 @@ TEST_CASE("Known records move in their group when a saved cell is not usable") {
         sites);
     CHECK(cell_at(dormant_view(), 1).serial == 2);
     auto kept = save::decode_equipment(grid::capture(sites)).at("a").records();
-    CHECK(kept.at(1) == record(2, "dorm:a", 1));
+    CHECK(kept.at(1) == relative_record(2, "dorm:a", 1));
     // A smaller group: five modules for four cells.
     std::vector<Installed> records;
     for (unsigned i = 1; i <= 5; ++i)
@@ -929,7 +1102,8 @@ TEST_CASE("A building without a profile keeps its records") {
     const grid::Anchors sites{{dormantSite, "g"}};
     grid::restore(again, sites, {{"e", {"gone_works", 7, 8}}});
     CHECK(installed_count(dormantSite, 0) == 1);
-    CHECK(save::decode_equipment(grid::capture(sites, others)).at("g").records() == saved.records());
+    CHECK(save::decode_equipment(grid::capture(sites, others)).at("g").records() ==
+          std::vector<Installed>{relative_record(1, "gone:pump", 0), relative_record(3, "dorm:a", 1)});
     // A demolished building is dropped. A new building at its site gets no old data.
     grid::restore(payload, {}, others);
     CHECK(save::decode_equipment(grid::capture({}, {{"e", {"gone_works", 7, 8}}})).size() == 1);
@@ -957,7 +1131,8 @@ TEST_CASE("Unmatched and corrupt data keep the previous state") {
     const auto row = order_row(grid::InstallPhase::active, 1, "gone:pump", "lost");
     CHECK_THROWS(grid::restore(order_payload({row}, {{"a", Inventory({}, 0)}}), sites));
     CHECK_THROWS(grid::restore("MBFI2 4000000000\n", sites));
-    CHECK(grid::capture(sites) == payload);
+    CHECK(grid::capture(sites) ==
+          save::encode_equipment({{"a", Inventory({relative_record(1, "gone:pump", 0)}, 1)}}));
     grid::clear();
 }
 
@@ -1069,8 +1244,9 @@ TEST_CASE("Paid orders survive disabled construction and use a free cell later")
         grid::restore(payload, sites);
         CHECK_FALSE(grid::installation(dormantSite));
         const auto kept = grid::capture(sites);
-        CHECK(kept ==
-              order_payload({order_row(active, 0, "dorm:a"), order_row(complete, 0, "dorm:a")}, used));
+        CHECK(kept == std::string("MBFI4 2\n1 0 31 dorm:a - dorm:unit 1 ") + orderRecipe +
+                          " a\n2 0 31 dorm:a - dorm:unit 1 " + orderRecipe + " a\n" +
+                          save::encode_equipment({{"a", Inventory({relative_record(1, "dorm:a", 0)}, 1)}}));
     }
     // The started order is the head. The queued order stays behind it.
     grid::enable_installation(true);
@@ -1289,7 +1465,7 @@ TEST_CASE("A saved queue returns in the same order") {
     REQUIRE(order(1, "q:lim"));
     REQUIRE(grid::transition(*grid::installation(queueSite), grid::InstallPhase::active));
     const auto saved = grid::capture(sites);
-    REQUIRE(saved.starts_with("MBFI2 3\n"));
+    REQUIRE(saved.starts_with("MBFI4 3\n"));
     grid::clear();
     grid::restore(saved, sites);
     CHECK(waiting_modules() == Modules{"q:base", "q:dep", "q:lim"});
@@ -1824,7 +2000,7 @@ TEST_CASE("Replacement keeps the first cell and needs free cells for a larger mo
     const auto saved = save::decode_equipment(grid::capture(swapAnchors)).at("swap");
     REQUIRE(saved.records().size() == 1);
     CHECK(saved.records()[0].condition == 1);
-    CHECK(saved.records()[0].settings == "1");
+    CHECK(saved.records()[0].settings == "slot1:1");
     CHECK(binned == std::vector<std::string>{"swap:b", "swap:a"});
     // Each cell of a large module has the same choices and accepts the change.
     CHECK(why(1, "swap:a") == why(2, "swap:a"));
@@ -2082,16 +2258,17 @@ TEST_CASE("Saved replacement orders keep the old module") {
                module + " " + old + " workdays:2 swap\n";
     };
     REQUIRE(put(0, "swap:a"));
-    // Without a replacement the old format stays.
+    // A plain order has no old module.
     const auto plain = grid::capture(swapAnchors);
-    CHECK(plain.starts_with("MBFI2 1\n0 0 22 swap:a workdays:"));
+    CHECK(plain.starts_with("MBFI4 1\n0 0 22 swap:a - swap:unit 1 workdays:"));
     complete_head();
     REQUIRE(grid::activate(*grid::installation(swapSite)));
     const auto stored = grid::capture(swapAnchors);
     REQUIRE(swap_to(0, "swap:b"));
     REQUIRE(put(1, "swap:x"));
     const auto saved = grid::capture(swapAnchors);
-    CHECK(saved.starts_with("MBFI3 2\n0 0 22 swap:b swap:a workdays:7,steel:3 swap\n0 1 22 swap:x - "));
+    CHECK(saved.starts_with("MBFI4 2\n0 0 22 swap:b swap:a swap:unit 1 workdays:7,steel:3 swap\n"
+                            "0 1 22 swap:x - swap:unit 1 "));
     grid::clear();
     grid::restore(saved, swapAnchors);
     CHECK(grid::installation(swapSite)->replaces == "swap:a");

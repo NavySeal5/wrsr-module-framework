@@ -1,4 +1,5 @@
 #include "building_identity.hpp"
+#include "instance_identity.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 
@@ -100,5 +101,194 @@ TEST_CASE("Inconsistent records cannot be staged") {
         state.identities["second"].site_sequence.reset();
     }
     REQUIRE_THROWS(encode_buildings(state));
+}
+} // namespace
+
+namespace {
+using mbf::save::InstanceTable;
+const std::string firstNative = "unit|70|9|1065353216|0|1120403456|0|1128792064";
+const std::string secondNative = "unit|70|10|1065353216|0|0|0|1128792064";
+const std::string newIndex = "unit|70|15|1065353216|0|1120403456|0|1128792064";
+
+// This fixture is part of the save contract. Keep its bytes when adding later formats.
+const std::string instanceFixture = "MBFA1 a 2\n"
+                                    "unit|70|10|1065353216|0|0|0|1128792064#a\n"
+                                    "unit|70|9|1065353216|0|1120403456|0|1128792064#1\n";
+
+TEST_CASE("A building keeps its instance serial through a restart and an index change") {
+    InstanceTable instances;
+    const InstanceTable::Live after{{firstNative, 42}, {secondNative, 47}};
+    const auto exact = instances.restore(instanceFixture, after);
+    CHECK(exact.at(firstNative + "#1") == firstNative + "#1");
+    CHECK(exact.at(secondNative + "#a") == secondNative + "#a");
+    CHECK(instances.capture(after) == instanceFixture);
+    const InstanceTable::Live moved{{newIndex, 123}, {secondNative, 456}};
+    const auto remap = instances.restore(instanceFixture, moved);
+    CHECK(remap.at(firstNative + "#1") == newIndex + "#1");
+    CHECK(remap.at(secondNative + "#a") == secondNative + "#a");
+    CHECK(instances.anchor(newIndex, 123) == newIndex + "#1");
+    CHECK(instances.anchor(secondNative, 456) == secondNative + "#a");
+    const auto upgraded = instances.capture(moved);
+    instances.clear();
+    const auto stable = instances.restore(upgraded, moved);
+    CHECK(stable.at(newIndex + "#1") == newIndex + "#1");
+    CHECK(instances.capture(moved) == upgraded);
+}
+
+TEST_CASE("The legacy inventory can bind only to exact original keys") {
+    InstanceTable instances;
+    const InstanceTable::Live live{{newIndex, 7}, {secondNative, 8}};
+    const auto remap = instances.restore({}, live);
+    CHECK_FALSE(remap.contains(firstNative));
+    CHECK(remap.at(newIndex) == instances.anchor(newIndex, 7));
+    CHECK(remap.at(secondNative) == instances.anchor(secondNative, 8));
+    const auto migrated = instances.capture({{newIndex, 7}});
+    CHECK_FALSE(InstanceTable::empty_manifest(migrated));
+    CHECK(instances.anchor(secondNative, 8) == remap.at(secondNative));
+    const auto reloaded = instances.restore(migrated, live);
+    CHECK(reloaded.size() == 1);
+    CHECK(reloaded.at(remap.at(newIndex)) == remap.at(newIndex));
+    CHECK(instances.anchor(secondNative, 8) != remap.at(secondNative));
+}
+
+TEST_CASE("An observed replacement retires its instance serial even on the same day") {
+    InstanceTable instances;
+    const InstanceTable::Live live{{firstNative, 20}, {secondNative, 21}};
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#1");
+    instances.observe(live);
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#1");
+    CHECK(instances.anchor(firstNative, 22) == firstNative + "#2");
+    instances.observe(live);
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#3");
+    instances.observe({});
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#4");
+    instances.forget(20);
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#5");
+    // Reuse of the same address for a different native index retires its previous key.
+    CHECK(instances.anchor(secondNative, 20) == secondNative + "#6");
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#7");
+    instances.observe({});
+    const auto vacant = instances.capture({});
+    CHECK(vacant == "MBFA1 7 0\n");
+    CHECK(InstanceTable::empty_manifest(vacant));
+    instances.clear();
+    CHECK(instances.restore(vacant, live).empty());
+    CHECK(instances.anchor(firstNative, 20) == firstNative + "#8");
+}
+
+TEST_CASE("A bad manifest cannot change the active instance table") {
+    InstanceTable instances;
+    const InstanceTable::Live live{{firstNative, 1}, {secondNative, 2}};
+    instances.restore(instanceFixture, live);
+    for (std::size_t n = 1; n < instanceFixture.size(); ++n)
+        REQUIRE_THROWS(instances.restore(instanceFixture.substr(0, n), live));
+    REQUIRE_THROWS(instances.restore(instanceFixture + "extra", live));
+    REQUIRE_THROWS(instances.restore("MBFA2 0 0\n", live));
+    REQUIRE_THROWS(instances.restore("MBFA1 1 1\n" + firstNative + "#0\n", live));
+    REQUIRE_THROWS(instances.restore("MBFA1 1 1\n" + firstNative + "#2\n", live));
+    REQUIRE_THROWS(instances.restore("MBFA1 2 2\n" + firstNative + "#1\n" + secondNative + "#1\n", live));
+    REQUIRE_THROWS(instances.restore("MBFA1 2 2\n" + firstNative + "#1\n" + firstNative + "#2\n", live));
+    REQUIRE_THROWS(instances.restore("MBFA1 1 1\nunit|70|9#1\n", live));
+    REQUIRE_THROWS(instances.restore(instanceFixture, {{firstNative, 10}, {secondNative, 10}}));
+    REQUIRE_THROWS(instances.restore(instanceFixture, {{firstNative, 10}, {secondNative, 0}}));
+    REQUIRE_THROWS(instances.restore(instanceFixture, {{firstNative, 10}}));
+    REQUIRE_THROWS(instances.restore(
+        instanceFixture,
+        {{newIndex, 11}, {secondNative, 12}, {"unit|70|13|1065353216|0|1120403456|0|1128792064", 13}}));
+    REQUIRE_THROWS(instances.restore(instanceFixture,
+                                     {{"unit|70|9|0|0|1120403456|0|1128792064", 12}, {secondNative, 10}}));
+    REQUIRE_THROWS(instances.restore(
+        instanceFixture, {{"other|70|9|1065353216|0|1120403456|0|1128792064", 12}, {secondNative, 10}}));
+    REQUIRE_THROWS(instances.capture({{firstNative, 10}, {secondNative, 10}}));
+    REQUIRE_THROWS(instances.capture({{firstNative, 0}, {secondNative, 10}}));
+    CHECK(instances.capture(live) == instanceFixture);
+}
+
+TEST_CASE("The instance counter cannot wrap around and reuse a retired number") {
+    InstanceTable instances;
+    const auto full = "MBFA1 ffffffffffffffff 1\n" + firstNative + "#ffffffffffffffff\n";
+    instances.restore(full, {{firstNative, 1}});
+    REQUIRE_THROWS(instances.anchor(firstNative, 2));
+    REQUIRE_THROWS(instances.anchor(secondNative, 3));
+    CHECK(instances.capture({{firstNative, 1}}) == full);
+}
+
+TEST_CASE("Two live buildings can share a temporary index before the next save") {
+    InstanceTable instances;
+    const auto first = instances.lifetime(firstNative, 1);
+    const auto other = instances.lifetime("unit|70|9|1065353216|0|0|0|1128792064", 2);
+    CHECK(instances.lifetime(newIndex, 1) == first);
+    CHECK(instances.lifetime(secondNative, 2) == other);
+    CHECK(instances.pointer_for(first) == 1);
+    CHECK(instances.pointer_for(other) == 2);
+    InstanceTable::Remap keys;
+    const InstanceTable::Live live{{newIndex, 1}, {secondNative, 2}};
+    const auto stored = instances.capture(live, &keys);
+    CHECK(keys.at(first) == newIndex + "#1");
+    CHECK(keys.at(other) == secondNative + "#2");
+    CHECK(instances.current(first));
+    CHECK(instances.current(other));
+    InstanceTable restored;
+    const auto mapping = restored.restore(stored, live);
+    CHECK(mapping.at(keys.at(first)) == newIndex + "#1");
+    CHECK(mapping.at(keys.at(other)) == secondNative + "#2");
+    instances.forget(1);
+    CHECK_FALSE(instances.current(first));
+    CHECK(instances.lifetime(firstNative, 1) != first);
+    CHECK(instances.current(other));
+    CHECK(instances.lifetime("unit|70|10|0|0|0|0|1128792064", 2) != other);
+    CHECK_FALSE(instances.current(other));
+}
+
+TEST_CASE("A serial query and a scan cannot assign a new instance") {
+    InstanceTable instances;
+    CHECK(instances.serial(firstNative, 15) == 0);
+    instances.restore(instanceFixture, {{firstNative, 15}, {secondNative, 21}});
+    CHECK(instances.serial(firstNative, 15) == 1);
+    CHECK(instances.serial(secondNative, 21) == 10);
+    CHECK(instances.serial(firstNative, 21) == 0);
+    CHECK(instances.serial(firstNative, 42) == 0);
+    unsigned calls{};
+    instances.prune([&](std::uint32_t index, std::uintptr_t pointer) {
+        ++calls;
+        return index == 10 && pointer == 21;
+    });
+    CHECK(calls == 2);
+    CHECK(instances.serial(firstNative, 15) == 0);
+    CHECK(instances.serial(secondNative, 21) == 10);
+    CHECK(instances.anchor(firstNative, 15) == firstNative + "#b");
+}
+
+TEST_CASE("A stale scan cannot retire a replacement or a restored instance") {
+    InstanceTable instances;
+    const InstanceTable::Live live{{firstNative, 15}, {secondNative, 21}};
+    instances.restore(instanceFixture, live);
+    SECTION("Scan stops before it can verify all entries") {
+        REQUIRE_THROWS(instances.prune([](std::uint32_t index, std::uintptr_t) {
+            if (index == 10)
+                throw std::runtime_error("Scan failed");
+            return false;
+        }));
+        CHECK(instances.capture(live) == instanceFixture);
+    }
+    SECTION("World changed during the scan") {
+        instances.prune([&](std::uint32_t index, std::uintptr_t) {
+            if (index == 10)
+                instances.restore(instanceFixture, live);
+            return false;
+        });
+        CHECK(instances.capture(live) == instanceFixture);
+    }
+    SECTION("An index and address were reused during the scan") {
+        instances.prune([&](std::uint32_t index, std::uintptr_t pointer) {
+            if (index == 9) {
+                instances.forget(pointer);
+                instances.anchor(firstNative, pointer);
+            }
+            return false;
+        });
+        CHECK(instances.serial(firstNative, 15) == 11);
+        CHECK(instances.serial(secondNative, 21) == 0);
+    }
 }
 } // namespace

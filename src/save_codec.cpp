@@ -143,6 +143,27 @@ Record decode(std::string_view bytes) {
     return result;
 }
 
+std::string encode_image(const GridImage& image) {
+    require(!image.instances.empty() && !image.ports.empty() && !image.equipment.empty(),
+            "Missing framework section");
+    Writer writer;
+    writer.number(0x3246574d); // MWF2
+    writer.text(image.instances);
+    writer.text(image.ports);
+    writer.text(image.equipment);
+    return writer.finish();
+}
+
+GridImage decode_image(std::string_view bytes) {
+    Reader reader(bytes);
+    require(reader.number() == 0x3246574d, "Unsupported framework image");
+    GridImage image{reader.text(), reader.text(), reader.text()};
+    reader.finish();
+    require(!image.instances.empty() && !image.ports.empty() && !image.equipment.empty(),
+            "Missing framework section");
+    return image;
+}
+
 std::string encode_segmented(const Record& record, std::size_t required) {
     require(required > 0 && required <= record.payload.size() && record.payload.size() <= maximum_bytes,
             "Invalid required prefix");

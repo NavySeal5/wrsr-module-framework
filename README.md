@@ -13,7 +13,16 @@ This private project provides the foundation for reusable building equipment in 
 
 Run `./scripts/verify.ps1` from the repository root in PowerShell. See [Build instructions](BUILDING.md), [Framework design](docs/design.md) and [Progress](docs/progress.md).
 
-The framework works without Heating Rework. The core checks slot capacity and stores equipment definitions for the current process. The offline inventory tests install equipment in memory. See [the package validator](docs/packages.md), [equipment definitions](docs/definitions.md), [construction](docs/construction.md) and [machinery condition](docs/wear.md) for private test procedures. The [module grid](docs/building-modules.md) stores inventories in a separate `ModularFramework.inventory` file in each save folder. Native save files keep their original format.
+The framework works without Heating Rework. The core checks slot capacity and stores equipment definitions for the current process. The offline inventory tests install equipment in memory. See [the package validator](docs/packages.md), [equipment definitions](docs/definitions.md), [construction](docs/construction.md) and [machinery condition](docs/wear.md) for private test procedures. The [module grid](docs/building-modules.md) stores `ModularFramework.inventory` and `ModularFramework.snapshot` in each save folder. Keep the two files with the native files. The native format stays the same.
+
+**Use folder saves.** ZIP archives omit module data. If the ZIP warning appears,
+select **Save As**, turn off ZIP compression and use a new folder. Turn off ZIP
+compression for autosaves too. Keep the last good folder until you check the new save.
+
+Version 0.5.2 supports [UTF-8 save notifications](docs/save-events.md).
+Use ASCII folder names if a dependent mod still uses version 1 of that service.
+
+**Before you update**, back up the complete save folder. Version 0.5.2 can read matching files from 0.4.1, 0.5.0 and 0.5.1. Use **Save As** for the first new save. Versions before 0.5.1 cannot read the current save marker. If `ModularFramework.saving` or a framework temporary file remains after you close the game, restore a complete backup. If both files are absent, [check for a backup before you confirm first use](docs/save-compatibility.md).
 
 ### Test a private build
 
@@ -22,6 +31,8 @@ The framework works without Heating Rework. The core checks slot capacity and st
 3. Restart the launcher and game. Check `tesmioloader.log` for the expected plugin path and `ModularFramework  published mbf.framework v2`. First test without dependent plugins.
 4. Close the game. Add a dependent plugin. Restart the game and check the registration result in the log. Use a disposable republic.
 5. To disable the service, set `Enabled=0` under `[ModularFramework]` in the plugin INI file and restart the game. The loader can report that initialization failed. Required consumers must stay inactive. Restore `Enabled=1` and restart to enable the service.
+
+To use an earlier DLL, [build and verify the Release version](BUILDING.md#commands) from the required source revision. Close the game and replace only the DLL. Keep the installed INI file.
 
 To remove the prototype, close the game and remove its DLL. Keep the INI file for later use.
 

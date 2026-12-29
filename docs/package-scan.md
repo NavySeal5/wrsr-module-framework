@@ -24,6 +24,12 @@ Each item has one fixed path: `<item>/mbf/manifest.jsonc`. The scan does not sea
 | 1 | `media_soviet/workshop_wip` |
 | 2 | `steamapps/workshop/content/784150` |
 
+If you set `workshop_path` under `[tesmioloader]` in
+`tesmioloader/tesmioloader.ini`, the framework uses that folder for location 2.
+A relative path starts at the game folder. Restart the game after a change.
+Buildings, costs, connections, packages and icons use the same two locations.
+The [icon reader](building-modules.md#png-icons) checks subscriptions first.
+
 - The name of an item folder has 1 to 20 digits. The scan reads the items in ascending numeric order.
 - If both locations have the same item, the scan uses the first folder only. This also applies if that folder has no manifest or a rejected manifest.
 - Definition paths are relative to the folder of the manifest.

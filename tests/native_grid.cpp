@@ -1,9 +1,13 @@
 #include "connection_orders.hpp"
 #include "equipment.hpp"
+#include "inventory_file.hpp"
 #include "library_window.hpp"
 #include "native_section.hpp"
 #include "native_transformer.hpp"
+#include "overlay_panel.hpp"
+#include "save_events.hpp"
 #include "search_input.hpp"
+#include "snapshot_files.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdarg>
@@ -16,6 +20,7 @@
 #include <windows.h>
 namespace mbf::native {
 void start_inventory(const TsmHost&);
+std::string building_anchor(const Byte*, std::string_view, uint32_t);
 void start_removal(const TsmHost&);
 } // namespace mbf::native
 namespace {
@@ -322,10 +327,31 @@ TEST_CASE("The library groups enabled connections by family across buildings") {
 using BoundaryCall = void (*)();
 using SaveCall = void (*)(Byte*);
 BoundaryCall loadCall{}, importCall{}, releaseCall{}, afterImport{};
-SaveCall saveCall{};
+SaveCall saveCall{}, destroyCall{};
+using ConstructCall = Byte* (*)(Byte*);
+ConstructCall constructCall{};
+int createdCount{}, destroyedCount{};
+Byte* constructed(Byte* building) {
+    ++createdCount;
+    return building;
+}
+void destroyed(Byte*) {
+    ++destroyedCount;
+}
+bool incompleteWrite{}, skipFolder{}, zipSave{};
 fs::path slotPath;
 int loadCount{}, releaseCount{}, saveCount{};
-void saved(Byte*) {
+void saved(Byte* world) {
+    // An autosave can set the ZIP flag inside the native call.
+    world[0x14dee] = zipSave ? 1 : 0;
+    if (slotPath.filename() != "terrain_reload") {
+        CHECK(fs::exists(slotPath / "ModularFramework.saving"));
+        if (skipFolder)
+            return;
+        if (!incompleteWrite)
+            for (auto name : save::additionalFiles)
+                std::ofstream(slotPath / name, std::ios::binary) << "extra";
+    }
     for (auto name : {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin"})
         std::ofstream(slotPath / name, std::ios::binary) << "synthetic native save";
     ++saveCount;
@@ -357,6 +383,10 @@ int install(void* target, void* replacement, void** original, const Byte*, size_
     std::memcpy(original, static_cast<Byte*>(target) + 6, sizeof(void*));
     if (*original == reinterpret_cast<void*>(&saved))
         saveCall = reinterpret_cast<SaveCall>(replacement);
+    else if (*original == reinterpret_cast<void*>(&constructed))
+        constructCall = reinterpret_cast<ConstructCall>(replacement);
+    else if (*original == reinterpret_cast<void*>(&destroyed))
+        destroyCall = reinterpret_cast<SaveCall>(replacement);
     else if (*original == reinterpret_cast<void*>(&loaded))
         importCall = reinterpret_cast<BoundaryCall>(replacement);
     else if (*original == reinterpret_cast<void*>(&initialized))
@@ -507,11 +537,18 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     start_removal(host);
     host.readablePtr = [](const void*, size_t) { return 1; };
     host.installInlineHook = install;
+    redirect(base + 0x276c10, reinterpret_cast<void*>(&constructed));
+    redirect(base + 0x17d500, reinterpret_cast<void*>(&destroyed));
     redirect(base + 0x2b08c0, reinterpret_cast<void*>(&released));
     redirect(base + 0x450f50, reinterpret_cast<void*>(&saved));
     redirect(base + 0x2a83e0, reinterpret_cast<void*>(&initialized));
     redirect(base + 0x455300, reinterpret_cast<void*>(&loaded));
+    constexpr Byte zipCheck[]{0x80, 0xbf, 0xee, 0x4d, 0x01, 0x00, 0x00};
+    for (auto rva : {0x450fdaU, 0x453198U})
+        std::memcpy(base + rva, zipCheck, sizeof(zipCheck));
     start_inventory(host);
+    REQUIRE(constructCall);
+    REQUIRE(destroyCall);
     REQUIRE(saveCall);
     REQUIRE(loadCall);
     REQUIRE(importCall);
@@ -580,8 +617,9 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         REQUIRE(model);
         Controls controls{print, nullptr, nullptr, base};
         float top = 0;
+        const bool firstUse = unmarked_session() != 0;
         draw_grid(controls, context, window, {{model.get(), state}}, 0, top, 1);
-        CHECK(top == (model->blocked ? 54 : 196));
+        CHECK(top == (firstUse ? 68 : model->blocked ? 54 : 196));
     };
     frame(0, 0, false);
     CHECK(shown(L"Auxiliary    1 of 1 slots free"));
@@ -713,9 +751,38 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK_FALSE(installer_open());
     frame(66, 59);
     REQUIRE(installer_open());
+    static std::vector<std::string> notifications;
+    notifications.clear();
+    REQUIRE(events::api.base.subscribe(
+                [](uint64_t, const char* slot) { notifications.emplace_back(slot); }) == MBF_OK);
     saveCall(world);
     REQUIRE(saveCount == 1);
+    CHECK(notifications == std::vector<std::string>{name});
+    CHECK_FALSE(ui::draw_zip_warning(100));
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
     REQUIRE(fs::exists(slotPath / "ModularFramework.inventory"));
+    REQUIRE(fs::exists(slotPath / "ModularFramework.snapshot"));
+    const auto& ids = events::api;
+    MbfSaveSnapshot snapshot{sizeof(MbfSaveSnapshot)};
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    REQUIRE(snapshot.status == MBF_SAVE_VERIFIED);
+    const std::string firstId(snapshot.id);
+    REQUIRE(firstId.size() == 32);
+    // The Windows folder name and the callback use different encodings.
+    const auto originalPath = slotPath;
+    slotPath = originalPath.parent_path() / (L"café_" + originalPath.filename().wstring());
+    REQUIRE(fs::create_directory(slotPath));
+    const auto accented = "save/" + slotPath.filename().string();
+    std::memcpy(world + 0xa20, accented.c_str(), accented.size() + 1);
+    saveCall(world);
+    REQUIRE(save::read_inventory(slotPath, save::fingerprint(slotPath)));
+    CHECK(notifications == std::vector<std::string>{name, "café_" + name});
+    fs::remove_all(slotPath);
+    slotPath = originalPath;
+    std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
+    uint64_t original{};
+    REQUIRE(ids.buildingId(133, &original) == MBF_OK);
+    REQUIRE(original);
     releaseCall();
     REQUIRE(releaseCount == 1);
     render(0, 0, false);
@@ -756,9 +823,65 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     REQUIRE_FALSE(restored->blocked);
     CHECK_FALSE(restored->groups[0].cells[0].installed);
     CHECK(restored->groups[0].cells[1].installed);
+    // No poll and no change of index, memory, asset, type, pose or construction progress.
+    uint64_t same{};
+    REQUIRE(ids.buildingId(133, &same) == MBF_OK);
+    REQUIRE(same == original);
+    Byte other{};
+    destroyCall(&other);
+    REQUIRE(ids.buildingId(133, &same) == MBF_OK);
+    CHECK(same == original);
+    destroyCall(building);
+    uint32_t previousCounts[2]{};
+    CHECK(mbfGrid(&api)->counts("mock_plant", 0, 0, previousCounts, 2) == MBF_STALE);
+    REQUIRE(constructCall(building) == building);
+    CHECK(createdCount == 1);
+    CHECK(destroyedCount == 2);
+    REQUIRE(ids.buildingId(133, &same) == MBF_OK);
+    CHECK(same != original);
+    // A constructor alone also retires a stale address.
+    const auto second = same;
+    REQUIRE(constructCall(building) == building);
+    REQUIRE(ids.buildingId(133, &same) == MBF_OK);
+    CHECK(same != second);
+    const auto rebuilt = grid::view(site, 70, building_anchor(building, "mock_plant", 70));
+    REQUIRE(rebuilt);
+    CHECK(rebuilt->groups[0].cells[0].installed);
+    CHECK_FALSE(rebuilt->groups[0].cells[1].installed);
+    // An unchanged folder alone does not identify a ZIP save.
+    const auto beforeZip = notifications.size();
+    skipFolder = true;
+    saveCall(world);
+    CHECK_FALSE(ui::draw_zip_warning(100));
+    zipSave = true;
+    saveCall(world);
+    CHECK(messages.find("ZIP saves do not include module data") != std::string::npos);
+    CHECK(notifications.size() == beforeZip);
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
+    CHECK(save::read_inventory(slotPath, save::fingerprint(slotPath))->id == firstId);
+    auto* notice = ImGui::CreateContext();
+    auto& noticeIO = ImGui::GetIO();
+    noticeIO.IniFilename = nullptr;
+    noticeIO.DisplaySize = {800, 600};
+    noticeIO.Fonts->AddFontDefaultVector();
+    noticeIO.Fonts->Build();
+    ImGui::NewFrame();
+    CHECK(ui::draw_zip_warning(200));
+    CHECK_FALSE(noticeIO.WantCaptureMouse);
+    CHECK_FALSE(noticeIO.WantCaptureKeyboard);
+    ImGui::Render();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+    CHECK_FALSE(ui::draw_zip_warning(15200));
+    ImGui::DestroyContext(notice);
+    saveCall(world);
+    zipSave = false;
+    world[0x14dee] = 0;
+    skipFolder = false;
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
     messages.clear();
     put(building, 0xffe8e8e8u);
     loadCall();
+    CHECK_FALSE(ui::draw_zip_warning(16000));
     REQUIRE(grid::view(site, 70)->reason == grid::Block::waiting);
     releaseCall();
     put(building, 133u);
@@ -779,22 +902,96 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     loadCall();
     CHECK(grid::view(site, 70)->reason == grid::Block::building);
     CHECK(messages.find("incomplete=1") != std::string::npos);
-    CHECK(messages.find("liveExample=none") != std::string::npos);
+    CHECK(messages.find("match building instances") != std::string::npos);
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_REJECTED);
+    CHECK(!snapshot.id[0]);
     messages.clear();
     put(building + 0x604, 1.F);
     list[133] = nullptr;
     list[134] = building;
     put(building, 134u);
     loadCall();
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    uint64_t renumbered{};
+    CHECK(ids.buildingId(133, &renumbered) == MBF_NOT_FOUND);
+    REQUIRE(ids.buildingId(134, &renumbered) == MBF_OK);
+    CHECK(renumbered == original);
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_VERIFIED);
+    CHECK(snapshot.id == firstId);
+    uint32_t counts[2]{};
+    REQUIRE(mbfGrid(&api)->counts("mock_plant", 0, 0, counts, 2) == MBF_OK);
+    put(building + 0x604, 0.F);
+    retry_inventory(now + 6000);
+    put(building + 0x604, 1.F);
+    CHECK(mbfGrid(&api)->counts("mock_plant", 0, 0, counts, 2) == MBF_STALE);
+    // A changed pose is a different building, even at the same site.
+    put(building + 0x320, 1.F);
+    loadCall();
     CHECK(grid::view(site, 70)->reason == grid::Block::building);
-    CHECK(messages.find("Saved=mock_plant|70|133|") != std::string::npos);
-    CHECK(messages.find("liveExample=mock_plant|70|134|") != std::string::npos);
+    CHECK(ids.buildingId(134, &renumbered) == MBF_STALE);
+    put(building + 0x320, 0.F);
     list[134] = nullptr;
     list[133] = building;
     put(building, 133u);
     loadCall();
     CHECK_FALSE(grid::view(site, 70)->blocked);
     CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    // Even when every byte repeats, the new native write must commit a different ID.
+    for (const auto& entry : fs::directory_iterator(slotPath))
+        fs::last_write_time(entry, fs::last_write_time(entry) - std::chrono::seconds(3));
+    saveCall(world);
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    REQUIRE(snapshot.status == MBF_SAVE_VERIFIED);
+    REQUIRE(snapshot.id != firstId);
+    REQUIRE_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
+    loadCall();
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    // Deletion can compact the list before the game rewrites the object index.
+    const auto beforeMove = building_anchor(building, "mock_plant", 70);
+    list[133] = nullptr;
+    list[132] = building;
+    retry_inventory(now + 8000);
+    CHECK(building_anchor(building, "mock_plant", 70) == beforeMove);
+    for (const auto& entry : fs::directory_iterator(slotPath))
+        fs::last_write_time(entry, fs::last_write_time(entry) - std::chrono::seconds(3));
+    saveCall(world);
+    put(building, 132u);
+    REQUIRE(ids.buildingId(132, &renumbered) == MBF_OK);
+    CHECK(renumbered == original);
+    CHECK(building_anchor(building, "mock_plant", 70) == beforeMove);
+    const auto shifted = save::read_inventory(slotPath, save::fingerprint(slotPath));
+    REQUIRE(shifted);
+    CHECK(shifted->image.instances.find("mock_plant|70|132|") != std::string::npos);
+    CHECK(shifted->image.equipment.find("mock_plant|70|132|") != std::string::npos);
+    loadCall();
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    list[132] = nullptr;
+    list[133] = building;
+    put(building, 133u);
+    loadCall();
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    // Simulate a return after the original four files and before the tail files.
+    const auto good = slotPath;
+    slotPath = good.parent_path() / (name + "_partial");
+    fs::copy(good, slotPath, fs::copy_options::recursive);
+    const auto partial = relative + "_partial";
+    std::memcpy(world + 0xa20, partial.c_str(), partial.size() + 1);
+    incompleteWrite = true;
+    saveCall(world);
+    incompleteWrite = false;
+    REQUIRE(fs::exists(slotPath / "ModularFramework.saving"));
+    loadCall();
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    CHECK_FALSE(unmarked_session());
+    fs::remove_all(slotPath);
+    slotPath = good;
+    std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
     std::ofstream(slotPath / "header.bin") << "different";
     loadCall();
     CHECK(grid::view(site, 70)->reason == grid::Block::snapshot);
@@ -806,7 +1003,42 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(grid::view(site, 70)->reason == grid::Block::file);
     fs::remove(slotPath / "ModularFramework.inventory");
     loadCall();
-    CHECK_FALSE(grid::view(site, 70)->blocked);
+    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    CHECK_FALSE(unmarked_session());
+    CHECK_THROWS(grid::capture({}));
+    fs::remove(slotPath / "ModularFramework.snapshot");
+    loadCall();
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_UNMARKED);
+    REQUIRE(grid::view(site, 70)->blocked);
+    const auto previous = unmarked_session();
+    REQUIRE(previous);
+    loadCall();
+    initialize_unmarked(previous);
+    REQUIRE(grid::view(site, 70)->blocked);
+    std::ofstream(slotPath / "ModularFramework.snapshot") << "appeared";
+    initialize_unmarked(unmarked_session());
+    REQUIRE(grid::view(site, 70)->blocked);
+    CHECK_FALSE(unmarked_session());
+    fs::remove(slotPath / "ModularFramework.snapshot");
+    loadCall();
+    frame(90, 39);
+    CHECK(shown(L"First use in this republic"));
+    REQUIRE(grid::view(site, 70)->blocked);
+    frame(480, 39);
+    CHECK(shown(L"Cancel"));
+    REQUIRE(grid::view(site, 70)->blocked);
+    frame(90, 39);
+    frame(370, 39);
+    REQUIRE_FALSE(grid::view(site, 70)->blocked);
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_NEW);
+    REQUIRE(ids.buildingId(133, &original) == MBF_OK);
+    put(building + 0x604, 0.F);
+    retry_inventory(now + 10000);
+    put(building + 0x604, 1.F);
+    REQUIRE(ids.buildingId(133, &renumbered) == MBF_OK);
+    CHECK(renumbered != original);
     // Reload through the temporary folder, with the release and initialization of the world between.
     const auto saveFolder = slotPath;
     slotPath = saveFolder.parent_path().parent_path() / "terrain_reload";
@@ -823,7 +1055,11 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     nativePath("terrain_reload");
     // A change from the initial state shows that the load restores the kept inventory.
     REQUIRE(grid::change(*grid::view(site, 70), 0, {}));
+    zipSave = true;
     saveCall(world);
+    zipSave = false;
+    world[0x14dee] = 0;
+    CHECK_FALSE(ui::draw_zip_warning(17000));
     CHECK(messages.find("inventory kept for reload") != std::string::npos);
     CHECK_FALSE(fs::exists(slotPath / "ModularFramework.inventory"));
     releaseCall();
@@ -892,6 +1128,8 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         fs::remove(slotPath / nameToRemove);
     fs::remove(slotPath);
     slotPath = saveFolder;
+    for (const auto* extraFile : save::additionalFiles)
+        fs::remove(slotPath / extraFile);
     for (auto nameToRemove :
          {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin", "ModularFramework.inventory"})
         fs::remove(slotPath / nameToRemove);

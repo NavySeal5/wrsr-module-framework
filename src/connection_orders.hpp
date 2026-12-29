@@ -37,7 +37,8 @@ bool transition(const grid::Installation&, grid::InstallPhase);
 bool abandon(const grid::Installation&);
 
 // Save data in front of the grid payload. Empty without orders.
-std::string encode(const grid::Anchors& live, const grid::Others& others);
+std::string encode(const grid::Anchors& live, const grid::Others& others,
+                   const std::map<std::string, std::string>& saved = {});
 // Removes the connection rows from the start of the payload. Throws std::invalid_argument.
 // The rows have no site. restore() finds it from the anchor.
 // The rank of a row is the number of grid orders of the building in front of it.

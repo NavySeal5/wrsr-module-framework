@@ -28,6 +28,16 @@ using Inventories = std::map<std::string, Inventory, std::less<>>;
 [[nodiscard]] std::string encode(const Record& record);
 [[nodiscard]] Record decode(std::string_view bytes);
 
+// Version 2 of mbf.grid. Each section has its own format identifier.
+struct GridImage {
+    std::string instances;
+    std::string ports;
+    std::string equipment;
+    bool operator==(const GridImage&) const = default;
+};
+[[nodiscard]] std::string encode_image(const GridImage& image);
+[[nodiscard]] GridImage decode_image(std::string_view bytes);
+
 // Opt-in client format. Owner, generation, version, prefix and tail descriptor share a checksum.
 // A damaged tail is usable only after the client validates its own independent frames.
 struct Segmented {

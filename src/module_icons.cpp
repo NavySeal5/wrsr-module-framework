@@ -215,10 +215,6 @@ void start(const TsmHost& host, RegisterTexture registerTexture) noexcept {
         // The extender checks subscribed icons before development icons.
         std::swap(roots[0], roots[1]);
         const auto game = roots[1].parent_path().parent_path();
-        wchar_t setting[MAX_PATH]{};
-        if (GetPrivateProfileStringW(L"tesmioloader", L"workshop_path", L"", setting, MAX_PATH,
-                                     (game / "tesmioloader" / "tesmioloader.ini").c_str()))
-            roots[0] = (game / setting).lexically_normal();
         load(roots, registerTexture, &host, game / "media_soviet/editor/cursor.png");
     } catch (...) {
         host.log("ModularFramework module icon scan failed. Using pixel icons for missing images.");

@@ -190,7 +190,8 @@ bool abandon(const grid::Installation& ticket) {
         store.erase(it);
     return true;
 }
-std::string encode(const grid::Anchors& live, const grid::Others& others) {
+std::string encode(const grid::Anchors& live, const grid::Others& others,
+                   const std::map<std::string, std::string>& saved) {
     const auto modules = grid::orders_of_all();
     std::lock_guard lock(guard);
     std::string rows;
@@ -208,7 +209,8 @@ std::string encode(const grid::Anchors& live, const grid::Others& others) {
             });
             rows += std::to_string(static_cast<unsigned>(t.phase)) + " " + std::to_string(t.slot) + " " +
                     std::to_string(t.type) + " " + t.module + " " + t.spot + " " +
-                    grid::encode_recipe(t.recipe) + " " + std::to_string(earlier) + " " + t.anchor + "\n";
+                    grid::encode_recipe(t.recipe) + " " + std::to_string(earlier) + " " +
+                    (saved.empty() ? t.anchor : saved.at(t.anchor)) + "\n";
             ++count;
         }
     return count ? std::string(magic) + std::to_string(count) + "\n" + rows : std::string{};

@@ -1,3 +1,4 @@
+#include <mbf/save.h>
 #include <mbf/wear.h>
 
 static uint32_t checkEquipment(const MbfEquipment* entry) {

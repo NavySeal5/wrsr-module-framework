@@ -59,7 +59,7 @@ generate waste.
 
 ## Run the diagnostic
 
-1. Close the game. Keep a backup of the installed DLL and INI. Use the
+1. Close the game. Keep a copy of the installed INI file. Use the
    [private installation instructions](../README.md#test-a-private-build)
    with the Release DLL. Keep the existing INI when you update.
 2. Under `[ModularFramework]` in `ModularFramework.ini`, set

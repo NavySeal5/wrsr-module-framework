@@ -1,5 +1,6 @@
 #include "transformer.hpp"
 #include "definitions.hpp"
+#include "port_manifest.hpp"
 #include "spot_pick.hpp"
 #include "terrain_import.hpp"
 #include <algorithm>
@@ -10,6 +11,74 @@
 #include <set>
 #include <vector>
 using namespace mbf::transformer;
+TEST_CASE("Saved native ports keep the building, spot, type, geometry, index and cable state") {
+    Building definition;
+    definition.moduleSlots = 3;
+    definition.spots = {{"east", Access::shared, {1, 0, 0}, {2, 0, 0}, {}},
+                        {"west", Access::shared, {-1, 0, 0}, {-2, 0, 0}, {}}};
+    definition.spots[0].contacts[0] = {{1, 2, 3}, {1, 2, 4}};
+    auto installed = definition.slots(4).added(0, 0).added(1, 1);
+    installed.occupied[0] = true;
+    const auto capture = [](const Building& d, const Slots& ports, std::string_view anchor = "plant|7|1#a") {
+        PortManifest manifest;
+        manifest.add(anchor, d, ports, {});
+        return manifest;
+    };
+    auto original = capture(definition, installed);
+    const auto saved = original.encode();
+    CHECK(saved.starts_with("MBFP1\n"));
+    CHECK(saved.find("east port 4 wired mbf.test_mv") != saved.npos);
+    CHECK(saved.find("west port 5 free mbf.test_hv") != saved.npos);
+    CHECK_NOTHROW(original.verify({})); // A legacy save has no manifest.
+    CHECK_THROWS_AS(original.verify("MBFP2\n"), std::invalid_argument);
+    CHECK_THROWS_AS(original.verify(saved + saved), std::invalid_argument);
+    CHECK_THROWS_AS(original.verify(saved.substr(0, saved.size() - 1)), std::invalid_argument);
+    CHECK_THROWS_AS(original.add("plant|7|2#a", definition, installed, {}), std::invalid_argument);
+    CHECK_THROWS_AS(capture(definition, installed, "plant|7|1#b").verify(saved), std::invalid_argument);
+    CHECK_THROWS_AS(PortManifest{}.verify(saved), std::invalid_argument);
+    CHECK_THROWS_AS(capture(definition, definition.slots(4).added(0, 0)).verify(saved),
+                    std::invalid_argument);
+
+    // Definition order, an unused spot and the native building index can change.
+    auto revised = definition;
+    std::swap(revised.spots[0], revised.spots[1]);
+    revised.spots.push_back({"new", Access::mv, {}, {}, {}});
+    auto remapped = revised.slots(4).added(1, 0).added(0, 1);
+    remapped.occupied[1] = true;
+    CHECK_NOTHROW(capture(revised, remapped, "plant|7|27#a").verify(saved));
+    for (unsigned change = 0; change < 8; ++change) {
+        auto d = definition;
+        auto ports = installed;
+        switch (change) {
+        case 0:
+            d.spots[0].id = "renamed";
+            break;
+        case 1:
+            d.spots[0].position.x += 0.001F; // Within the native recognition tolerance.
+            break;
+        case 2:
+            d.spots[0].direction.y += 1;
+            break;
+        case 3:
+            d.spots[0].contacts[0][1].z += 1;
+            break;
+        case 4:
+            ports.occupied[0] = false;
+            break;
+        case 5:
+            std::swap(ports.index[0], ports.index[1]);
+            break;
+        case 6:
+            ports.typeCode[1] = 1;
+            break;
+        case 7:
+            ports.index[1] = ports.index[0];
+            break;
+        }
+        INFO("change " << change);
+        CHECK_THROWS_AS(capture(d, ports).verify(saved), std::invalid_argument);
+    }
+}
 TEST_CASE("Only reviewed forest height hooks can forward the terrain import") {
     using namespace mbf::native::terrain;
     constexpr uintptr_t module = 0x10000000;

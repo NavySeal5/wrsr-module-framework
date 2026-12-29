@@ -89,7 +89,7 @@ You can replace an installed module with another module of the same slot group. 
 
 A simulation with a linked inventory must register `MbfReplacementApi` in [grid.h](../include/mbf/grid.h). Get it with `mbfReplacement(api)` and call `configureReplacement` for each asset. The callback replaces one unit with one inventory change that has the serial of the old item. Without the callback, a linked inventory has no replacement. An inventory without a link needs no call. If the old module of a paid order is no longer there, the framework asks the simulation to install the new module with the usual request.
 
-A save with a replacement order uses the order format `MBFI3`. A save without one keeps `MBFI2`. An older framework version cannot load `MBFI3`.
+All new module orders use `MBFI4`. The reader accepts `MBFI1`, `MBFI2` and `MBFI3`. See [save compatibility](save-compatibility.md).
 
 ### Owner test for replacement in a disposable republic
 
@@ -199,33 +199,25 @@ The current asset profile cannot distinguish DLC generations that use the same n
 ## Storage
 
 The framework saves every completed building with a registered grid profile, including unopened buildings.
-It writes ModularFramework.inventory in the save folder after the four native save files change.
-Keep the complete save folder together. The framework checks the slot, timestamps, file hashes,
-and record integrity during import. It checks building identity and slot placement after
-world initialization returns and each occupied building list entry has its index as its ID.
-If an ID is temporary, the Modules section shows **Waiting for building IDs.**
-The framework checks again on input refresh, even while paused. Checks are at least
-100 ms apart. Opening the building panel or saving also triggers a check.
-Leaving the republic cancels the pending load.
+After the native save, the framework writes a versioned inventory and a save ID file.
+Keep the complete folder. See [save compatibility](save-compatibility.md) for first use,
+older saves, recovery and checks for a disposable republic.
 
-The framework blocks inventory edits and writes until the checks pass. For a saved
-inventory, expect `inventory deferred`, an optional `inventory waiting for building IDs`,
-then `inventory scan` and `inventory loaded`. A valid ID that differs from the saved ID
-still causes rejection. If the waiting message persists, keep the original save and
-check the loader log for the first index and observed ID.
-A missing file permits a new inventory. A rejected file disables editing. Keep the previous save if a write fails.
-A new game on a map starts with an empty inventory. A map path is a path that is not a save folder or a reload
-folder. If its folder contains ModularFramework.inventory, the framework rejects the load.
-Check the loader log for inventory saved, loaded, rejected or disabled messages.
+The framework waits for world initialization and for each occupied entry to have its final
+building index. The panel shows **Waiting for building IDs.** Input refresh, the building
+panel and the save hook can retry the check at intervals of at least 100 ms. A change of
+republic cancels the check. The framework blocks edits and inventory writes until the checks
+pass. Look for `inventory deferred`, an optional `inventory waiting for building IDs`,
+then `inventory scan` and `inventory loaded`. A changed index can pass if the saved instance
+has exactly one matching building. If the check fails, keep the previous save. Native
+saves can still run.
 
-If the panel shows **Inventory does not match this save**, the inventory belongs to a different
-snapshot. This can occur when an autosave slot is reused. The log shows separate checks for the
-folder, content and timestamps. A value of 0 means the check failed. The framework blocks inventory
-edits and inventory writes for that session. Native saves can still run. An inventory capture refusal
-after the rejection is a consequence of this block. Restore a complete matching save to keep previous
-module choices. To test default modules, use a disposable republic without an inventory file.
+A building that moves in the list after a demolition keeps its equipment and work.
+The framework retires the old ID when the game destroys a building or creates one
+at the same address. Check the log for `building lifetime hooks create=1 destroy=1`.
 
-The save, import, world initialization and release hooks accept the original game entries and recognized Tesmio jumps.
+The building constructor, destructor, save, import, world initialization and release
+hooks accept the original game entries and recognized Tesmio jumps.
 Other plugins are optional. An unknown entry disables inventory editing.
 ModulesProbe controls the panel. Storage runs independently when the framework is enabled.
 
@@ -239,8 +231,9 @@ It saves the record again while the building exists.
 An inactive module has no effect and uses no resources. It does not count for simulations, production,
 dependencies or repair cost. The grid shows it in its saved slot with the name, the default icon and
 the cause. You can remove it there. This gives no refund and no waste, and the module cannot return.
-When the mod returns, the next load makes the module active again. If its saved slot is in use, the
-framework uses another free slot of the same group. Profiles with a
+When the mod returns, the next load can activate the module in its saved slot. If a
+new-format slot is in use, the module stays inactive. An old absolute slot can use another
+free slot of the same group during migration. Profiles with a
 [capacity provider](profiles.md#slots-for-each-building) keep the original slot number.
 
 A building without a module profile keeps all its saved modules until a profile returns.
@@ -252,8 +245,8 @@ is off, the framework keeps the order. A later load can install it.
 Limits:
 
 - A record shows only if its saved slot is inside the group and no active module uses that slot.
-  Saved slot numbers count across all groups. Thus, a new group size can hide a record. Hidden records
-  stay in the save data.
+  New slots use the category and position in that category. A smaller group can hide a record.
+  Hidden records stay in the save data.
 - Each building can run one order. Other kept orders for that building wait for a later load.
 - A started order that was kept while construction was off can find no native job when construction
   is on again. The framework then stops the order.

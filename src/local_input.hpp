@@ -11,15 +11,24 @@ inline std::string utf8(const fs::path& path) {
     const auto value = path.generic_u8string();
     return {value.begin(), value.end()};
 }
-// The Workshop item folders in the order of priority. The game folder contains the program.
+// Buildings and packages prefer the local item. The icon reader reverses this order.
+inline std::array<fs::path, 2> item_roots(const fs::path& game) {
+    const auto ini = game / "tesmioloader" / "tesmioloader.ini";
+    wchar_t setting[MAX_PATH + 1]{};
+    const auto length =
+        GetPrivateProfileStringW(L"tesmioloader", L"workshop_path", L"", setting, MAX_PATH + 1, ini.c_str());
+    if (length == MAX_PATH)
+        throw std::runtime_error("Workshop path too long");
+    const auto steam = game.parent_path().parent_path();
+    auto workshop = length ? (game / setting).lexically_normal() : steam / "workshop" / "content" / "784150";
+    return {game / "media_soviet" / "workshop_wip", workshop};
+}
 inline std::array<fs::path, 2> item_roots() {
     wchar_t path[MAX_PATH]{};
     const auto n = GetModuleFileNameW(nullptr, path, MAX_PATH);
     if (!n || n >= MAX_PATH)
         throw std::runtime_error("Missing game path");
-    const auto game = fs::path(path).parent_path();
-    const auto steam = game.parent_path().parent_path();
-    return {game / "media_soviet" / "workshop_wip", steam / "workshop" / "content" / "784150"};
+    return item_roots(fs::path(path).parent_path());
 }
 inline fs::path local_path(const fs::path& raw) {
     auto path = fs::absolute(raw).lexically_normal();

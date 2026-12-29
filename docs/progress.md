@@ -1,5 +1,237 @@
 # Development log
 
+## Workshop folders, save names and ZIP warning, 29 December 2026
+
+Private Modular Building Framework 0.5.2 at `b920e02` and Heating Rework
+0.36.2 at `0d1a2e0`. Both checkouts had local changes. The main framework
+API stays at 2. The save formats and the save identity extension are unchanged.
+
+- [Workshop folders](package-scan.md#locations). The icon, cost, connection
+  and package readers use the same `workshop_path` setting. The default
+  location, local item priority for definitions and subscription priority
+  for icons remain the same.
+- [Save events](save-events.md). The framework sends the Windows folder
+  name as UTF-8 to `mbf.save` version 2. Version 1 still accepts ASCII names
+  only. Both tables use one registration list. Heating Rework decodes the
+  UTF-8 event and checks the corresponding native folder on reload.
+- [ZIP saves](save-compatibility.md#zip-saves). After a ZIP save, the game
+  overlay shows a warning for 15 seconds. The warning takes no input.
+  The ZIP file still omits module data. A change of republic clears the
+  warning. The temporary reload folder does not trigger it.
+
+### Verification
+
+- Offline. The first `./scripts/verify.ps1` run found an obsolete PowerShell
+  path in the vcpkg build cache. For Debug and Release,
+  `cmake --preset <preset> -U Z_VCPKG_PWSH_PATH -U Z_VCPKG_POWERSHELL_PATH`
+  refreshed the paths. The repeat passed all 34 Debug tests.
+- SDK. `./scripts/verify.ps1 -Full -Preset Release` passed 50 of 50 tests,
+  formatting and static analysis on 48 sources. MSVC reported the existing
+  C4459 warning in `src/plugin.cpp`. The inputs included Vanilla UI Extender
+  at `b700efc` and TesmioLoader API 4 headers from Vehicle Production
+  Manager at `67b64fa`. The mock save set the ZIP flag during the call.
+  The test checked the warning draw list, input, expiry, previous files,
+  subscriber count, internal reload and change of republic.
+- Regression check. `./build/workshop-review/check.ps1` found one icon,
+  one building and one package in the custom folder. Each save sent one
+  notification. The first test compared native bytes with UTF-8 bytes.
+  With the expected names in UTF-8, the Workshop check passed five
+  assertions and each save run passed 269. All fixtures were synthetic.
+- Game file. `./scripts/binding-check.ps1` matched the executable hash and
+  12 patterns on 1.2.0.9, Steam build 26953348. The shared index includes
+  the two ZIP flag checks.
+- Installation. Republic MCP `list_game_processes` and `Get-Process` found
+  no game. `Copy-Item` replaced the private framework DLL. `Get-FileHash`
+  confirmed an unchanged INI and a matching Release DLL with SHA-256
+  `09F4CACED69072522AC2E372F7937E445B298CE97655082B2D79F9BEB0DE451C`.
+- Consumer. In Heating Rework, `./scripts/verify.ps1 -Full -Preset Release`
+  passed all 126 tests and formatting. The save test used version 2 to save
+  and load `café`. Both DLL load orders passed. The game was still closed.
+  `Copy-Item` installed the private Heating Rework DLL. `Get-FileHash`
+  confirmed an unchanged INI and a matching Release DLL with SHA-256
+  `B159D0401C6A0DDB86D32CCA4F4BB95ECD0386AFD846821E0BA7B6A1C479DB59`.
+- In game. Pending [owner checks](save-compatibility.md#owner-checks-in-disposable-republics).
+  Check both Workshop paths, the Library, connection costs and installation.
+  Use the new DLLs together for the accented name and ZIP checks. No game
+  session, Workshop upload or publication occurred.
+
+## Steam Workshop review, 29 December 2026
+
+Keep 0.5.1 private until the save and installation checks pass. This review
+used `b920e02` with local changes. No plugin code or game files changed.
+
+1. **Warn players about saves.** [ZIP saves](#autosave-investigation-24-december-2026)
+   omit the framework files. The [save code](../src/native_inventory.cpp#L314)
+   reports a skipped write only in the log. The framework verified both
+   synthetic folder saves. The subscriber received one notification for
+   the name that started with `cafe_` and none for `café_`.
+   The [version 1 callback](../src/save_events.hpp#L31) accepts ASCII only.
+   A dependent mod can miss the save. Tell players to use folder saves with
+   ASCII names. Show a warning in the game when the framework cannot save
+   module data or notify a dependent mod.
+2. **Use the configured Workshop folder for all readers.** With
+   [TesmioLoader's `workshop_path`](https://github.com/MaxLegend/TesmioLoader/blob/master/docs/09-plugins.md),
+   the [icon reader](../src/module_icons.cpp#L214) found one icon.
+   The [other readers](../src/local_input.hpp#L15) found zero buildings
+   and zero packages. Both scans found one item when given the same folder
+   directly. Use one function to get the folder. Test both locations.
+3. **Prepare a reproducible package.** Git does not track the new
+   [save sources](../cmake/Targets.cmake#L11) or the compatibility test yet.
+   The Release folder has no `verified.json`. Run
+   `./scripts/verify.ps1 -Full -Preset Release` on a clean revision.
+   Follow the [distribution plan](design.md#plugin-distribution-and-dependencies-point-163117).
+   Include the DLL, default INI, Dear ImGui licence, 16 connection icons
+   and player instructions. Exclude [the test DLL](../BUILDING.md#disposable-save-probe).
+   Explain which mods supply modules and that `PackageScan=0` is the default.
+   Replace the [manual test steps](../README.md#test-a-private-build) in
+   the player guide with subscription instructions. Include the separate
+   TesmioLoader setup and Vanilla UI Extender 1.21 for the Library.
+
+### Verification
+
+- Offline. The sandbox denied the vcpkg lock. With access to the lock,
+  `./scripts/verify.ps1` passed all 34 Debug tests.
+- SDK. `ninja -C build/Release -n` found no pending work.
+  `ctest --preset Release --output-on-failure` passed all 50 tests in the
+  existing build. No new plugin build or consumer test ran.
+- Local diagnostic. `./build/workshop-review/check.ps1` used Release
+  objects and synthetic files. It measured the results in steps 1 and 2.
+  The first link needed the console subsystem. The first accented test
+  also changed a map name in a separate log check. With that map name in
+  ASCII, both save runs passed 248 assertions each. The diagnostic prints
+  the notification and discovery counts separately.
+- Game file. `./scripts/binding-check.ps1` matched the executable hash and
+  all ten patterns. `Get-FileHash` confirmed that the installed DLL matched
+  the Release DLL. The default INI matched the one in the build directory.
+- In game. Pending [owner checks](save-compatibility.md#owner-checks-in-disposable-republics)
+  for saves, building IDs and connections. Test the Workshop installation
+  without a local DLL of the same name. Check the loaded path in the log.
+  No Workshop item was staged or published.
+
+## DLL installation and cleanup, 29 December 2026
+
+Replace the DLL without making a backup. Keep the installed INI file.
+If you need an earlier DLL, [build and verify it](../BUILDING.md#commands)
+from the required source revision. Earlier entries record the backup
+paths in use at the time of each test.
+
+- `Remove-Item -LiteralPath` removed six old CMake builds, obsolete test
+  files and 50 DLL backups from `build`. The age limit was 24 hours.
+  `Get-FileHash` confirmed that the two newer DLL backups, the Release
+  DLL and the selected settings and source files stayed unchanged.
+- `./scripts/verify.ps1` passed all 34 offline tests. No SDK or in-game
+  tests ran. The installed plugin did not change.
+
+## Building identity and save checks, 28 December 2026
+
+Private Modular Building Framework 0.5.1 on `b920e02` with local changes.
+The public API stays at version 2. The save service and its identity
+extension stay at version 1. The native save format is unchanged.
+
+### Evidence and changes
+
+- On game 1.2.0.9, Steam build 26953348, placement and import call the
+  building constructor at RVA `276C10`. Removal and world release call the
+  destructor at `17D500`. The two hooks retire any serial at that address
+  before the previous function runs. Unknown entries disable the inventory.
+  This leaves the Waterworks registration hook at `17E680` unchanged.
+- The removal routine at `17B600` can shift surviving buildings in the list
+  at `17C03C` to `17C0D5`. The save calls `450BD0` at `451129`.
+  It writes the new index at `450ECD`. The framework now keeps each live
+  key and writes the new list positions to the manifest, equipment, module
+  orders and connection orders. It checks list membership before it uses a
+  recorded address. The load still waits for final indices.
+- The folder save writes networks at `4523BB` to `452783`. Late writes
+  include statistics, tools, replacement history, used vehicles and windows
+  at `452E74` to `453102`. The new marker checks 11 required files and up
+  to six network files. It checks write times in the original directory.
+  The framework records an overwrite before it calls the game. It removes
+  the temporary record after successful replacement or an unchanged folder.
+  An incomplete save blocks the inventory and sends no event.
+- [Save compatibility](save-compatibility.md) gives the upgrade and recovery
+  procedure. The reader accepts 0.4.1 and 0.5.0 with their original checks.
+  A new marker needs 0.5.1. Use **Save As** and keep the original backup.
+
+### Verification
+
+- `./scripts/verify.ps1` passed all 34 Debug targets.
+- `./scripts/verify.ps1 -Full -Preset Release` passed all 50 targets,
+  formatting and static analysis on 48 sources. The build used Vanilla UI
+  Extender at `b700efc` and TesmioLoader API 4 from Vehicle Production
+  Manager at `67b64fa`. A separate CTest run with `--repeat until-fail:5`
+  passed all nine selected save, identity, grid, connection and SDK tests
+  on every pass.
+- The first checks found missing test bindings, a formatting error and
+  an unnecessary copy of the temporary ID. The code now uses the same
+  pointer conversions as the other adapters. Two repair tests showed
+  that an order must wait through a temporary change in progress. The
+  corrected code checks membership separately from the work conditions.
+  Tests use synthetic files and simulated native calls.
+- Heating Rework at `0d1a2e0` with local changes passed all 126 targets
+  with `./scripts/verify.ps1 -Full -Preset Release`. These include paired
+  recovery and both load orders. Waterworks at `b3d08d0` with local changes
+  passed `./test_dam_modules.ps1` against the Release core.
+- The game was closed. The installed private DLL matches the Release DLL.
+  SHA-256 is `4A964AAAF3292C7027352C806A0180716F440D9DB7E7AB7681852CE993062EDC`.
+  The backup is `build/Release/previous-678AD9FDA7C8824D6E960A3BB53F05E7F887464CD7BB9768FA2099316FF30E7F.dll.bak`.
+  The installed INI hash stayed the same.
+- The [owner checks](save-compatibility.md#owner-checks-in-disposable-republics)
+  are pending. Use disposable republics. Check both hooks, rapid rebuilds,
+  surviving buildings, connected ports, folder autosaves, paused overwrites
+  and transfers. Confirm that the game keeps the temporary file during an
+  overwrite and rewrites the required files. Keep the release private.
+- No permanent native building ID or independent native save number was
+  verified. A path that skips both object hooks and all intervening checks
+  can still escape detection. A complete rollback with identical file
+  evidence is indistinguishable from a genuine restore. Copies to another
+  directory can have different write times. The framework keeps no separate
+  history. ZIP archives still lack persistent framework data.
+
+## Save compatibility, 28 December 2026
+
+Private Modular Building Framework 0.5.0 on `b920e02` with local changes.
+The build used Vanilla UI Extender headers at `b700efc` and TesmioLoader API
+4 from Vehicle Production Manager at `67b64fa`. The original `mbf.save`
+version 1 table remains the first part of the [extended service](save-events.md).
+The framework API stays at version 2.
+
+- The framework assigns a serial to each complete building in the save scan.
+  It can match a changed index by an exact, unique placement. It rejects a
+  missing or ambiguous match. Count queries reject a retired instance.
+- Each folder save has a new ID and a separate marker. The loader checks both
+  files and the native hashes. A player folder with neither file needs explicit
+  first use. A partial pair blocks the inventory.
+- The [version 2 inventory](save-compatibility.md) reads older files before
+  migration. Slot positions are relative to the category. A paid order can wait
+  for its original slot. The connection manifest checks added ports, wires
+  and reservations before the player can edit the grid.
+- Offline verification with `./scripts/verify.ps1` passed 34 of 34 Debug
+  targets. The fixed version 1 and version 2 vectors use synthetic data.
+  The first integration run found obsolete reset and renumbering expectations.
+  The next run found a label alignment error. The mock game now checks
+  confirmation, cancellation, changed files, world switches and ID reuse.
+- Release verification with `./scripts/verify.ps1 -Full -Preset Release`
+  passed 50 of 50 targets, formatting and static analysis on 47 sources.
+  A second CTest run with `--repeat until-fail:5`
+  passed all nine selected save, identity, grid, port and SDK targets in
+  each run. MSVC reported the existing C4459 warning in `src/plugin.cpp`.
+- Heating Rework at `0d1a2e0` with local changes passed all 126 targets with
+  `./scripts/verify.ps1 -Full -Preset Release`. These include the paired
+  save check, recovery and both DLL load orders. The consumer still uses its
+  inventory digest. Waterworks at `b3d08d0` with local changes passed
+  `./test_dam_modules.ps1` against the Release core. This covers the two
+  turbine bay sizes, saved orders, machine repairs, replacements and reload.
+- The game was closed. The installed private DLL matches the Release DLL.
+  Its SHA-256 is `678AD9FDA7C8824D6E960A3BB53F05E7F887464CD7BB9768FA2099316FF30E7F`.
+  The previous DLL is in `build/Release/previous-4906B70FE8A474EF32AEF710D26CC421B9FE1C11EF52E53F16C3FF1DCF6B16C8.dll.bak`.
+  The hash of the installed INI stayed the same.
+- Native checks are pending. The [owner checklist](save-compatibility.md#owner-checks-in-disposable-republics)
+  covers first use, migration, autosaves, rapid reconstruction, a missing
+  companion and wired ports. The game has no verified permanent building ID.
+  A rebuild that reuses all observed values between checks can escape detection.
+  A full stale pair with identical native files also needs independent evidence.
+  Keep a separate version 1 backup. Older plugins cannot read version 2.
+
 ## Turbine installation costs, 28 December 2026
 
 Private changes on Modular Framework 0.4.1 at `484e811` and Waterworks
@@ -1499,14 +1731,14 @@ The CLI checks standard effects. A consumer property requires a registered provi
   formatting and static analysis on the final source. Logs are in
   `build/effects-release-final.log` and `build/effects-consumer-final.log`.
 - Installation pending. The unrestricted `Get-Process -Name SOVIET64` check
-  stopped the installation before backup or copy. Republic MCP
+  stopped the installation before the copy. Republic MCP
   `list_game_processes` confirmed PID 5524. Sandbox process checks did
   not show it. Use the unrestricted check before each copy.
   `Get-FileHash` confirmed the installed DLL still has SHA-256
   B46D51E51E8688A1B601C7CE40C8BA1DDE3D669AD06CFEAC2988271E39AAA27D.
   The verified Release DLL has SHA-256
   385E02F5FD11A0D8014F5F8AEE8AE12018ACD5945816C4A1BFBD2F3519025FD1.
-  When the game closes, back up the previous DLL, preserve the INI and check both hashes.
+  When the game closes, install the verified DLL. Keep the INI and check both hashes.
 
 ### Native checks
 

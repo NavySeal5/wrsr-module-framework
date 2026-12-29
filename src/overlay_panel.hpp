@@ -9,6 +9,8 @@ std::wstring building_name(std::string_view key);
 void load_font();
 bool pointer_in_window();
 void draw_pointer(bool covered, bool systemHidden);
+// Draw a passive notice on the first focused frame after a ZIP save.
+bool draw_zip_warning(uint64_t now);
 
 // Input refresh and display can run on different threads.
 class PanelMouse {

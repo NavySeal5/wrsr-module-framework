@@ -1,5 +1,6 @@
 #include "connection_orders.hpp"
 #include "equipment.hpp"
+#include "port_manifest.hpp"
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <stdexcept>
@@ -193,6 +194,28 @@ void end_works() {
 }
 } // namespace
 
+TEST_CASE("A new building index applies to both types of work in the saved queue") {
+    configure_works();
+    REQUIRE(pump(0));
+    REQUIRE(connections::add(port("a")));
+    REQUIRE(pump(1));
+    const auto original = save_all();
+    const std::string moved = "works|7|1";
+    const std::map<std::string, std::string> keys{{worksAnchor, moved}};
+    const auto stored = connections::encode(worksLive, {}, keys) + grid::capture(worksLive, {}, keys);
+    CHECK(save_all() == original);
+    grid::clear();
+    std::string_view payload = stored;
+    auto rows = connections::decode(payload);
+    REQUIRE(rows.size() == 1);
+    REQUIRE(rows.front().anchor == moved);
+    const grid::Anchors current{{works, moved}};
+    grid::restore(payload, current);
+    CHECK(connections::restore(std::move(rows), current, {}, yes).empty());
+    CHECK(kinds() == std::vector<bool>{false, true, false});
+    end_works();
+}
+
 TEST_CASE("A lost grid row does not move a connection behind the next module") {
     configure_works();
     for (bool middle : {false, true}) {
@@ -338,6 +361,56 @@ TEST_CASE("Orders survive encode and decode in all phases with exact recipes") {
     std::string_view plain = "MBFI2 data";
     CHECK(connections::decode(plain).empty());
     CHECK(plain == "MBFI2 data");
+    grid::clear();
+}
+
+TEST_CASE("A saved connection order reserves the same spot and geometry until installation") {
+    using namespace transformer;
+    grid::clear();
+    Building definition;
+    definition.moduleSlots = 2;
+    definition.spots = {{"pipe_out.north", only(15), {0, 0, 3}, {0, 0, 4}, {}},
+                        {"pipe_out.south", only(15), {0, 0, -3}, {0, 0, -4}, {}}};
+    auto north = ticket(yard, yardAnchor);
+    auto south = north;
+    south.slot = 0;
+    south.spot = "pipe_out.south";
+    REQUIRE(connections::add_all({north, south}));
+    const auto capture = [&](const Building& d) {
+        PortManifest result;
+        result.add(yardAnchor, d, d.slots(1), connections::queued(yard));
+        return result;
+    };
+    for (const auto phase : {InstallPhase::queued, InstallPhase::active, InstallPhase::complete}) {
+        if (phase != InstallPhase::queued)
+            REQUIRE(connections::transition(*connections::order(yard), phase));
+        const auto saved = capture(definition).encode();
+        const auto rows = parse(connections::encode(live, others));
+        grid::clear();
+        REQUIRE(connections::restore(rows, live, others, yes).empty());
+        auto revised = definition;
+        std::swap(revised.spots[0], revised.spots[1]);
+        CHECK_NOTHROW(capture(revised).verify(saved));
+        revised.spots[1].position.z = 5;
+        CHECK_THROWS_AS(capture(revised).verify(saved), std::invalid_argument);
+        revised.spots[1].id = "changed";
+        CHECK_THROWS_AS(capture(revised), std::invalid_argument);
+        revised = definition;
+        revised.spots[0].accepts = only(14);
+        CHECK_THROWS_AS(capture(revised), std::invalid_argument);
+        revised = definition;
+        revised.moduleSlots = 1;
+        CHECK_THROWS_AS(capture(revised), std::invalid_argument);
+        // A missing row must cause a mismatch even if the remaining order can start.
+        REQUIRE(connections::restore({rows.front()}, live, others, yes).empty());
+        CHECK_THROWS_AS(capture(definition).verify(saved), std::invalid_argument);
+        REQUIRE(connections::restore(rows, live, others, yes).empty());
+    }
+    PortManifest manifest;
+    auto installed = definition.slots(1).added(0, 15);
+    CHECK_THROWS_AS(manifest.add(yardAnchor, definition, installed, {north}), std::invalid_argument);
+    CHECK_THROWS_AS(manifest.add(yardAnchor, definition, definition.slots(1), {north, north}),
+                    std::invalid_argument);
     grid::clear();
 }
 

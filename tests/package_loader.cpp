@@ -1,9 +1,13 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include "package_loader.hpp"
 #include "building_modules.hpp"
+#include "building_scan.hpp"
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "inventory_service.hpp"
+#include "local_input.hpp"
 #include "resource_requests.hpp"
 #include "save_codec.hpp"
 #include <algorithm>
@@ -76,6 +80,46 @@ std::vector<std::string> ids(const CommitResult& result) {
     for (const auto& p : result.accepted)
         out.push_back(p.id);
     return out;
+}
+
+TEST_CASE("Buildings and packages use the loader Workshop path") {
+    const Folder f("override");
+    const auto game = f.path / "steamapps/common/game";
+    const auto ini = game / "tesmioloader/tesmioloader.ini";
+    const auto standard = f.path / "steamapps/workshop/content/784150";
+    const auto custom = f.path / "other library";
+    const auto defaults = local::item_roots(game);
+    CHECK(defaults[0] == game / "media_soviet/workshop_wip");
+    CHECK(defaults[1] == standard);
+    package(standard, "10", "unused");
+    package(custom, "20", "custom");
+    const auto building = custom / "20/plant";
+    write(building / "building.ini", "synthetic");
+    write(building / "mbf.building.jsonc",
+          R"({"format":1,"moduleSlots":1,"powerConnections":[{"id":"a","voltage":"MV",)"
+          R"("position":[4,0,1],"directionPoint":[3,0,1]}]})");
+    SECTION("Absolute path") {
+        write(ini, "[tesmioloader]\r\nworkshop_path=" + custom.string() + "\r\n");
+    }
+    SECTION("Relative path") {
+        write(ini, "[tesmioloader]\r\nworkshop_path=../../../other library\r\n");
+    }
+    SECTION("Empty override") {
+        write(ini, "[tesmioloader]\r\nworkshop_path=\r\n");
+        CHECK(local::item_roots(game) == defaults);
+        return;
+    }
+    SECTION("A truncated setting cannot select a different item directory") {
+        write(ini, "[tesmioloader]\r\nworkshop_path=" + std::string(MAX_PATH + 1, 'a'));
+        REQUIRE_THROWS(local::item_roots(game));
+        return;
+    }
+    const auto roots = local::item_roots(game);
+    CHECK(roots[0] == defaults[0]);
+    CHECK(roots[1] == custom);
+    CHECK(scan_building_costs(roots).buildings.contains("20/plant"));
+    package(standard, "11", "unused.second");
+    CHECK(PackageLoader{}.prepare(roots, {}).accepted == 1);
 }
 
 TEST_CASE("Discovery uses numeric order, the first root and one fixed path") {

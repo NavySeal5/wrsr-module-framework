@@ -55,6 +55,7 @@ struct WindowState {
     // The queued order of the cancel popup. 0 if the popup is closed.
     uint64_t cancel{};
     bool cancelConnection{};
+    uint64_t confirmSession{};
 };
 
 void configure_removal(const TsmHost&) noexcept;
@@ -87,6 +88,8 @@ bool can_open_order_window(const Byte* context, const Byte* window, const Byte* 
 void open_order_window(Byte* context, Byte* window, const Byte* building) noexcept;
 void order_window_tooltip(Byte* context) noexcept;
 void retry_inventory(uint64_t now) noexcept;
+uint64_t unmarked_session() noexcept;
+void initialize_unmarked(uint64_t session) noexcept;
 // True if the world initialization, load, save and release hooks are installed.
 bool inventory_ready();
 // Runs before each native world initialization. No lock of the framework is held.
@@ -106,6 +109,8 @@ void draw_spot_overlay();
 void cancel_spot_overlay(bool disable = false) noexcept;
 bool attach_input(const TsmHost&);
 bool attach_overlay(const TsmHost&);
+void queue_zip_warning() noexcept;
+void clear_zip_warning() noexcept;
 struct GridPane {
     const grid::View* model;
     WindowState& state;

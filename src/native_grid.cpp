@@ -264,6 +264,22 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
         return;
     }
     if (model.blocked) {
+        if (const auto session = unmarked_session()) {
+            const bool confirm = state.confirmSession == session;
+            c.text(x, y, L"No inventory files. Restore a backup if you used modules.", 0xff990000);
+            if (confirm) {
+                c.text(x, y + 26 * s, L"Use defaults for all buildings?");
+                if (c.button(x + 316 * s, y + 26 * s, 112, L"Confirm", 76)) {
+                    state.confirmSession = 0;
+                    initialize_unmarked(session);
+                }
+                if (c.button(x + 440 * s, y + 26 * s, 98, L"Cancel", 62))
+                    state.confirmSession = 0;
+            } else if (c.button(x, y + 26 * s, 248, L"First use in this republic", 210))
+                state.confirmSession = session;
+            y += 68 * s;
+            return;
+        }
         const auto message =
             model.power ? (model.reason == grid::Block::unavailable ? L"Connections unavailable."
                                                                     : L"Cannot verify the connections.")

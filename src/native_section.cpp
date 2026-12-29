@@ -260,8 +260,7 @@ void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, b
     start_inventory(host);
     production::set_fallback(production_fallback);
     const bool input = attach_input(host);
-    if (ui)
-        start_transformers(host, input && inventory_ready(), connectionFamilies);
+    start_transformers(host, ui && input && inventory_ready(), connectionFamilies);
     if (!input)
         host.log(
             "ModularFramework input refresh unavailable. Inventory retries on building display and save.");

@@ -8,7 +8,6 @@
 #include "resource_requests.hpp"
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <intrin.h>
 #include <map>
 #include <optional>
@@ -17,6 +16,7 @@
 
 namespace mbf::native {
 
+Byte* tracked_building(std::string_view);
 std::string building_anchor(const Byte*, std::string_view, uint32_t);
 namespace {
 using namespace installation;
@@ -103,20 +103,8 @@ std::optional<resources::Supply> check_material(const std::string& name) noexcep
     }
 }
 Byte* resolve(const grid::Installation& t) {
-    auto prefix = t.site.asset + "|" + std::to_string(t.type) + "|";
-    if (!t.anchor.starts_with(prefix))
-        return nullptr;
-    unsigned id{};
-    auto end = t.anchor.data() + t.anchor.size();
-    auto r = std::from_chars(t.anchor.data() + prefix.size(), end, id);
-    if (r.ec != std::errc{} || r.ptr == end || *r.ptr != '|')
-        return nullptr;
-    auto first = get<Address>(world(), 0x11bb8), last = get<Address>(world(), 0x11bc0);
-    if (!first || last < first || (last - first) % 8 || (last - first) / 8 >= 1000000 ||
-        id >= (last - first) / 8)
-        return nullptr;
-    auto* b = get<Byte*>(std::bit_cast<Byte*>(first), static_cast<size_t>(id) * 8);
-    if (!b || get<unsigned>(b, 0) != id)
+    auto* b = tracked_building(t.anchor);
+    if (!b)
         return nullptr;
     auto* def = get<Byte*>(b, 0x318);
     auto asset = get<std::array<char, 64>>(def, 0);

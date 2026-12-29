@@ -130,11 +130,13 @@ A building file thus has priority over the player setting.
   framework drops the order and writes a log line. There is no refund.
 - After a reload, the module cell of a new port can differ from the selected cell.
 - With `ModulesProbe=0` or `ModuleConstruction=0`, do not load a save with an
-  open order. An active or complete order waits and blocks the building. A queued order is dropped.
+  open order. An active or complete order can wait and block the building. If a
+  queued connection cannot be restored, the framework blocks inventory changes.
+  Load the original save with the required settings and building files.
 - A save with an open connection order has a `MBFC2` part. Each row also has the number
   of module orders of the building that are in front of it. The framework continues to
-  read `MBFC1`. An older framework version cannot load `MBFC2`. A save without a
-  connection order does not change.
+  read `MBFC1`. The [connection manifest](transformer-ports.md#save-compatibility)
+  checks the bindings of installed ports even when there are no orders.
 
 ### Owner test
 

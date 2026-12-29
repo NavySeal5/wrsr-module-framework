@@ -1,5 +1,18 @@
 # Transformer connections
 
+## Save compatibility
+
+The [version 2 inventory](save-compatibility.md) records each installed extra port
+and each order by building serial and spot ID. The native files keep the physical
+ports and network links. The framework checks the port index, type, local position,
+direction, contacts and wire status. It also checks the order targets and phases.
+Changing the order of the spot declarations alone preserves the binding.
+
+If any check fails, restore the original definitions and a complete save.
+The framework cannot rebuild a missing wire from the inventory. Version 1 has
+no saved spot manifest. On the first load the framework checks the available
+native data and orders. It cannot verify the former definition of an unused spot.
+
 For heating, pipes, conveyors and the other types, see
 [connection types](connection-types.md).
 

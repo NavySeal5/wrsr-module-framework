@@ -124,6 +124,13 @@ struct Installation {
     std::string replaces{};
     // Number of earlier grid rows in the save, including rows that failed to load.
     uint64_t savedEarlier{};
+    // Keep the original target when the profile or the part cannot supply this slot.
+    struct SavedSlot {
+        std::string category;
+        unsigned offset{}, width{};
+        bool operator==(const SavedSlot&) const = default;
+    };
+    std::optional<SavedSlot> unavailable{};
     bool operator==(const Installation&) const = default;
 };
 // A started order is always first.
@@ -212,8 +219,10 @@ void unlink(uint64_t handle) noexcept;
 using Anchors = std::map<Site, std::string>;
 // Anchor and site of all other complete buildings. Their saved modules stay inactive.
 using Others = std::map<std::string, Site>;
-std::string capture(const Anchors& live, const Others& others = {});
-void restore(std::string_view payload, const Anchors& live, const Others& others = {});
+std::string capture(const Anchors& live, const Others& others = {},
+                    const std::map<std::string, std::string>& saved = {});
+void restore(std::string_view payload, const Anchors& live, const Others& others = {},
+             const std::map<std::string, std::string>& remap = {});
 // Saved data that is not active. The owner list has the namespaces of unregistered modules.
 struct Inactive {
     size_t modules{}, buildings{}, orders{};
@@ -224,5 +233,7 @@ Inactive inactive();
 void clear(Block reason = Block::none);
 // False while the saved inventory waits or is blocked.
 bool usable();
+// Count queries have a site but no live anchor. Reject a retired instance.
+void set_anchor_check(bool (*current)(std::string_view));
 bool supports(std::string_view asset, uint32_t type);
 } // namespace mbf::grid

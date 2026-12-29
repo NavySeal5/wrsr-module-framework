@@ -263,12 +263,15 @@ and a construction office with materials and workers.
 
 ## Save and reload
 
-The MBFI2 header records each building anchor, type, module ID, slot,
-phase and original requirements. A change to a recipe affects only new
-orders. The reader also accepts MBFI1 temperature controller orders.
-A save without orders keeps the previous inventory format. The game
-saves deliveries, worker progress and vehicle assignments. Keep the
-framework and module plugins enabled when you reload an active order.
+The `MBFI4` header records the building key, type, module ID, replacement,
+slot category, position in the category, width, phase and original bill.
+The reader also accepts `MBFI1`, `MBFI2` and `MBFI3`. If an old order has
+no known category, the framework keeps its original absolute cell. An
+unavailable paid target can wait until a compatible profile returns.
+
+A change to a recipe affects only new orders. The game saves deliveries,
+worker progress and vehicle assignments. Keep the framework and module
+plugins enabled when you reload an active order. See [save compatibility](save-compatibility.md).
 
 ## Native test
 

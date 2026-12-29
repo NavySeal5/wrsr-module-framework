@@ -276,8 +276,11 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
     }
     host->log("ModularFramework  published %s v%u", MBF_SERVICE_NAME, MBF_API_VERSION);
     mbf::events::inventory = {};
+    mbf::events::update(MBF_SAVE_UNAVAILABLE);
     if (!host->provide(MBF_SAVE_SERVICE_NAME, MBF_SAVE_VERSION, &mbf::events::api))
-        host->log("ModularFramework  cannot publish optional save notifications.");
+        host->log("ModularFramework  cannot publish UTF-8 save notifications.");
+    if (!host->provide(MBF_SAVE_SERVICE_NAME, MBF_SAVE_ASCII_VERSION, &mbf::events::asciiApi))
+        host->log("ModularFramework  cannot publish legacy ASCII save notifications.");
     const bool probe = enabled(*host, "ModulesProbe");
     host->log("ModularFramework  ModulesProbe=%d", static_cast<int>(probe));
     showModules = probe;

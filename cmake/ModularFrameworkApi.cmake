@@ -1,6 +1,8 @@
 # Public entry point for local consumers. Include only the API headers.
 set(MBF_API_VERSION 2)
-set(MBF_SAVE_VERSION 1)
+set(MBF_SAVE_ASCII_VERSION 1)
+set(MBF_SAVE_VERSION 2)
+set(MBF_SAVE_IDENTITY_VERSION 1)
 set(MBF_BUILDINGS_VERSION 1)
 set(MBF_EFFECTS_VERSION 1)
 set(MBF_GRID_VERSION 1)

@@ -1,5 +1,18 @@
 # Development log
 
+## Private 0.6.1 candidate with inventory recovery, 31 December 2026
+
+Use commit `1d89514b1a8c705fef7cd505c594180548f680ac` for this candidate.
+This entry follows the build. The inventory format stays at version 1.
+
+- `./scripts/verify.ps1` passed all 41 offline tests.
+- `./scripts/verify.ps1 -Preset Release -Full -Analyze -Sdk ./third_party/tesmio` passed all 68 SDK build tests, formatting and static analysis.
+- `./scripts/binding-check.ps1` matched all 100 checks. `./scripts/check-extension-examples.ps1 -Preset Release` passed all 24 package orders. `./scripts/field-test.ps1 -Action Check` verified 31 modules and matched 183 of 1,328 designs, including nine schools.
+- `./scripts/package-release.ps1` verified 24 files in `build/dist/ModuleFramework-0.6.1-1d89514b/ModuleFramework-0.6.1.zip`. ZIP SHA-256 is `7BA6FA5B8A9ED7524A23190181082156010D5A0217DF54174C0E4F0362AAC514`.
+- Ran the three commands in INSTALL.txt in a clean source export. All 68 tests passed. The export and packaged source.zip have SHA-256 `077BB08B81F0D896831C7B6494DAA02C67100B87AAF7894629B6B24A02DC0629`.
+- The packaged DLL and installed manual DLL have SHA-256 `CBFCC4C45A41930667C826FC94783C13E7280007040DF8F2B089ED17BCBD717B`. The game was running. The private Workshop item still has the previous DLL.
+- Check initialization, reset and reload in a disposable republic. Complete the [game checklist](release-0.6.1.md) before publication.
+
 ## Module inventory recovery after the private candidate
 
 The notice identifies Module Framework, the save and the cause. Players can

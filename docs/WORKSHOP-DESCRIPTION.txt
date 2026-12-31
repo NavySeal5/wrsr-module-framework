@@ -1,0 +1,94 @@
+[h1]Module Framework[/h1]
+
+[b]Customize your buildings with installable modules.[/b]
+
+Module Framework allows mod authors to add equipment and upgrades to existing buildings in Workers & Resources: Soviet Republic. Each building has its own inventory, so you can customize individual buildings throughout your republic.
+
+Upgrade a factory's production equipment, improve the efficiency of a heating plant or install pollution filters in a mine. The available modules depend on the mods you install.
+
+[h2]Features[/h2]
+
+[list]
+[*]Install, replace and remove individual modules.
+[*]Compare available modules in the Module Library.
+[*]Check installation costs, requirements and effects before committing.
+[*]Use construction offices to deliver materials and install equipment.
+[*]Manage equipment wear and maintenance.
+[*]Add additional connections to supported buildings.
+[*]Generate waste when removing equipment.
+[*]Save installed modules independently for each building.
+[*]Combine modules from different mods in the same building.
+[/list]
+
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/blob/9770be1c337e166ba72740d3c48f745183128868/docs/builtin-properties.md]full list of supported effects on GitHub[/url].
+
+[h2]Module maintenance[/h2]
+
+With game maintenance enabled and the default framework settings, construction offices can service your modules. Open [b]Module maintenance[/b] below the building's usual maintenance panel to see wear, required workdays and materials.
+
+Each building tracks wear separately for each module category. If you add a second boiler when the first is at 40% wear, both boilers share that 40% wear. Wear increases even when the building is idle. It does not reduce production.
+
+Select [b]Service[/b] to request work manually. For automatic service, enable automatic search and [b]Machine replacement[/b] at a construction office. When several categories reach the office's machine wear threshold, the framework requests service for the most worn category first.
+
+Service costs depend on wear and the installation costs of all modules in the category. A building can service one category at a time. Completed service resets that category's wear to zero.
+
+[h2]For mod authors[/h2]
+
+Module Framework provides a shared system for creating and managing building upgrades.
+
+You can create modules using simple JSONC definitions, without writing a DLL. For more advanced functionality, you can implement custom effects and behaviours through the C++ API.
+
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/tree/9770be1c337e166ba72740d3c48f745183128868#tools-for-mod-authors]mod author documentation and examples on GitHub[/url].
+
+[h2]Requirements[/h2]
+
+[list]
+[*]Workers & Resources: Soviet Republic 1.2.0.9
+[*]TesmioLoader with API 4
+[*]Vanilla UI Extender 1.21 or newer
+[*]At least one compatible mod that provides modules
+[/list]
+
+[h2]Compatibility with other mods[/h2]
+
+[b]Module Framework interacts with many different game systems. Mods that modify the same game functions may cause incompatibilities.[/b]
+
+Potential areas of conflict include the following systems.
+
+[list]
+[*]Production, mining, resource consumption and treatment plants
+[*]Staffing, housing, public services and passenger stations
+[*]Cargo loading and unloading, including water, waste and vehicles
+[*]Electricity, heating, water, sewage and building connections
+[*]Pollution, waste generation and disposal
+[*]Construction office assignments, funding, reconstruction and maintenance
+[*]Building windows, controls and production displays
+[*]Simulation time, saving and loading
+[/list]
+
+[h2]Installation[/h2]
+
+[olist]
+[*]Install TesmioLoader.
+[*]Subscribe to Vanilla UI Extender and Module Framework.
+[*]Subscribe to compatible module mods.
+[*]Restart the launcher and enable the required plugins.
+[/olist]
+
+The framework automatically detects installed module packages.
+
+[h2]Important save information[/h2]
+
+[b]Disable ZIP compression for both manual saves and autosaves.[/b]
+
+The framework stores additional information inside your republic's save folder. ZIP compression excludes this information.
+
+Always back up your complete save folder before updating or removing mods.
+
+[h2]Source code and license[/h2]
+
+Module Framework is open source under the GNU General Public License v3.0.
+
+The Workshop item includes the complete source code, license and build instructions.
+
+[GitHub repository — link pending publication]

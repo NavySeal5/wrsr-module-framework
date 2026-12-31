@@ -2,24 +2,98 @@
 
 ## Workshop description draft
 
-Choose equipment for individual buildings. Compare modules in the Module Library before you build. Open **Modules** in a completed building to change its equipment.
+[Steam Workshop BBCode](WORKSHOP-DESCRIPTION.txt)
 
-- Check available space, requirements and costs.
-- Install or replace equipment. With maintenance on, a construction office can do the work.
-- Add connections where the building supports them.
-- Check how much waste a removal will produce.
+# Module Framework
 
-Install TesmioLoader API 4 separately. Enable Vanilla UI Extender 1.21 or later for the panel and Library. Subscribe to Module Framework and a compatible mod that supplies equipment. Restart the launcher and enable the plugins.
+**Customize your buildings with installable modules.**
 
-Use game version 1.2.0.9. Module Framework finds packages automatically. Restart the game after package changes. Keep a copy of your settings before updates.
+Module Framework allows mod authors to add equipment and upgrades to existing buildings in Workers & Resources: Soviet Republic. Each building has its own inventory, so you can customize individual buildings throughout your republic.
 
-**Turn off ZIP compression for saves and autosaves.** ZIP archives omit module data. Back up the entire save folder before an update.
+Upgrade a factory's production equipment, improve the efficiency of a heating plant or install pollution filters in a mine. The available modules depend on the mods you install.
 
-The item includes source.zip, INSTALL.txt and LICENSE. Module Framework uses GNU GPL version 3 only. See INSTALL.txt for build and removal instructions.
+## Features
+
+- Install, replace and remove individual modules.
+- Compare available modules in the Module Library.
+- Check installation costs, requirements and effects before committing.
+- Use construction offices to deliver materials and install equipment.
+- Manage equipment wear and maintenance.
+- Add additional connections to supported buildings.
+- Generate waste when removing equipment.
+- Save installed modules independently for each building.
+- Combine modules from different mods in the same building.
+
+See the [full list of supported effects on GitHub](https://github.com/NavySeal5/wrsr-module-framework/blob/9770be1c337e166ba72740d3c48f745183128868/docs/builtin-properties.md).
+
+## Module maintenance
+
+With game maintenance enabled and the default framework settings, construction offices can service your modules. Open **Module maintenance** below the building's usual maintenance panel to see wear, required workdays and materials.
+
+Each building tracks wear separately for each module category. If you add a second boiler when the first is at 40% wear, both boilers share that 40% wear. Wear increases even when the building is idle. It does not reduce production.
+
+Select **Service** to request work manually. For automatic service, enable automatic search and **Machine replacement** at a construction office. When several categories reach the office's machine wear threshold, the framework requests service for the most worn category first.
+
+Service costs depend on wear and the installation costs of all modules in the category. A building can service one category at a time. Completed service resets that category's wear to zero.
+
+## For mod authors
+
+Module Framework provides a shared system for creating and managing building upgrades.
+
+You can create modules using simple JSONC definitions, without writing a DLL. For more advanced functionality, you can implement custom effects and behaviours through the C++ API.
+
+See the [mod author documentation and examples on GitHub](https://github.com/NavySeal5/wrsr-module-framework/tree/9770be1c337e166ba72740d3c48f745183128868#tools-for-mod-authors).
+
+## Requirements
+
+- Workers & Resources: Soviet Republic 1.2.0.9
+- TesmioLoader with API 4
+- Vanilla UI Extender 1.21 or newer
+- At least one compatible mod that provides modules
+
+## Compatibility with other mods
+
+**Module Framework interacts with many different game systems. Mods that modify the same game functions may cause incompatibilities.**
+
+Potential areas of conflict include the following systems.
+
+- Production, mining, resource consumption and treatment plants
+- Staffing, housing, public services and passenger stations
+- Cargo loading and unloading, including water, waste and vehicles
+- Electricity, heating, water, sewage and building connections
+- Pollution, waste generation and disposal
+- Construction office assignments, funding, reconstruction and maintenance
+- Building windows, controls and production displays
+- Simulation time, saving and loading
+
+## Installation
+
+1. Install TesmioLoader.
+2. Subscribe to Vanilla UI Extender and Module Framework.
+3. Subscribe to compatible module mods.
+4. Restart the launcher and enable the required plugins.
+
+The framework automatically detects installed module packages.
+
+## Important save information
+
+**Disable ZIP compression for both manual saves and autosaves.**
+
+The framework stores additional information inside your republic's save folder. ZIP compression excludes this information.
+
+Always back up your complete save folder before updating or removing mods.
+
+## Source code and license
+
+Module Framework is open source under the GNU General Public License v3.0.
+
+The Workshop item includes the complete source code, license and build instructions.
+
+[GitHub repository — link pending publication]
 
 ## Change note draft
 
-This build includes the Module Library, installation orders, equipment replacement, connection modules, removal waste and folder save support.
+Manage equipment in individual buildings, compare modules in the Module Library and request maintenance by module category.
 
 ## Private preparation
 
@@ -30,5 +104,5 @@ Keep the test package separate. Exclude test DLLs, developer tools, consumer plu
 ## Publication checks
 
 - The local folder 9100000037 is a private test item. Confirm the assigned Workshop ID and the Script tag before publication.
-- Add a link to the public source revision after approval. Check anonymous access to the exact source.
+- After approval, publish the candidate revision and check anonymous access to every GitHub link.
 - Obtain approval for the change note, Git tag and upload. Check the published manifest, tags and hashes after upload.

@@ -1,5 +1,17 @@
 # Development log
 
+## Private 0.6.1 release candidate, 31 December 2026
+
+Use commit `9770be1c337e166ba72740d3c48f745183128868` for this candidate. This record follows the build. The inventory format stays at version 1.
+
+- Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze` with the bundled dependencies. The 68 tests, formatting and static analysis passed. All 100 checks in `./scripts/binding-check.ps1` matched. The only commit during verification corrected the standalone command in INSTALL.txt.
+- Ran `./scripts/check-extension-examples.ps1 -Preset Release` and `./scripts/field-test.ps1 -Action Check`. All 24 package orders passed. The validator found 31 modules and matched 183 of 1,336 designs. The school checks covered nine designs.
+- Ran `./scripts/package-release.ps1`. The output is `build/dist/ModuleFramework-0.6.1-9770be1c/ModuleFramework-0.6.1.zip`. SHA-256 is `05EEF5F8665C12D8787E85DB6BB8D8CF3C3F4F18C3ABA60ED78A6BB6C702A711`.
+- Extracted source.zip to an empty directory and ran the three commands in INSTALL.txt with six build jobs. All 68 tests passed. The packaged source hash matches the tested ZIP at `5E3BE2BD871750520A68ABB1BEBE755454BC17C6C5A07650B555D7A397E20659`. All 392 files matched the checkout after line ending normalization. The rebuilt DLL hash was `C927FDCE48A3618B113C3B03FE5A7DB604C3CC6D84ABA8DF4E08F1C12A1236DD`. Only PE timestamps and compiler-generated anonymous namespace identifiers differed.
+- Installed the verified release DLL with the game closed. SHA-256 is `1F293268C0C0D67C9FD7338C7274FBCCD778D724175A7A38106E7836AD68D2A6`. Eight live INI files retained their hashes. The local installation still has immediate installation and the four test packages. The release uses default settings.
+- Verified all 24 files in private test folder `9100000037`. Kept the preview and Workshop configuration. Its private description still refers to 0.6.0. No public item ID is confirmed. No tag or upload was made.
+- The owner must run the [candidate checks](release-0.6.1.md) in a disposable republic. Confirm the [Workshop text](workshop-0.6.1.md), public source link, tag and upload before publication.
+
 ## Six performance changes, 31 December 2026
 
 - Added the empty site index, direct reads with lifetime checks, numeric property keys, shared static effects, prepared cargo rates and combined staff and recipe calculations. No changes to the public API or save format.

@@ -32,7 +32,7 @@ Extract the archive into an empty directory. Use an x64 Visual Studio
 or later and Ninja. Set VCPKG_ROOT to a bootstrapped vcpkg checkout.
 Run these commands from the extracted directory.
 
-cmake --preset Release -DBUILD_INTEGRATION=ON -DTESMIO_SDK:PATH=./third_party/tesmio
+cmake --preset Release -DBUILD_INTEGRATION=ON "-DTESMIO_SDK:PATH=$PWD/third_party/tesmio"
 cmake --build --preset Release
 ctest --preset Release --output-on-failure
 

@@ -1,12 +1,89 @@
-# Save compatibility in 0.5.2
+# Development inventory and recovery
 
-The file formats are the same as in 0.5.1. [Save notifications](save-events.md)
-can now include accented folder names.
+**Use a new test republic or a save that has never used the framework.**
+The development DLL accepts one inventory format. Earlier development
+saves have no migration path. Keep each previous test save with its
+matching build. Do not remove the companion files to force first use.
+
+## Recover a save
+
+Keep your own backup of the complete save folder. The framework does not
+make backup copies. Older recovery folders stay on disk. The framework
+does not read, change or remove them.
+
+To restore a backup, close the game. Copy the complete backup to a new
+folder under `media_soviet/save`. Install the matching module packages and
+DLLs. Load the copy and check modules, condition, orders and connections.
+
+## Overwrite a damaged destination
+
+From a republic with a working inventory, select **Save As**, turn off ZIP
+compression and select the old slot. Do not delete the inventory, snapshot,
+temporary files or save marker. Overwriting replaces the old contents.
+It cannot recover equipment from the old republic.
+
+| Previous inventory | Message after a successful overwrite |
+| --- | --- |
+| Unsupported format or version | **Incompatible save replaced** except for numbered autosaves |
+| Invalid data, a missing companion or mismatched files | **Damaged save replaced** |
+| An unfinished write left a save marker or temporary file | **Interrupted save replaced** |
+
+An interruption takes priority over an old format. The framework identifies
+autosaves by the name `autosave` followed only by digits. For example,
+`autosave5` qualifies and `autosave5_manual` does not. Failed saves still
+give a warning. Loading an incompatible save still gives an error.
+
+For an invalid destination the framework holds the contents of its own
+files in memory during the save. After a complete native write, it checks
+that the active republic and these files still match. Only then can it
+replace an old interruption marker and remove stale temporary files.
+A marker stays in place until the inventory and snapshot are complete.
+
+If the live inventory is blocked or the native write is incomplete, the
+framework stops the inventory write. The game can still write its native
+files. Keep the last good save. Use a new folder for the next save after
+you correct the problem.
+
+## What the warnings mean
+
+The framework shows notices near the top of the game screen. You can keep
+the Modules panel closed. Check `tesmioloader.log` for technical details.
+
+- **Red.** Keep the original save. The notice stays until the condition
+  changes or you leave the republic. A successful folder save clears a
+  previous save failure. It does not repair the earlier save.
+- **Amber.** Read the instructions, then select **Acknowledge**. This
+  closes one warning. It does not change module data or start repairs.
+  The next warning appears if there is another one.
+- **Blue.** A status message appears for 10 seconds after a successful
+  retry, a successful save after a failure, first use or module recovery.
+
+A change of republic clears the notices. If the framework can receive input
+but cannot show the overlay, it uses a Windows message box. If the input
+binding also fails, check the loader log and the Modules panel.
+
+### Actions
+
+- **Waiting for building IDs.** Automatic checks stop after 30 seconds.
+  Open **Modules** and select **Retry load** to start a new check. A change
+  of republic cancels the retry.
+- **Read-only recovery.** The framework can show modules for verified
+  buildings. It stops edits, work orders and inventory writes. A missing
+  building with saved equipment, an invalid work section or a failed
+  connection check can cause this condition. The log gives the reason.
+  Restore the original definitions or a complete save. Do not overwrite
+  the source. A missing identity without equipment or connections does
+  not stop the other buildings if verified matches remain.
+- **Inventory unavailable.** A damaged file, an invalid identity table or
+  a mismatched native save can prevent all recovery. Use a complete copy.
+- **Inactive modules.** The log separates missing definitions, incompatible
+  modules and modules outside the current capacity. These records stay in
+  the inventory. Restore the package or capacity to use them again.
 
 ## ZIP saves
 
 ZIP archives omit the two framework files. After a manual ZIP save or a ZIP
-autosave, a warning appears for 15 seconds. Select **Save As**. Turn off ZIP
+autosave, select **Acknowledge** to close the warning. Select **Save As**. Turn off ZIP
 compression and use a new folder. Use folder autosaves too. Keep the last good
 save until you load the new folder and check your modules.
 
@@ -42,23 +119,51 @@ all native files and all consumer files together.
 
 | Input | Check and action |
 | --- | --- |
-| `mbf.grid` version 1 without a marker | Require the original folder name, native hashes, write times and exact building keys. Read the original equipment and orders. Upgrade only on a successful new save. |
-| `mbf.grid` version 2 with `mbf.snapshot` version 1 | Check both records, their common ID and the inventory checksum. Match the four native file hashes. A full folder copy can have a different name and dates. |
-| `mbf.grid` version 2 with `mbf.snapshot` version 2 | Check both records and the extended native file record. For the original folder, also compare the file write times. |
+| Current inventory and snapshot | Require the same save ID, all required sections and matching native files. |
+| Any earlier development format | Stop the load of module data and report an unsupported format. |
 | A partial pair, a mixed pair, a damaged record or an unsupported version | Stop module and connection changes. Keep the original data. |
 | `terrain_reload` | Use a matching in-memory image once. Do not write folder companions or issue a save notification. A ZIP archive alone cannot supply this image. |
 
 The file names are `ModularFramework.inventory` and `ModularFramework.snapshot`.
-Keep a separate backup for each older version. Version 0.5.0 cannot read a
-version 2 marker. Version 0.4.1 cannot read a version 2 inventory. Loading
-an older version does not change the files. A successful new folder save
-writes the current versions and gets a new 128-bit ID, even during a pause.
+Both records use version 1 during development. The first release will
+establish the compatibility baseline. Until then, a change to the format
+can invalidate a development save. A successful folder save gets a new
+128-bit ID, even during a pause.
 
 ## How the framework checks a save
 
-Both files use the `MBF1` envelope and a checksum. The inventory uses the
-`MWF2` frame. The marker contains the inventory checksum. In marker version 2,
-a separate `mbf.native` record also has the same ID and its own checksum.
+Both files use the `MBF1` envelope and a checksum. The marker contains
+the inventory checksum. A separate `mbf.native` record also has the same ID and its own checksum.
+
+The container, each section and each installed module state have separate
+versions. All current versions are 1. Change the container version only when
+the structure of the container changes. For a change to one section, update
+its entry in [the section table](../src/save_codec.cpp) and its reader and writer.
+A change to the format of a module's custom state can use its own
+`stateVersion`. The current reader accepts only version 1 for known sections
+and module states. There are no migrations for development saves.
+
+The `MWF1` frame contains a section count, then up to 1024 sections.
+Each section has a name, a positive version, a required flag (1 or 0),
+a byte count and the data. A section with no data still has a version.
+The six required sections store building identities, ports, equipment,
+connection orders, maintenance and module orders.
+
+- Reject duplicate names, invalid flags and missing or unknown required sections.
+- Reject a known section if its version, required flag or data format is incorrect.
+- Keep the name, version and bytes of each unknown optional section when
+  you save the republic again. Section order can change. Use optional
+  sections only for data that can safely remain unchanged during play.
+- Give a new optional section a safe default for saves that omit it.
+
+The optional `mbf.inactive` section uses version 1. It records one character
+per module in equipment file order. A value of `1` identifies an inactive
+module. A value of `0` identifies an active module. On load, the framework
+uses the building identity and module serial to count modules that became
+active again. Missing history gives no count. Invalid history gives a
+warning. History cannot activate a module or change the slot checks.
+
+The framework checks the native files as follows.
 
 - The original four hashes cover `header.bin`, `buildings.bin`,
   `buildings_game.bin` and `vehicles.bin`.
@@ -74,8 +179,10 @@ usually keeps the folder ID. A copy to a different folder can change the
 write times. All recorded files must still match. When you restore a backup,
 copy the complete save into a new folder. Do not mix files from two saves.
 
-Before the game overwrites an existing folder, the framework writes
-`ModularFramework.saving` with a new ID. The game creates new folders itself.
+For a normal overwrite the framework writes `ModularFramework.saving`
+with a new ID before the native write. An interrupted destination keeps
+its existing marker or temporary files during the native write.
+The game creates new folders itself.
 The framework requires one matching destination and a new write time for
 each file in the save. It stages both framework files, flushes them and
 checks the bytes. It replaces the marker first and the inventory last.
@@ -87,16 +194,15 @@ the temporary ID in place. Use a known good backup.
 **Limit.** The game has no verified independent save number for this check.
 If you restore the older pair, all matching native bytes and their original
 write times together, the framework cannot distinguish that save from the
-original. In another folder, matching bytes alone are sufficient. An older
-marker has only its original checks. Each consumer must compare its saved
-ID or its independent inventory digest. There is no separate save history.
+original. In another folder, matching bytes alone are sufficient. Each consumer must compare its saved
+ID or its independent inventory digest.
 
 ## What survives an update
 
 - **Buildings.** The `MBFA1` section holds a counter and a serial for each
   complete building in the scan. Addresses stay in memory. An exact native
   key has priority. If the index changed, require one match for the asset,
-  type and five placement values. A missing or ambiguous match stops the load.
+  type and five placement values. A missing or ambiguous match cannot receive the saved serial.
   A constructor or destructor call retires the previous serial at that
   address immediately. A second check looks for missing and incomplete
   buildings at intervals of at least one second. A surviving building keeps
@@ -108,18 +214,16 @@ ID or its independent inventory digest. There is no separate save history.
   name, condition and state. A new slot uses `slot1:` and the zero-based
   position in its category. A change to a preceding category cannot move
   the module into another category. If its slot no longer fits, it stays
-  inactive. The old absolute position needs the original layout for a
-  guaranteed conversion. Load and save before changing the layout.
-- **Work.** The reader accepts `MBFI1` through `MBFI4`. New module orders
-  use `MBFI4` with the category, offset and width. A paid order can finish
+  inactive. Absolute slot numbers are invalid in the file.
+- **Work.** Module orders use `MBFO1` with the category, offset and width.
+  A paid order can finish
   and wait for its target to return. An invalid unpaid module order follows
   the existing cancellation rules. Check the loader log.
 - **Connections.** The `MBFP1` section identifies each extra port and each
   pending connection by the building serial and spot ID. Check port type,
   index, position, direction, contacts, wire status and the order sequence.
   If a wire or an order cannot be verified, the framework does not move it
-  or recreate it. A version 1 file has no previous spot geometry. Check
-  [native connections](transformer-ports.md#save-compatibility) before you
+  or recreate it. Check [native connections](transformer-ports.md#save-compatibility) before you
   change definitions.
 
 ## Owner checks in disposable republics
@@ -129,7 +233,7 @@ saves. ZIP archives do not include the framework files.
 
 You can read both IDs with the [save service](save-events.md). For a file
 check after the game stops, open a copy of `ModularFramework.inventory`
-version 2 in a read-only hex viewer.
+version 1 in a read-only hex viewer.
 
 - Find the owner field `mbf.grid`. Skip its four length bytes immediately
   before the name. The preceding 32 ASCII characters are the save ID.
@@ -137,17 +241,17 @@ version 2 in a read-only hex viewer.
   test building. The hexadecimal number after the last `#` is its serial.
   The third field is a list index. That field can change.
 
-1. With 0.4.1, save a plant with installed modules, an open slot, paid work,
+1. With the development DLL, save a plant with installed modules, an open slot, paid work,
    a connected port and a second connection order. Record the layout, progress,
    bills and wires. Close the game.
-2. With 0.5.2, check the loader log for
+2. Check the loader log for
    `ModularFramework building lifetime hooks create=1 destroy=1` and
    `ModularFramework inventory hooks ready`. Load the original folder.
    Use **Save As**, exit and reload the new folder. Check all recorded
    values. Repeat with a running autosave, two
    paused overwrites and a renamed copy. Check that the ID changes on each
    write and that the ID after a restart matches the last write.
-   Repeat with a 0.5.0 save. Check that the normal save leaves no
+   Check that the normal save leaves no
    `ModularFramework.saving` or framework `.tmp` file.
 3. On separate copies, remove each companion in turn, mix generations and
    leave a temporary file. Test a leftover `ModularFramework.saving` file
@@ -177,10 +281,37 @@ version 2 in a read-only hex viewer.
    that a folder save, a folder autosave and an internal reload cause no
    ZIP warning. Change republics while the warning is visible.
 
+8. Give a module category some wear. Start a service order. Save to a
+   new folder. Record the bill and wear. Complete the order. Overwrite
+   the folder. Reload and check that the service is complete. Check the
+   bill, modules, serials, wear and wires.
+9. On a disposable copy, change the definition of an occupied connection.
+   Load the save. Check that the warning stays visible, the verified
+   modules appear and the controls cannot change an order. Restore the
+   original definition and reload the unchanged folder.
+10. Measure the overwrite time and free disk space on a large republic.
+    Compare a new save, a folder overwrite and a folder autosave.
+
+11. With Modules closed, load a disposable copy with a missing snapshot.
+    Check for a red notice. Load a good copy and check that the notice clears.
+12. Save with a module package absent. Check the inactive count. Select
+    **Acknowledge**. Restore the package and load the new folder. Check the
+    blue notice and the original slot. Use a disposable save for this test.
+13. Check the warning button at two window sizes. Make sure a click does
+    not place a building or operate a control behind the button.
+
+14. Load a healthy disposable republic. Use **Save As** to overwrite a test
+    folder with an interrupted inventory. Check for **Interrupted save replaced**.
+    Check that no recovery folder appeared and that no temporary files
+    remain in the slot. Restart and load the replacement.
+    Check the modules, condition, orders and connections.
+15. Let the game overwrite a numbered autosave from an incompatible build.
+    Check for a log entry without a replacement message. Repeat
+    with a damaged and an interrupted autosave. Check the message in each case.
+
 ## Offline reference
 
-[The fixed compatibility vectors](../tests/save_compatibility.cpp) include
-a version 1 inventory and its expected version 2 image. They use synthetic
-file identifiers. Keep those bytes unchanged when adding a new writer. Add
-a separate fixture for a new version. Run both verification commands in
-[the build instructions](../BUILDING.md).
+The [inventory tests](../tests/save_compatibility.cpp) include one fixed
+development image with synthetic file identifiers. The tests verify the
+current format and reject retired formats. Run the offline and SDK checks
+in the [build instructions](../BUILDING.md).

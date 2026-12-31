@@ -1,8 +1,11 @@
 #include "definitions.hpp"
+#include "builtin_properties.hpp"
 #include "jsonc_reader.hpp"
+#include "waste_names.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -70,7 +73,15 @@ DataEffect effect(Reader& reader, std::string_view owner) {
         else if (field == "value") {
             e.value = reader.number();
             value = true;
-        } else if (field == "electricity") {
+        } else if (field == "resource")
+            e.filter.resource = reader.label();
+        else if (field == "family")
+            e.filter.family = reader.label();
+        else if (field == "component")
+            e.filter.component = reader.label();
+        else if (field == "category")
+            e.filter.category = reader.id();
+        else if (field == "electricity") {
             const auto text = reader.label();
             if (text != "scale" && text != "keep")
                 reader.error_at(key, "Electricity must be scale or keep");
@@ -82,6 +93,13 @@ DataEffect effect(Reader& reader, std::string_view owner) {
     if (!value || e.id.empty() || e.id.substr(0, e.id.find(':')) != owner || e.property.empty() ||
         e.group.empty())
         reader.error_at(start, "Supply an owned effect ID, property, group and value");
+    if (e.property == "mbf:storage_capacity")
+        reader.error_at(start, "The game controls goods storage capacity. Remove this effect");
+    if (!valid_filter(e.property, e.filter))
+        reader.error_at(start, "Invalid filter for this property");
+    if (e.property == "mbf:module_slots" &&
+        (e.group != "mbf:flat" || e.value < 1 || e.value > 4096 || std::floor(e.value) != e.value))
+        reader.error_at(start, "Supply a positive whole number of additional slots in mbf:flat");
     const bool production = e.property == "mbf:production_rate";
     if (!production && electricity)
         reader.error_at(*electricity, "Electricity applies to mbf:production_rate only");
@@ -111,6 +129,30 @@ RepairRule repair_rule(Reader& reader) {
         reader.error_at(start, "Supply input: machine or building");
     return rule;
 }
+std::string removal_waste(Reader& reader) {
+    const auto start = reader.position();
+    std::string result;
+    reader.object([&](const std::string& field, std::size_t key) {
+        if (std::ranges::find(waste_types::names, field) == std::end(waste_types::names))
+            reader.error_at(key, "Unknown waste resource");
+        const auto mass = reader.number();
+        if (mass < std::numeric_limits<float>::min() || mass > std::numeric_limits<float>::max())
+            reader.error_at(key, "Expected a positive waste mass in tonnes");
+        // Use the same locale-independent format as the INI reader.
+        char buffer[32];
+        const auto converted = std::to_chars(buffer, std::end(buffer), static_cast<float>(mass));
+        if (converted.ec != std::errc{})
+            reader.error_at(key, "Cannot encode waste mass");
+        if (!result.empty())
+            result += ',';
+        result += field + ':';
+        result.append(buffer, converted.ptr);
+    });
+    if (result.empty())
+        reader.error_at(start, "Empty removal waste");
+    return result;
+}
+
 void definition(Reader& reader, std::string_view owner, Catalog& result) {
     const auto start = reader.position();
     std::string id, category;
@@ -127,7 +169,43 @@ void definition(Reader& reader, std::string_view owner, Catalog& result) {
             category = reader.id();
         else if (field == "slots")
             slots = reader.count();
-        else if (field == "effects") {
+        else if (field == "behaviours") {
+            Names bindings;
+            reader.array([&] {
+                BehaviourBinding b;
+                reader.object([&](const std::string& name, std::size_t at) {
+                    if (name == "id")
+                        b.id = reader.id();
+                    else if (name == "binding")
+                        b.binding = reader.label();
+                    else if (name == "parameters")
+                        reader.object([&](const std::string& parameter, std::size_t pos) {
+                            if (parameter.empty() || parameter.size() > 127 ||
+                                parameter.find('\0') != std::string::npos)
+                                reader.error_at(pos, "Invalid behaviour parameter");
+                            if (reader.at_string()) {
+                                auto value = reader.string();
+                                if (value.find('\0') != std::string::npos)
+                                    reader.error_at(pos, "Invalid string parameter");
+                                b.parameters.emplace(parameter, std::move(value));
+                            } else if (reader.at('t') || reader.at('f'))
+                                b.parameters.emplace(parameter, reader.boolean());
+                            else
+                                b.parameters.emplace(parameter, reader.number());
+                        });
+                    else
+                        reader.error_at(at, "Unknown behaviour property");
+                });
+                if (b.id.empty() || b.binding.empty() || b.binding.size() > 63 ||
+                    b.binding.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") !=
+                        std::string::npos ||
+                    !bindings.insert(b.binding).second)
+                    reader.error_at(key, "Supply a behaviour ID and unique local binding");
+                rules.behaviours.push_back(std::move(b));
+            });
+            if (bindings.empty())
+                reader.error_at(key, "Empty behaviours");
+        } else if (field == "effects") {
             reader.array([&] { rules.effects.push_back(effect(reader, owner)); });
             if (rules.effects.empty())
                 reader.error_at(key, "Empty effects");
@@ -135,6 +213,10 @@ void definition(Reader& reader, std::string_view owner, Catalog& result) {
             rules.limit = reader.count();
         else if (field == "name")
             rules.display_name = reader.label();
+        else if (field == "subgroup")
+            rules.subgroup = reader.label();
+        else if (field == "removalWaste")
+            rules.removal_waste = removal_waste(reader);
         else if (field == "wear")
             rules.repair = repair_rule(reader);
         else if (field == "exclusiveGroup")

@@ -14,10 +14,12 @@ struct PackageMessage {
     bool rejected{};
     std::string text; // Location, if known, and reason.
 };
+Designs scan_designs(std::span<const std::filesystem::path> roots, std::vector<PackageMessage>& messages);
 struct PreparedResult {
     std::size_t accepted{}, rejected{};
     // An accepted package changes the production rate.
-    bool production{};
+    bool production{}, waste{}, pollution{};
+    Names properties, electricity;
     std::vector<PackageMessage> messages;
 };
 struct LoadedPackage {
@@ -55,6 +57,7 @@ class PackageLoader {
         }
     };
     std::vector<Package> packages_; // Dependency order.
+    Designs designs_;
     bool committed_{};
 };
 } // namespace mbf

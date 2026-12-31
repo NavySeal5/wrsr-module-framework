@@ -1,5 +1,6 @@
 #include "native_transformer.hpp"
 #include "connection_orders.hpp"
+#include "inventory_events.hpp"
 #include "mirrored_asset.hpp"
 #include "port_manifest.hpp"
 #include "resource_requests.hpp"
@@ -15,12 +16,14 @@
 #include <stdexcept>
 #include <windows.h>
 
+#include "native_status.hpp"
+
 namespace mbf::native {
 Byte* tracked_building(std::string_view);
 std::string building_anchor(const Byte*, std::string_view, uint32_t);
 uintptr_t removal_building(const grid::Site&, uint32_t, std::string_view);
 namespace {
-using namespace transformer;
+using namespace ports;
 using Address = uintptr_t;
 const TsmHost* loader{};
 // Load each building file once. The item and folder select the asset, never a path from JSON.
@@ -102,6 +105,14 @@ struct Snapshot {
     std::vector<MovePlan> moves; // Plan to remove each used spot.
     bool operator==(const Snapshot&) const = default;
 };
+void port_event(const grid::Site& site, const Snapshot& snap, std::string_view spot, unsigned kind,
+                uint32_t event) {
+    auto e = signals::site(site, snap.anchor, 0, snap.type);
+    signals::copy(e.moduleId, types[kind].id);
+    signals::copy(e.portId, spot);
+    signals::emit(e, event);
+    signals::changed(e);
+}
 struct Entry {
     Snapshot snapshot;
     uint64_t revision;
@@ -127,7 +138,6 @@ std::map<grid::Site, Entry> entries;
 std::optional<Request> pending;
 uint64_t revision{};
 bool ready{};
-uint32_t enabledFamilies{~0U};
 // Player settings of the construction costs. Read one time.
 std::array<std::optional<grid::Recipe>, typeCount> settings;
 grid::Recipe cost(const Building& definition, unsigned type) {
@@ -154,9 +164,6 @@ void read_settings(const TsmHost& host) {
                      value);
         }
     }
-}
-bool enabled(unsigned type) {
-    return enabledFamilies >> static_cast<unsigned>(types[type].family) & 1;
 }
 const std::vector<Point>& contacts(const Spot& spot, unsigned type) {
     static const std::vector<Point> empty;
@@ -570,7 +577,7 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
         const bool unknown = paid && resources::has_unknown(p.recipe);
         // A free connection cannot join a queue.
         const bool wait = ordered && !paid;
-        p.available = automatic != none && enabled(type) && !(paid && refusal) && !unknown && !wait;
+        p.available = automatic != none && !(paid && refusal) && !unknown && !wait;
         if (slots.toolBusy) {
             p.reason = L"Close the line tool first.";
             p.details = p.reason;
@@ -578,9 +585,6 @@ grid::Part part(unsigned type, const Snapshot& snapshot, unsigned spot, const Bu
             p.reason = L"Cableway buildings cannot use added connections.";
             p.details = p.reason;
             p.effects = {L"Installation is not possible.", L""};
-        } else if (!enabled(type)) {
-            p.reason = L"Disabled in settings";
-            p.details = L"The settings do not permit this type.";
         } else if (automatic == none) {
             p.reason = L"No suitable spot";
             p.details = L"No free spot accepts this type.";
@@ -621,7 +625,8 @@ std::optional<Snapshot> append_verified(Byte* b, const Snapshot& before, std::st
                 definition.spots[spot].id.c_str(), types[type].name.data(), types[type].kind,
                 direction_name(type));
     // Keep a paid order until all checks pass. Never repeat a write that has started.
-    if (connection_tool().building == std::bit_cast<Address>(b) || (order && !connections::abandon(*order)))
+    if (connection_tool().building == std::bit_cast<Address>(b) ||
+        (order && !connections::abandon(*order, true)))
         return std::nullopt;
     writing = true;
     append(b, definition.spots[spot], type);
@@ -711,22 +716,19 @@ std::string capture_ports(const grid::Anchors& live, const grid::Others& others)
 void restore_ports(std::string_view saved, const grid::Anchors& live, const grid::Others& others) {
     port_manifest(live, others).verify(saved);
 }
-void cache_buildings(std::map<std::string, transformer::Building>&& buildings) {
+void cache_buildings(std::map<std::string, ports::Building>&& buildings) {
     std::lock_guard lock(files);
     for (auto& [asset, building] : buildings)
         definitions.try_emplace(asset, std::move(building));
 }
-void add_connections(grid::Library& library, const std::string& asset, const transformer::Building& building,
-                     uint32_t mask) {
+void add_connections(grid::Library& library, const std::string& asset, const ports::Building& building) {
     constexpr std::array<const wchar_t*, families.size()> labels{
         L"Power connections",  L"Heating connections",  L"Steam connections",    L"Water connections",
         L"Sewage connections", L"Dry bulk connections", L"Conveyor connections", L"Fluid connections"};
-    for (unsigned type = 0; type < transformer::typeCount; ++type) {
-        const auto& t = transformer::types[type];
-        if (!(mask >> static_cast<unsigned>(t.family) & 1))
-            continue;
+    for (unsigned type = 0; type < ports::typeCount; ++type) {
+        const auto& t = ports::types[type];
         const auto count = std::ranges::count_if(
-            building.spots, [type](const auto& spot) { return transformer::has(spot.accepts, type); });
+            building.spots, [type](const auto& spot) { return ports::has(spot.accepts, type); });
         if (!count)
             continue;
         auto& module = library[t.id];
@@ -755,39 +757,40 @@ void append_connections(grid::Library& library) {
         return;
     for (const auto& [asset, building] : definitions)
         if (building && !is_mirrored(asset))
-            add_connections(library, asset, *building, enabledFamilies);
+            add_connections(library, asset, *building);
 }
-bool supports_transformers(std::string_view name) noexcept {
+bool supports_connections(std::string_view name) noexcept {
     try {
         return find_definition(name) != nullptr;
     } catch (...) {
         return false;
     }
 }
-void start_transformers(const TsmHost& host, bool input, uint32_t enabledMask) {
+void start_connections(const TsmHost& host, bool input) {
     loader = &host;
-    enabledFamilies = enabledMask;
     try {
         read_settings(host);
         ready = input && bindings();
     } catch (...) {
         ready = false;
     }
+    if (input)
+        report(Route::connections, ready);
     if (ready)
         start_spot_overlay(host);
     host.log("MBF transformer test %s",
              ready ? "ready" : "disabled: check input, inventory hooks and bindings");
 }
-void reset_transformers() noexcept {
+void reset_connections() noexcept {
     cancel_spot_overlay();
     std::lock_guard lock(guard);
     pending.reset();
     entries.clear();
 }
-std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint32_t type, const Byte* b) {
+std::shared_ptr<const grid::View> connection_view(const grid::Site& site, uint32_t type, const Byte* b) {
     auto v = std::make_shared<grid::View>();
     v->site = site;
-    v->power = true;
+    v->connection = true;
     const auto* definition = find_definition(site.asset);
     std::lock_guard lock(guard);
     v->blocked = true;
@@ -805,6 +808,16 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
             if (e.snapshot.anchor != snapshot.anchor || e.snapshot.slots.index != snapshot.slots.index ||
                 e.snapshot.slots.typeCode != snapshot.slots.typeCode)
                 e.layout = Layout::restore(snapshot.slots);
+            if (signals::listening() && !e.error && e.snapshot.anchor == snapshot.anchor &&
+                e.snapshot.slots.typeCode == snapshot.slots.typeCode) {
+                for (size_t i = 0; i < definition->spots.size(); ++i) {
+                    auto code = snapshot.slots.typeCode[i];
+                    if (code && snapshot.slots.occupied[i] != e.snapshot.slots.occupied[i])
+                        port_event(site, snapshot, definition->spots[i].id, code - 1,
+                                   snapshot.slots.occupied[i] ? MBF_EVENT_PORT_CONNECTED
+                                                              : MBF_EVENT_PORT_DISCONNECTED);
+                }
+            }
             e.snapshot = snapshot;
             e.revision = ++revision;
             e.error = false;
@@ -854,12 +867,9 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
         v->queue = std::move(queue);
         v->blocked = false;
         v->reason = grid::Block::none;
-        uint32_t accepted = 0, installed = 0;
+        uint32_t accepted = 0;
         for (auto rule : snapshot.slots.profile)
             accepted |= static_cast<uint32_t>(rule);
-        for (auto code : snapshot.slots.typeCode)
-            if (code)
-                installed |= uint32_t{1} << (code - 1);
         const bool general = (accepted & ~static_cast<uint32_t>(Access::shared)) != 0;
         grid::Group group{general ? L"Connections" : L"Transformers", {}, connectionCategory};
         // The longer connection names need two columns.
@@ -898,7 +908,7 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
                 auto after = snapshot;
                 after.slots = e.projected.slots;
                 for (unsigned t = 0; t < typeCount; ++t)
-                    if ((accepted >> t & 1) && (enabled(t) || (installed >> t & 1)))
+                    if (accepted >> t & 1)
                         cell.choices.push_back(part(t, after, none, *definition, e.refusal, ordered));
             }
             group.cells.push_back(std::move(cell));
@@ -915,7 +925,7 @@ std::shared_ptr<const grid::View> transformer_view(const grid::Site& site, uint3
     return v;
 }
 bool module_current(const grid::View& v) {
-    if (!v.power)
+    if (!v.connection)
         return grid::current(v);
     std::lock_guard lock(guard);
     auto it = entries.find(v.site);
@@ -926,7 +936,7 @@ std::vector<Marker> spot_markers(const grid::View& v, unsigned cell, unsigned ty
     std::lock_guard lock(guard);
     std::vector<Marker> out;
     const auto it = entries.find(v.site);
-    if (!v.power || it == entries.end() || it->second.revision != v.revision ||
+    if (!v.connection || it == entries.end() || it->second.revision != v.revision ||
         cell >= it->second.layout.cells.size())
         return out;
     const auto& e = it->second;
@@ -966,7 +976,7 @@ std::vector<Marker> spot_markers(const grid::View& v, unsigned cell, unsigned ty
     return out;
 }
 bool module_replace(const grid::View& v, unsigned slot, std::string_view id) {
-    if (v.power)
+    if (v.connection)
         return false;
     std::string old;
     for (const auto& group : v.groups)
@@ -982,7 +992,7 @@ bool module_replace(const grid::View& v, unsigned slot, std::string_view id) {
     return true;
 }
 unsigned module_limit(const grid::View& v, unsigned slot, const std::string& id) {
-    if (!v.power)
+    if (!v.connection)
         return grid::install_limit(v, slot, id);
     std::lock_guard lock(guard);
     const auto it = entries.find(v.site);
@@ -998,7 +1008,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
                    const std::vector<unsigned>& spots) {
     if (!count || (id.empty() && count != 1))
         return false;
-    if (!v.power) {
+    if (!v.connection) {
         if (!grid::change(v, slot, id, count))
             return false;
         // The new order has the highest rank. It is the last entry.
@@ -1023,8 +1033,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
     if (add) {
         while (type < typeCount && id != types[type].id)
             ++type;
-        // A disabled family blocks installation only.
-        if (type == typeCount || !enabled(type))
+        if (type == typeCount)
             return false;
         // The orders reserve their spots and cells.
         auto plan = placements(e.projected, slot, type, count, spots);
@@ -1064,7 +1073,7 @@ bool module_change(const grid::View& v, unsigned slot, std::string_view id, unsi
     }
     return true;
 }
-void service_transformers() noexcept {
+void service_connections() noexcept {
     std::lock_guard lock(guard);
     if (!pending)
         return;
@@ -1117,6 +1126,8 @@ void service_transformers() noexcept {
                 "MBF transformer test verified module=%s building=%u ports=%u type=%s kind=%u direction=%s",
                 type.id, id, expected.size(), type.name.data(), type.kind, direction_name(s));
         }
+        port_event(request.site, before, definition->spots[point].id, s,
+                   request.add ? MBF_EVENT_PORT_ADDED : MBF_EVENT_PORT_REMOVED);
         e.layout.cells[request.slot] = request.add ? point : none;
         e.snapshot = std::move(after);
         e.world.clear(); // The next view makes the marker points again.
@@ -1177,6 +1188,8 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
         auto after = append_verified(b, before, ticket.site.asset, *definition, spot, type, writing, &ticket);
         if (!after)
             return;
+        signals::order(ticket, MBF_EVENT_ORDER_COMPLETED, false);
+        port_event(ticket.site, before, ticket.spot, type, MBF_EVENT_PORT_ADDED);
         const auto it = entries.find(ticket.site);
         if (it != entries.end()) {
             auto& e = it->second;
@@ -1193,15 +1206,21 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
         }
         loader->log("MBF connection order complete module=%s point=%u", ticket.module.c_str(), spot + 1);
     } catch (const std::exception& ex) {
-        if (writing)
+        if (writing) {
             ready = false;
-        connections::abandon(ticket);
+            signals::order(ticket, MBF_EVENT_ORDER_FAILED);
+        } else
+            connections::abandon(ticket);
+        inventory_notice(InventoryNotice::connection);
         loader->log("MBF connection order abandoned module=%s disabled=%d reason=%s", ticket.module.c_str(),
                     !ready, ex.what());
     } catch (...) {
-        if (writing)
+        if (writing) {
             ready = false;
-        connections::abandon(ticket);
+            signals::order(ticket, MBF_EVENT_ORDER_FAILED);
+        } else
+            connections::abandon(ticket);
+        inventory_notice(InventoryNotice::connection);
         loader->log("MBF connection order abandoned module=%s disabled=%d", ticket.module.c_str(), !ready);
     }
 }

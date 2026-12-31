@@ -1,4 +1,5 @@
 #include "connection_orders.hpp"
+#include "inventory_events.hpp"
 #include "resource_requests.hpp"
 #include <algorithm>
 #include <charconv>
@@ -9,8 +10,8 @@
 
 namespace mbf::connections {
 namespace {
-constexpr unsigned maximum_orders = 100'000;
-constexpr std::string_view magic = "MBFC2 ", oldMagic = "MBFC1 ";
+using grid::maximum_orders;
+constexpr std::string_view magic = "MBFL1 ";
 // Do not call the grid with this lock. grid::clear() also clears this store.
 std::mutex guard;
 // Each list is in queue order. It is never empty.
@@ -21,7 +22,7 @@ void check(bool valid) {
         throw std::invalid_argument("Invalid connection orders");
 }
 bool known(std::string_view module) {
-    for (const auto& type : transformer::types)
+    for (const auto& type : ports::types)
         if (module == type.id)
             return true;
     return false;
@@ -36,7 +37,7 @@ grid::Installation* find(const grid::Installation& ticket) {
 }
 } // namespace
 grid::Recipe default_cost(unsigned type) {
-    const auto& cost = transformer::defaultCosts.at(type);
+    const auto& cost = ports::defaultCosts.at(type);
     grid::Recipe recipe{cost.days, {}};
     for (const auto& [name, tonnes] :
          {std::pair{"steel", cost.steel}, std::pair{"concrete", cost.concrete},
@@ -69,12 +70,19 @@ bool add_all(std::vector<grid::Installation> tickets) {
     if (!grid::usable() || tickets.empty())
         return false;
     const auto& site = tickets.front().site;
+    if (grid::servicing(site))
+        return false;
     std::set<std::string> spots;
     for (const auto& ticket : tickets)
         if (ticket.site != site || ticket.spot.empty() || ticket.recipe.days <= 0 ||
             resources::has_unknown(ticket.recipe) || !spots.insert(ticket.spot).second)
             return false;
     std::lock_guard lock(guard);
+    size_t used{};
+    for (const auto& entry : store)
+        used += entry.second.size();
+    if (!grid::room_for_orders(used, tickets.size()))
+        return false;
     const auto found = store.find(site);
     if (found != store.end())
         for (const auto& other : found->second)
@@ -86,8 +94,11 @@ bool add_all(std::vector<grid::Installation> tickets) {
         ticket.rank = grid::next_rank();
     }
     auto& queue = store[site];
+    const auto start = queue.size();
     queue.insert(queue.end(), std::make_move_iterator(tickets.begin()),
                  std::make_move_iterator(tickets.end()));
+    for (auto i = start; i < queue.size(); ++i)
+        signals::order(queue[i], MBF_EVENT_ORDER_QUEUED, i + 1 == queue.size());
     return true;
 }
 std::unique_ptr<grid::Installation> order(const grid::Site& site) {
@@ -121,7 +132,10 @@ bool cancel(const grid::Site& site, uint64_t wanted, bool connection) {
     if (it == store.end())
         return false;
     const auto removed = std::erase_if(it->second, [&](const grid::Installation& t) {
-        return t.generation == wanted && t.phase == grid::InstallPhase::queued;
+        if (t.generation != wanted || t.phase != grid::InstallPhase::queued)
+            return false;
+        signals::order(t, MBF_EVENT_ORDER_CANCELLED);
+        return true;
     });
     if (it->second.empty())
         store.erase(it);
@@ -177,9 +191,11 @@ bool transition(const grid::Installation& ticket, grid::InstallPhase phase) {
         (found != &store.at(ticket.site).front() || (module && grid::before(*module, ticket))))
         return false;
     found->phase = phase;
+    if (phase == InstallPhase::active)
+        signals::order(ticket, MBF_EVENT_ORDER_STARTED);
     return true;
 }
-bool abandon(const grid::Installation& ticket) {
+bool abandon(const grid::Installation& ticket, bool writing) {
     if (ticket.spot.empty())
         return grid::abandon(ticket);
     std::lock_guard lock(guard);
@@ -188,6 +204,8 @@ bool abandon(const grid::Installation& ticket) {
         return false;
     if (it->second.empty())
         store.erase(it);
+    if (!writing)
+        signals::order(ticket, MBF_EVENT_ORDER_FAILED);
     return true;
 }
 std::string encode(const grid::Anchors& live, const grid::Others& others,
@@ -211,14 +229,14 @@ std::string encode(const grid::Anchors& live, const grid::Others& others,
                     std::to_string(t.type) + " " + t.module + " " + t.spot + " " +
                     grid::encode_recipe(t.recipe) + " " + std::to_string(earlier) + " " +
                     (saved.empty() ? t.anchor : saved.at(t.anchor)) + "\n";
+            check(grid::room_for_orders(count, 1));
             ++count;
         }
     return count ? std::string(magic) + std::to_string(count) + "\n" + rows : std::string{};
 }
 std::vector<grid::Installation> decode(std::string_view& payload) {
     std::vector<grid::Installation> rows;
-    const bool single = payload.starts_with(oldMagic);
-    if (!single && !payload.starts_with(magic))
+    if (!payload.starts_with(magic))
         return rows;
     auto rest = payload.substr(magic.size());
     const auto field = [&](char separator) {
@@ -238,18 +256,15 @@ std::vector<grid::Installation> decode(std::string_view& payload) {
     };
     const auto count = number('\n');
     check(count && count <= maximum_orders);
-    std::set<std::string_view> anchors;
     for (unsigned i = 0; i < count; ++i) {
         const auto phase = number(' '), slot = number(' '), type = number(' ');
         check(phase <= 2 && slot < 4096);
         const std::string module(field(' ')), spot(field(' '));
         check(known(module) && spot.size() <= 64);
         auto recipe = grid::parse_recipe(field(' '));
-        const auto earlier = single ? 0u : number(' ');
+        const auto earlier = number(' ');
         check(earlier <= maximum_orders);
         const auto anchor = field('\n');
-        // The old format has one order for each building.
-        check(anchors.insert(anchor).second || !single);
         rows.push_back({{},
                         std::string(anchor),
                         slot,

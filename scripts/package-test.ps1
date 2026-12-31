@@ -88,7 +88,7 @@ $profiles = @($assets.Keys | ForEach-Object { $template.Replace('@ASSET@', $_) }
 `$OWNER_ID 0
 `$ITEM_TYPE WORKSHOP_ITEMTYPE_BUILDING
 `$VISIBILITY 2
-`$ITEM_NAME "MBF - Package test"
+`$ITEM_NAME "Module Framework - Package test"
 `$ITEM_DESC "Private test of modules from a JSONC package."
 `$END
 "@ | Set-Content -LiteralPath "$path/workshopconfig.ini" -Encoding ascii

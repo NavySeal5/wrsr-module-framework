@@ -2,6 +2,7 @@
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "installation_bill.hpp"
+#include "native_priority.hpp"
 #include "resource_requests.hpp"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -22,8 +23,10 @@
 
 namespace mbf::native {
 void start_inventory(const TsmHost&);
+#ifdef MBF_DEVELOPER_PROBES
 void start_construction_probe(const TsmHost&, const char*) noexcept;
 bool tracing_construction(std::string_view) noexcept;
+#endif
 void start_installation(const TsmHost&, bool) noexcept;
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;
@@ -60,6 +63,12 @@ std::array<char, 32> steel{"steel"}, bricks{"bricks"}, wood{"wood"};
 B* exe{};
 std::string lines;
 Build detour{};
+using Assign = void (*)(B*, B*, B*, float, B, B);
+Assign categoryAssign{};
+unsigned assigned{};
+void native_assignment(B*, B*, B*, float, B, B) {
+    ++assigned;
+}
 std::list<std::vector<Item>> grown;
 std::list<std::vector<B>> stageMemory;
 // Native builder settings.
@@ -184,6 +193,10 @@ struct Fixture {
         host.installInlineHook = [](void* entry, void* replacement, void** previous, const B*, size_t,
                                     const char*) {
             *previous = reinterpret_cast<void*>(&void_stub);
+            if (static_cast<B*>(entry) == exe + 0x17a5e0) {
+                *previous = reinterpret_cast<void*>(&native_assignment);
+                categoryAssign = reinterpret_cast<Assign>(replacement);
+            }
             if (static_cast<B*>(entry) == exe + 0x1c0a30) {
                 *previous = reinterpret_cast<void*>(&native_build);
                 detour = reinterpret_cast<Build>(replacement);
@@ -452,11 +465,13 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     CHECK(count("supplied work=3") == 1);
     CHECK(count("MBF installation restart callers") == 0);
     CHECK(count("MBF repair cost") == 0);
+#ifdef MBF_DEVELOPER_PROBES
     mbf::native::start_construction_probe(f.host, "plant");
     CHECK(mbf::native::tracing_construction("plant"));
     CHECK_FALSE(mbf::native::tracing_construction("other"));
     CHECK(f.start().second == suppliedBill);
     CHECK(count("MBF installation restart callers") == 1);
+#endif
     mbf::native::service_installation(2000);
     CHECK(count("MBF installation stopped") == 0);
     CHECK(mbf::native::module_order_active(f.object));
@@ -627,6 +642,84 @@ size_t orders(Fixture& f) {
 }
 } // namespace
 
+TEST_CASE("Only automatic category order creation uses the wear threshold", "[.category]") {
+    const auto service = mbf::native::priority::order_search(true);
+    CHECK(service.kind == 7);
+    CHECK(service.score == 1.F);
+    const auto install = mbf::native::priority::order_search(false);
+    CHECK(install.kind == 6);
+    CHECK(install.score == 1.F);
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.priority_bindings();
+    emit(0x17a5e0,
+         {0x48, 0x8b, 0xc4, 0xf3, 0x0f, 0x11, 0x58, 0x20, 0x4c, 0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10});
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(categoryAssign);
+    jump(0x1c31b0, &native_machine_wear);
+    jump(0x1c0470, &native_wear_flush);
+    f.add_office();
+    auto* office = f.office.data();
+    put(office, 0xfc8, 1000);
+    office[0x11bd] = 1;
+    office[0x11bc] = 1;
+    put(f.world, 0x5bc, 1960);
+    mbf::native::service_installation(1000);
+    put(f.world, 0x5bc, 1965);
+    mbf::native::service_installation(2000);
+    REQUIRE_FALSE(grid::installation(f.site));
+    office[0x11bc] = 0;
+    put(office, 0xe54, .6F);
+    mbf::native::service_installation(3000);
+    CHECK_FALSE(grid::installation(f.site));
+    put(office, 0xe54, .5F);
+    put(office, 0xfc8, 10);
+    mbf::native::service_installation(4000);
+    CHECK_FALSE(grid::installation(f.site));
+    put(office, 0xfc8, 1000);
+    put(f.object, 0xec8, 0.);
+    mbf::native::service_installation(5000);
+    CHECK_FALSE(grid::installation(f.site));
+    put(f.object, 0xec8, .00001);
+    mbf::native::service_installation(6000);
+    auto ticket = grid::installation(f.site);
+    REQUIRE(ticket);
+    CHECK(ticket->service == "test:boilers");
+    CHECK(ticket->serviceWear == .5F);
+    CHECK(ticket->recipe.days == 4);
+    REQUIRE(ticket->phase == grid::InstallPhase::active);
+    // An office with a higher threshold can take a job that already exists.
+    put(office, 0xe54, .9F);
+    categoryAssign(f.world, office, f.object, 50, 1, 0);
+    CHECK(assigned == 1);
+    office[0x11bc] = 1;
+    categoryAssign(f.world, office, f.object, 50, 1, 0);
+    CHECK(assigned == 1);
+    categoryAssign(f.world, office, f.object, 50, 0, 0);
+    CHECK(assigned == 2);
+    f.object[0x879] = 0;
+    mbf::native::service_installation(7000);
+    CHECK_FALSE(grid::installation(f.site));
+    auto rows = grid::maintenance(f.site, 7, anchor_of(f));
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().wear == .5);
+
+    // Manually request service below the office threshold. The bill stays at half cost.
+    office[0x11bc] = 0;
+    REQUIRE(grid::order_service(f.site, 7, anchor_of(f), rows.front()));
+    mbf::native::service_installation(8000);
+    ticket = grid::installation(f.site);
+    REQUIRE(ticket);
+    REQUIRE(ticket->phase == grid::InstallPhase::active);
+    CHECK(ticket->recipe.days == 4);
+    CHECK(ticket->serviceWear == .5F);
+    categoryAssign(f.world, office, f.object, 50, 1, 0);
+    CHECK(assigned == 3);
+    office[0x11bc] = 1;
+    categoryAssign(f.world, office, f.object, 50, 1, 0);
+    CHECK(assigned == 3);
+}
 // Runs in its own process: the priority bindings are correct.
 TEST_CASE("Native reconstruction and machine replacement go before a queued module", "[.priority]") {
     static Fixture f;

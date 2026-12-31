@@ -12,7 +12,7 @@
 // Lock order: never call the adapter while 'guard' is held.
 namespace mbf::native {
 namespace {
-using namespace transformer;
+using namespace ports;
 // The main view camera of this executable. View matrix at +0, projection at +C8.
 constexpr size_t camera = 0xa33d50, projection = 0xc8;
 const TsmHost* loader{};
@@ -147,7 +147,7 @@ bool begin_pick(const grid::View& model, unsigned cell, std::string_view id, con
     return true;
 }
 void hover_spot(const TsmHost* host, const grid::View& model, unsigned cell) {
-    if (!available || !host || !model.power)
+    if (!available || !host || !model.connection)
         return;
     // The display binding is permanent. Do it one time only.
     static const bool bound = attach_overlay(*host);

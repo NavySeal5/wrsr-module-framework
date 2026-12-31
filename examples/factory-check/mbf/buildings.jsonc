@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": {
+        "source": ["vanilla", "dlc"],
+        "type": "factory", "produces": "clothes", "consumes": "fabric"
+      },
+      "groups": [
+        {
+          "category": "factorycheck:parts",
+          "label": "Factory test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "factorycheck:clothes",
+          "details": "Clothes output test. Use one part at a time."
+        },
+        {
+          "equipment": "factorycheck:fabric",
+          "details": "Fabric use test. Use one part at a time."
+        },
+        {
+          "equipment": "factorycheck:air",
+          "details": "Air filter test. Use one part at a time."
+        },
+        {
+          "equipment": "factorycheck:bins",
+          "details": "Waste reduction test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "source": ["vanilla", "dlc"],
+        "type": "factory", "produces": "coal", "consumes": "rawcoal"
+      },
+      "groups": [
+        {
+          "category": "factorycheck:parts",
+          "label": "Factory test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "factorycheck:eletric",
+          "details": "Timed electricity test. Use one part at a time."
+        },
+        {
+          "equipment": "factorycheck:bins",
+          "details": "Waste reduction test. Use one part at a time."
+        }
+      ]
+    }
+  ]
+}

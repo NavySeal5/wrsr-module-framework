@@ -1,0 +1,70 @@
+Module Framework 0.6.1
+
+Use the Module Library to compare equipment and costs. Open Modules in a
+completed building to install, replace or remove equipment. A compatible
+mod such as Heating Rework or Waterworks supplies the equipment.
+
+The Library uses the default layout. The installer includes queued work
+in its estimate. Check the change before you confirm removal. Live supply,
+staff and stored goods can affect the result. A mod can supply its own
+description if it controls the calculation.
+
+Installation
+1. Use Workers & Resources 1.2.0.9. Install TesmioLoader API 4 separately.
+   Enable Vanilla UI Extender 1.21 or later for the panel and Library.
+2. Subscribe to Module Framework and a compatible mod when available.
+   Wait for Steam to finish. Restart the launcher and enable the plugins.
+   A local ModularFramework.dll takes priority over a Workshop copy.
+   Check the version and the path in tesmioloader.log.
+3. Start the game. Module Framework finds packages automatically and
+   checks the game functions that their effects need. Restart the game
+   after package changes. Keep the same packages for each save.
+
+Settings
+   Use the ModularFramework.ini file beside the active DLL. Restart
+   the game after you change a setting. ModuleConstruction=1 uses
+   construction offices with maintenance on. Set it to 0 for immediate
+   installation. Finish open orders before you change this setting.
+   Use DisabledPackages only for troubleshooting. Separate package IDs
+   with commas. A package that requires an excluded package cannot load.
+   The other sections set installation costs, wear and removal waste.
+   Save a copy of your settings before each Workshop update.
+
+Protect your saves
+Use a disposable republic for this candidate. Turn off ZIP for manual
+saves and autosaves. ZIP archives omit equipment. If a ZIP warning appears,
+use Save As with compression off. Restart and check the new folder.
+Back up the complete save folder before an update. Keep the inventory,
+snapshot and dependent mod files with the original game files. If data
+is missing, stop and restore the complete backup. Confirm first use only
+for a republic that never used the framework. Use ASCII folder names for
+mods that use version 1 of the save service.
+
+Reuse a save name
+With a working inventory, use Save As and select the old folder. Keep ZIP
+off. Do not delete files. The message identifies an incompatible format,
+damaged data or an interrupted write. A successful replacement of an
+incompatible numbered autosave gives no message. The framework does not
+keep a backup of the old save. Keep your own copy before an overwrite.
+If the save fails, keep the last good save and use a new folder.
+
+Inventory notices
+Red messages show problems that need action. Keep the last good save.
+Read each amber warning and select Acknowledge. This closes the warning.
+It does not repair the save. Blue messages report recovery or first use.
+Check tesmioloader.log for details.
+
+Operation
+With maintenance on and ModuleConstruction=1, use a construction office
+or fund the order in the reconstruction window. Click the progress band
+to open it. With maintenance off or ModuleConstruction=0, installation is
+immediate and free. Disconnect all lines before you remove a connection.
+
+With waste management on, the game selects the bin for removal waste.
+A full or missing bin does not stop removal or replacement. The game
+can overfill a bin or leave some waste unstored.
+
+Removal
+Finish orders and keep a complete save copy. Close the game. Disable
+dependent mods first. Disable the framework in the launcher and unsubscribe.
+Keep the original save and settings for use with the matching mods.

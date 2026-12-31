@@ -2,28 +2,39 @@
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "grid.hpp"
+#include "inventory_events.hpp"
 #include "local_input.hpp"
+#include "native_effects.hpp"
+#include "native_people_hooks.hpp"
 #include "native_section.hpp"
+#include "native_status.hpp"
+#include "native_storage_hooks.hpp"
 #include "native_transformer.hpp"
+#include "native_utilities_hooks.hpp"
 #include "package_loader.hpp"
 #include "production.hpp"
-#include "production_test.hpp"
+#include "providers.hpp"
 #include "resource_requests.hpp"
 #include "save_events.hpp"
+#include "selectors.hpp"
 #include <construction_resources_api.h>
 #include <tesmio_api.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <string_view>
+#ifdef MBF_DEVELOPER_PROBES
+#include "production_test.hpp"
+#include <charconv>
+#endif
 
 namespace {
 static_assert(TSM_API_VERSION == 4u);
 constexpr const char* ini = "plugins\\ModularFramework.ini";
-constexpr const char* name = "ModularFramework";
+// Settings and resource requests keep the original ID across display name changes.
+constexpr const char* modId = "ModularFramework";
 
 const TsmHost* uiHost{};
 const TsmHost* logHost{};
@@ -36,14 +47,11 @@ void report_type(const char* asset, uint32_t profile, uint32_t game) noexcept {
         logHost->log("ModularFramework  building type differs asset=%.63s profile=%u game=%u", asset, profile,
                      game);
 }
-bool packageScan{};
+bool exclusionsReady{};
 mbf::Names disabledPackages;
 // One commit in each process.
 mbf::PackageLoader packageLoader;
-bool showModules{}, moduleConstruction{}, productionTest{};
-uint32_t connectionFamilies{~0U};
-int wasteBuilding{-1};
-char constructionAsset[66]{};
+mbf::native::Options options{};
 long long milliseconds(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
         .count();
@@ -73,7 +81,7 @@ void log_requests() noexcept {
 }
 void request_resource(const char* resource) noexcept {
     try {
-        const bool accepted = !delivery || delivery->enable(resource, name) != 0;
+        const bool accepted = !delivery || delivery->enable(resource, modId) != 0;
         auto& list = accepted ? requestedNames : refusedNames;
         if (!list.empty())
             list += ", ";
@@ -108,13 +116,14 @@ void scan_buildings(const TsmHost& host) noexcept {
         host.log("ModularFramework  cannot read the building costs");
     }
 }
+#ifdef MBF_DEVELOPER_PROBES
 int waste_target(const TsmHost& host) noexcept {
     constexpr auto key = "WasteProbeBuilding";
 
     int id = -1;
     if (host.configString) {
         char value[32]{};
-        host.configString(ini, name, key, value, sizeof(value), "-1");
+        host.configString(ini, modId, key, value, sizeof(value), "-1");
         value[sizeof(value) - 1] = 0;
         const auto end = value + std::strlen(value);
         const auto parsed = std::from_chars(value, end, id);
@@ -123,7 +132,7 @@ int waste_target(const TsmHost& host) noexcept {
             return -1;
         }
     } else if (host.configInt) {
-        id = host.configInt(ini, name, key, -1);
+        id = host.configInt(ini, modId, key, -1);
         if (id < -1 || id > 999999) {
             host.log("ModularFramework invalid %s=%d, using -1", key, id);
             return -1;
@@ -131,18 +140,19 @@ int waste_target(const TsmHost& host) noexcept {
     }
     return id;
 }
+#endif
 bool enabled(const TsmHost& host, const char* key, bool fallback = true) noexcept {
     const int standard = fallback ? 1 : 0;
     if (host.configString) {
         char value[8]{};
-        host.configString(ini, name, key, value, static_cast<int>(sizeof(value)), fallback ? "1" : "0");
+        host.configString(ini, modId, key, value, static_cast<int>(sizeof(value)), fallback ? "1" : "0");
         if ((value[0] == '0' || value[0] == '1') && value[1] == '\0') {
             return value[0] == '1';
         }
         value[sizeof(value) - 1] = '\0';
         host.log("ModularFramework  invalid %s='%s', using %d", key, value, standard);
     } else if (host.configInt) {
-        const int value = host.configInt(ini, name, key, standard);
+        const int value = host.configInt(ini, modId, key, standard);
         if (value == 0 || value == 1) {
             return value == 1;
         }
@@ -155,7 +165,7 @@ void read_disabled(const TsmHost& host) {
     if (!host.configString)
         return;
     char value[2048]{};
-    host.configString(ini, name, "DisabledPackages", value, static_cast<int>(sizeof(value)), "");
+    host.configString(ini, modId, "DisabledPackages", value, static_cast<int>(sizeof(value)), "");
     value[sizeof(value) - 1] = 0;
     std::string_view rest(value);
     if (rest.size() == sizeof(value) - 1)
@@ -219,7 +229,7 @@ void scan_packages(const TsmHost& host) noexcept {
                  found.rejected, milliseconds(start));
         if (!found.accepted)
             return;
-        if (!mbf::native::inventory_ready()) {
+        if (!mbf::native::verified_build() || !mbf::native::inventory_ready()) {
             host.log(
                 "ModularFramework  packages not loaded. The world initialization hook is not installed.");
             return;
@@ -227,6 +237,25 @@ void scan_packages(const TsmHost& host) noexcept {
         // The native production hooks must go in at the normal time.
         if (found.production)
             mbf::production::require();
+        if (found.waste)
+            mbf::native::start_production_waste(host);
+        if (found.pollution)
+            mbf::native::start_pollution(host);
+        const auto has = [&](std::initializer_list<const char*> names) {
+            for (const auto* name : names)
+                if (found.properties.contains(name))
+                    return true;
+            return false;
+        };
+        if (has({"mbf:worker_slots", "mbf:educated_worker_slots", "mbf:service_slots",
+                 "mbf:resident_capacity", "mbf:living_quality", "mbf:passenger_capacity"}))
+            mbf::native::start_people(host);
+        if (has({"mbf:water_consumption", "mbf:sewage_production", "mbf:heating_consumption"}))
+            mbf::native::start_utilities(host);
+        if (has({"mbf:loading_speed", "mbf:unloading_speed"}))
+            mbf::native::start_storage(host);
+        if (!found.electricity.empty())
+            mbf::native::start_electricity(host, found.electricity);
         mbf::native::set_world_start(commit_packages);
     } catch (...) {
         host.log("ModularFramework  cannot read the packages");
@@ -239,6 +268,7 @@ extern "C" __declspec(dllexport) unsigned TsmPluginApiVersion() noexcept {
 }
 
 extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPluginInfo* info) noexcept {
+    mbf::native::notifyFailures = nullptr;
     uiHost = nullptr;
     logHost = nullptr;
     mbf::set_diagnostic(nullptr);
@@ -257,12 +287,8 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
         host->log("ModularFramework  requires TesmioLoader API 4 with service publication");
         return 1;
     }
-    *info = {name, MBF_PLUGIN_VERSION};
-    const bool active = enabled(*host, "Enabled");
-    host->log("ModularFramework  Enabled=%d", static_cast<int>(active));
-    if (!active) {
-        return 1;
-    }
+    *info = {"Module Framework", MBF_PLUGIN_VERSION};
+
     // A consumer can load equipment as soon as the service is published.
     logHost = host;
     mbf::set_diagnostic(report_equipment);
@@ -275,42 +301,42 @@ extern "C" __declspec(dllexport) int TsmPluginInit(const TsmHost* host, TsmPlugi
         return 1;
     }
     host->log("ModularFramework  published %s v%u", MBF_SERVICE_NAME, MBF_API_VERSION);
+    if (!host->provide(MBF_PROVIDERS_SERVICE_NAME, MBF_PROVIDERS_VERSION, &mbf::providers::service()))
+        host->log("ModularFramework automatic provider service unavailable.");
     mbf::events::inventory = {};
     mbf::events::update(MBF_SAVE_UNAVAILABLE);
+    if (!host->provide(MBF_SELECTOR_SERVICE, MBF_SELECTOR_VERSION, &mbf::selector_service()))
+        host->log("ModularFramework selector service unavailable.");
+    if (!host->provide(MBF_INVENTORY_EVENTS_SERVICE_NAME, MBF_INVENTORY_EVENTS_VERSION, &mbf::signals::api))
+        host->log("ModularFramework inventory events unavailable.");
     if (!host->provide(MBF_SAVE_SERVICE_NAME, MBF_SAVE_VERSION, &mbf::events::api))
         host->log("ModularFramework  cannot publish UTF-8 save notifications.");
     if (!host->provide(MBF_SAVE_SERVICE_NAME, MBF_SAVE_ASCII_VERSION, &mbf::events::asciiApi))
         host->log("ModularFramework  cannot publish legacy ASCII save notifications.");
-    const bool probe = enabled(*host, "ModulesProbe");
-    host->log("ModularFramework  ModulesProbe=%d", static_cast<int>(probe));
-    showModules = probe;
-    moduleConstruction = enabled(*host, "ModuleConstruction");
-    productionTest = enabled(*host, "ProductionTest", false);
-    // Bit numbers follow mbf::transformer::Family. Power (bit 0) has no setting.
-    connectionFamilies = 1;
-    unsigned family = 1;
-    for (auto key : {"ConnectionHeating", "ConnectionSteam", "ConnectionWater", "ConnectionSewage",
-                     "ConnectionBulk", "ConnectionConveyor", "ConnectionPipe"}) {
-        connectionFamilies |= static_cast<uint32_t>(enabled(*host, key)) << family;
-        ++family;
-    }
-    host->log("ModularFramework ConnectionFamilies=0x%X", connectionFamilies);
-    wasteBuilding = waste_target(*host);
+
+    options.moduleConstruction = enabled(*host, "ModuleConstruction");
+    host->log("ModularFramework ModuleConstruction=%d", static_cast<int>(options.moduleConstruction));
+#ifdef MBF_DEVELOPER_PROBES
+    options.productionTest = enabled(*host, "ProductionTest", false);
+    options.wasteBuilding = waste_target(*host);
+    auto& constructionAsset = options.constructionAsset;
+    constructionAsset[0] = 0;
     if (host->configString)
-        host->configString(ini, name, "ConstructionProbeAsset", constructionAsset, sizeof(constructionAsset),
+        host->configString(ini, modId, "ConstructionProbeAsset", constructionAsset, sizeof(constructionAsset),
                            "off");
     constructionAsset[65] = 0;
     if (std::strlen(constructionAsset) > 63 || std::strcmp(constructionAsset, "off") == 0)
         constructionAsset[0] = 0;
     host->log("ModularFramework ConstructionProbeAsset=%s", constructionAsset[0] ? constructionAsset : "off");
-    host->log("ModularFramework WasteProbeBuilding=%d", wasteBuilding);
-    packageScan = enabled(*host, "PackageScan", false);
-    host->log("ModularFramework PackageScan=%d", static_cast<int>(packageScan));
+    host->log("ModularFramework WasteProbeBuilding=%d", options.wasteBuilding);
+#endif
     try {
         read_disabled(*host);
+        exclusionsReady = true;
+        host->log("ModularFramework disabled packages=%zu", disabledPackages.size());
     } catch (...) {
-        packageScan = false;
-        host->log("ModularFramework  cannot read DisabledPackages. PackageScan is off.");
+        exclusionsReady = false;
+        host->log("ModularFramework cannot read DisabledPackages. Skipping package discovery.");
     }
     mbf::native::configure_removal(*host);
     mbf::native::prepare_production(*host);
@@ -323,18 +349,27 @@ extern "C" __declspec(dllexport) int TsmPluginStart() noexcept {
         // The requests close when the game stores the first building definition. Send them now.
         starting = true;
         connect_delivery(*uiHost);
+#ifdef MBF_DEVELOPER_PROBES
         // Register the test modules before the native bindings read the profiles.
-        const uint32_t assets = productionTest ? mbf::configure_production_test() : 0U;
-        uiHost->log("ModularFramework ProductionTest=%d assets=%u", static_cast<int>(productionTest), assets);
-        mbf::native::start(*uiHost, showModules, wasteBuilding, constructionAsset, moduleConstruction,
-                           connectionFamilies);
-        if (packageScan)
+        const uint32_t assets = options.productionTest ? mbf::configure_production_test() : 0U;
+        uiHost->log("ModularFramework ProductionTest=%d assets=%u", static_cast<int>(options.productionTest),
+                    assets);
+#endif
+        mbf::native::start(*uiHost, options);
+        if (exclusionsReady)
             scan_packages(*uiHost);
-        // Only the Modules window can install a connection module.
-        if (showModules)
-            scan_buildings(*uiHost);
+        scan_buildings(*uiHost);
         starting = false;
         log_requests();
+        // A late failure needs only the loader callbacks. Do not retain a borrowed host for reports.
+        static TsmHost reporter{};
+        reporter.structSize = sizeof(reporter);
+        reporter.log = uiHost->log;
+        reporter.consume = uiHost->structSize >= offsetof(TsmHost, consume) + sizeof(uiHost->consume)
+                               ? uiHost->consume
+                               : nullptr;
+        mbf::native::notifyFailures = []() noexcept { mbf::native::report_hooks(reporter); };
+        mbf::native::report_hooks(reporter);
     }
     // Consumers can already hold service pointers. Keep the provider loaded.
     return 0;

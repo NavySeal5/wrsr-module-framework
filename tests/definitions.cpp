@@ -52,6 +52,20 @@ TEST_CASE("Production effects require an electricity choice") {
                              effect(rate, R"(,"electricity":1)"), effect("a:b", R"(,"electricity":"keep")")})
         CHECK_THROWS_AS(load(json), DefinitionError);
 }
+TEST_CASE("Equipment removal waste uses positive tonnes and known resources") {
+    const auto read = [](std::string_view value) {
+        return load(package("1", std::string(R"(,"removalWaste":)") + std::string(value)))
+            .find("demo:one")
+            ->rules.removal_waste;
+    };
+    CHECK(load(simple).find("demo:one")->rules.removal_waste.empty());
+    CHECK(read(R"({"waste_steel":0.25,"waste_other":0.5})") == "waste_steel:0.25,waste_other:0.5");
+    for (const auto* bad : {"{}", "[]", "null", R"({"steel":1})", R"({"waste_other":0})",
+                            R"({"waste_other":-1})", R"({"waste_other":"1"})", R"({"waste_other":1e40})",
+                            R"({"waste_other":1e-50})", R"({"waste_other":1,"waste_other":2})"})
+        CHECK_THROWS_AS(read(bad), DefinitionError);
+}
+
 TEST_CASE("The wear field binds native wear with a repair share") {
     const auto rule = [](std::string_view more) {
         return load(package("1", more)).find("demo:one")->rules.repair;
@@ -108,13 +122,15 @@ TEST_CASE("Standard JSON and JSONC produce the same equipment keys without chang
                                 R"(/* header */ {
         "equipment": [{ "name":"https://例.example/*x*/ \"\\\/\b\f\n\r\t\u0416\ud83d\ude80",
          "i\u0064":"demo:one", "slots":1.0e+0, "category":"demo:machines",
-         "excludes":["demo:two",], "exclusiveGroup":"demo:type", "limit":2,},],
+         "subgroup":"Small turbines", "excludes":["demo:two",], "exclusiveGroup":"demo:type", "limit":2,},],
          "version":1, // value
     } // EOF)");
     REQUIRE(ordinary.find("demo:one"));
     const auto* part = annotated.find("demo:one");
     REQUIRE(part);
     CHECK(part->category == ordinary.find("demo:one")->category);
+    CHECK(ordinary.find("demo:one")->rules.subgroup.empty());
+    CHECK(part->rules.subgroup == "Small turbines");
     CHECK(part->slots == 1);
     CHECK(part->rules.limit == 2);
     CHECK(part->rules.excludes.contains("demo:two"));

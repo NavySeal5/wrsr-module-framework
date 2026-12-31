@@ -129,7 +129,7 @@ std::string module_id(const fs::path& file, bool connection) {
         const auto id = lower(file.parent_path().filename()) + ":" + stem;
         return identifier(id.c_str()) == id ? id : std::string{};
     }
-    for (const auto& type : transformer::types)
+    for (const auto& type : ports::types)
         if (stem == lower(type.name))
             return type.id;
     return {};

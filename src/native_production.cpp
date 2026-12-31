@@ -3,6 +3,9 @@
 #include "native_production.hpp"
 #include "native_hook.hpp"
 #include "native_identity.hpp"
+#include "native_status.hpp"
+#include "selectors.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -12,8 +15,13 @@
 #include <cstring>
 #include <intrin.h>
 #include <limits>
+#include <utility>
 
 namespace mbf::native::production {
+extern "C" {
+void mbf_mine_workday();
+void* mbf_mine_resume{};
+}
 namespace {
 using mbf::production::Sources;
 using Byte = unsigned char;
@@ -30,10 +38,9 @@ constexpr Byte mineElectricityEntry[]{0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 
 // Recipe result: a vector of entries. A negative amount is an input.
 constexpr std::size_t resultFirst = 0x8, resultLast = 0x10, entryStride = 0x28, entryResource = 0x8,
                       entryLimit = 64;
-constexpr std::size_t typeOffset = 0x368, subtypeOffset = 0x370;
-// Mine record. The history index points to the next slot.
-constexpr std::size_t mineOutput = 0xDDC, mineAverage = 0xDE4, mineNext = 0x1350, mineHistory = 0x1354;
-
+constexpr std::size_t subtypeOffset = 0x370;
+constexpr Byte workdayEntry[]{0x0F, 0x28, 0xC6, 0xF3, 0x41, 0x0F, 0x59, 0xC1,
+                              0xF3, 0x0F, 0x11, 0x86, 0xDC, 0x0D, 0x00, 0x00};
 bool copy_rows(const List* list, Row* out, std::size_t& count) noexcept {
     __try {
         const auto first = reinterpret_cast<std::uintptr_t>(list->first);
@@ -53,23 +60,40 @@ struct Tick {
     // Framework value only: electricity relative to the native consumption.
     float electricity{1};
     bool framework{};
+    std::shared_ptr<const RecipeEffects> recipe{};
+    unsigned caller{};
+
+    bool matches(const void* site, unsigned call) const noexcept {
+        return building == site && caller == call + 5;
+    }
 };
 thread_local Tick tick;
+// Keep only the name with the recipe for the shortfall call. Do not retain native definition pointers.
+using AssetName = std::array<char, sizeof(Identity::asset)>;
+thread_local AssetName recipeAsset;
 thread_local const void* shownBuilding{};
 
 std::atomic<Fallback> fallback{};
-bool definition_kind(const Byte* definition, uint32_t& type, uint32_t& subtype) noexcept {
+std::atomic<Needed> needed{};
+bool has_production(const Sources& sources) noexcept {
+    const auto check = needed.load();
+    return !check || !sources.empty() || check();
+}
+bool definition_subtype(const Byte* definition, uint32_t& subtype) noexcept {
     __try {
-        std::memcpy(&type, definition + typeOffset, sizeof(type));
         std::memcpy(&subtype, definition + subtypeOffset, sizeof(subtype));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
+float scale_rows(void* result, const RecipeEffects& effects, const char* asset, bool treatment,
+                 const void* measured, const void* power, float ratio) noexcept;
 struct Values {
     double amount{1}, shownInput{1}, shownOutput{1}, electricity{1};
     bool framework{};
+    std::shared_ptr<const RecipeEffects> recipe{};
+    bool treatment{};
 };
 bool usable(double value) noexcept {
     return std::isfinite(value) && value >= 0 && value <= FLT_MAX;
@@ -85,14 +109,17 @@ bool resolve(Sources& sources, const void* building, const Identity& id, uint32_
         return true;
     }
     const auto run = fallback.load();
-    uint32_t type{}, subtype{};
+    const auto type = id.type;
+    uint32_t subtype{};
     mbf::grid::Production value{};
-    if (!run || !definition_kind(id.definition, type, subtype) || !run(building, id, type, subtype, value) ||
+    if (!run || !definition_subtype(id.definition, subtype) || !run(building, id, type, subtype, value) ||
         !usable(value.amount) || !usable(value.electricity))
         return false;
     // A zero recipe has no electricity input. Mines set their input in a separate call.
     const auto power = type != 7 && static_cast<float>(value.amount) == 0 ? 0.0 : value.electricity;
-    out = {value.amount, value.amount, value.amount, power, true};
+    const bool treatment = type == 0x61 || type == 0x62;
+    const bool rows = type == 6 || type == 0x11 || type == 0x46 || (type == 7 && subtype != 4) || treatment;
+    out = {value.amount, value.amount, value.amount, power, true, rows ? value.recipe : nullptr, treatment};
     return true;
 }
 
@@ -169,22 +196,44 @@ const void* electricity_resource() noexcept {
 }
 void* scale_recipe(void* world, void* out, void* building, float amount) {
     const auto caller = caller_rva(_ReturnAddress());
+    std::shared_ptr<const RecipeEffects> recipe;
+    if (scalingReady && caller == shortfallCall + 5 && tick.matches(building, tickCall))
+        recipe = tick.recipe;
     float electricity = 1;
     if (caller < imageSize && (caller == mineCall + 5 ? minesReady : scalingReady))
         amount = tick_amount(mbf::production::sources(), building, amount, static_cast<unsigned>(caller),
                              &electricity);
+    if (scalingReady && caller == tickCall + 5 && tick.matches(building, tickCall))
+        recipe = tick.recipe;
+    // The shortfall path clears the tick. Retain the snapshot until both results use it.
+    AssetName asset;
+    if (recipe)
+        asset = recipeAsset;
     auto* result = std::bit_cast<Recipe>(previousRecipe)(world, out, building, amount);
-    if (electricity != 1.F)
+    if (recipe)
+        scale_resources(out, *recipe, asset.data(), electricity != 1.F ? electricity_resource() : nullptr,
+                        electricity);
+    else if (electricity != 1.F)
         scale_electricity(out, electricity_resource(), electricity);
     return result;
 }
 // The window also calls this function. It keeps the native amount.
 void* scale_treatment(void* world, void* out, void* building, float amount) {
     float electricity = 1;
-    if (caller_rva(_ReturnAddress()) == treatmentCall + 5)
+    std::shared_ptr<const RecipeEffects> recipe;
+    if (caller_rva(_ReturnAddress()) == treatmentCall + 5) {
         amount = tick_amount(mbf::production::sources(), building, amount, treatmentCall + 5, &electricity);
+        if (tick.matches(building, treatmentCall))
+            recipe = tick.recipe;
+    }
+    AssetName asset;
+    if (recipe)
+        asset = recipeAsset;
     auto* result = std::bit_cast<Recipe>(previousTreatment)(world, out, building, amount);
-    if (electricity != 1.F)
+    if (recipe)
+        scale_rows(out, *recipe, asset.data(), true, nullptr,
+                   electricity != 1.F ? electricity_resource() : nullptr, electricity);
+    else if (electricity != 1.F)
         scale_electricity(out, electricity_resource(), electricity);
     return result;
 }
@@ -193,16 +242,30 @@ void* previousMineElectricity{};
 void* scale_mine_electricity(void* world, void* building, void* result) {
     const auto caller = caller_rva(_ReturnAddress());
     auto* value = std::bit_cast<MineElectricity>(previousMineElectricity)(world, building, result);
-    if (minesReady && caller == mineElectricityCall + 5 && tick.building == building && tick.framework)
-        scale_electricity(result, electricity_resource(), tick.electricity);
+    if (minesReady && caller == mineElectricityCall + 5 && tick.matches(building, mineCall) &&
+        tick.framework) {
+        // The game has rewritten the power row. Scale all rows once before
+        // the stock and free space check at 1CC81A.
+        Identity id;
+        if (tick.recipe && identify(building, id)) {
+            // 1CC5DC reads the first output coefficient before the recipe hook.
+            // Match that resource in the committed result for the workday history.
+            std::array<Row, rowLimit> rows;
+            std::size_t count{};
+            const auto* outputs = reinterpret_cast<const List*>(id.definition + outputOffset);
+            const auto* measured =
+                copy_rows(outputs, rows.data(), count) && count ? rows[0].resource : nullptr;
+            tick.factor *= scale_rows(result, *tick.recipe, id.asset, false, measured, electricity_resource(),
+                                      tick.electricity);
+        } else
+            scale_electricity(result, electricity_resource(), tick.electricity);
+    }
     return value;
 }
 using MineTick = void (*)(void*, void*);
 void tick_mine(void* world, void* building) {
     tick = {};
     std::bit_cast<MineTick>(previousMineTick)(world, building);
-    if (tick.building == building && tick.factor != 1.F)
-        correct_output(building, tick.factor);
     tick = {};
 }
 
@@ -237,8 +300,11 @@ std::array<std::uintptr_t, std::size(rowCalls)> previousRow{};
 template <std::size_t N>
 Slot draw_row(void* world, float x, float y, int count, const List* list, Slot a, Slot b, Slot c, Slot d,
               Slot e, Slot f, Slot g, Slot h, Slot i, Slot j, Slot k, Slot l, Slot m) {
+    constexpr auto source = N < firstTreatmentRow   ? PanelList::definition
+                            : N < firstMaterialsRow ? PanelList::liquid
+                                                    : PanelList::materials;
     if (shownBuilding)
-        list = shown_list(mbf::production::sources(), shownBuilding, list, electricity_resource());
+        list = shown_list(mbf::production::sources(), shownBuilding, list, electricity_resource(), source);
     return std::bit_cast<DrawRow>(previousRow[N])(world, x, y, count, list, a, b, c, d, e, f, g, h, i, j, k,
                                                   l, m);
 }
@@ -256,18 +322,25 @@ bool calls_to(const TsmHost& host, unsigned site, unsigned target) noexcept {
 uint32_t install_recipe(const TsmHost& host) noexcept {
     const bool scaling = calls_to(host, tickCall, recipeRva) && calls_to(host, shortfallCall, recipeRva);
     const bool mines = calls_to(host, mineCall, recipeRva) && calls_to(host, mineTickCall, mineTickRva) &&
-                       calls_to(host, mineElectricityCall, mineElectricityRva);
+                       calls_to(host, mineElectricityCall, mineElectricityRva) && host.installInlineHook &&
+                       host.readablePtr(image + mineWorkday, sizeof(workdayEntry)) &&
+                       std::memcmp(image + mineWorkday, workdayEntry, sizeof(workdayEntry)) == 0;
     const bool hooked = (scaling || mines) &&
                         install_chain(&host, recipeRva, recipeEntry, reinterpret_cast<void*>(&scale_recipe),
                                       &previousRecipe, "MBF production scaling");
     scalingReady = scaling && hooked;
     // The detours stay inert until all mine bindings are ready.
+    static void* originalWorkday{};
+    mbf_mine_resume = host.exeBase + mineWorkday + sizeof(workdayEntry);
     minesReady = mines && hooked &&
                  install_chain(&host, mineElectricityRva, mineElectricityEntry,
                                reinterpret_cast<void*>(&scale_mine_electricity), &previousMineElectricity,
                                "MBF production mine electricity") &&
                  install_chain(&host, mineTickRva, mineTickEntry, reinterpret_cast<void*>(&tick_mine),
-                               &previousMineTick, "MBF production mine tick");
+                               &previousMineTick, "MBF production mine tick") &&
+                 host.installInlineHook(host.exeBase + mineWorkday,
+                                        reinterpret_cast<void*>(&mbf_mine_workday), &originalWorkday,
+                                        workdayEntry, sizeof(workdayEntry), "MBF mine workday coefficient");
     return (scalingReady ? MBF_PRODUCTION_SCALING : 0U) | (minesReady ? MBF_PRODUCTION_MINES : 0U);
 }
 bool install_treatment(const TsmHost& host) noexcept {
@@ -275,27 +348,20 @@ bool install_treatment(const TsmHost& host) noexcept {
            install_chain(&host, treatmentRva, treatmentEntry, reinterpret_cast<void*>(&scale_treatment),
                          &previousTreatment, "MBF production treatment");
 }
-// Patch all five calls or none.
-bool install_window(const TsmHost& host) noexcept {
-    struct Patch {
-        unsigned site, original;
-        const void* callback;
-        std::uintptr_t* previous;
-        Chain found{};
-        Byte* relay{};
-        DWORD protection{};
-    };
-    std::array<Patch, 1 + std::size(rowCalls)> patches{
-        {{windowCall, windowRva, std::bit_cast<const void*>(&draw_window), &previousWindow},
-         {rowCalls[0], rowRva, std::bit_cast<const void*>(&draw_row<0>), &previousRow[0]},
-         {rowCalls[1], rowRva, std::bit_cast<const void*>(&draw_row<1>), &previousRow[1]},
-         {rowCalls[2], rowRva, std::bit_cast<const void*>(&draw_row<2>), &previousRow[2]},
-         {rowCalls[3], rowRva, std::bit_cast<const void*>(&draw_row<3>), &previousRow[3]}}};
+struct Patch {
+    unsigned site, original;
+    const void* callback;
+    std::uintptr_t* previous;
+    Chain found{};
+    Byte* relay{};
+    DWORD protection{};
+};
+bool install_calls(const TsmHost& host, std::span<Patch> patches, const char* label) noexcept {
     if (!host.allocNear)
         return false;
     for (auto& p : patches) {
         if (!chain(host, p.site, p.original, p.found)) {
-            host.log("ModularFramework production window: unknown call at %X", p.site);
+            host.log("ModularFramework %s: unknown call at %X", label, p.site);
             return false;
         }
         auto* site = host.exeBase + p.site;
@@ -323,7 +389,9 @@ bool install_window(const TsmHost& host) noexcept {
         const auto relative = static_cast<std::int32_t>(p.relay - (site + 5));
         std::memcpy(site + 1, &relative, sizeof(relative));
         FlushInstructionCache(GetCurrentProcess(), site, 5);
-        host.log("ModularFramework production window chain %X at %p", p.site,
+        char path[MAX_PATH]{};
+        GetModuleFileNameA(module_at(p.found.destination), path, MAX_PATH);
+        host.log("ModularFramework %s chain %X %s at %p", label, p.site, path,
                  std::bit_cast<void*>(p.found.destination));
     }
     while (open > 0) {
@@ -333,9 +401,31 @@ bool install_window(const TsmHost& host) noexcept {
     }
     return all;
 }
+// Validate the full set before changing any window call.
+template <std::size_t... N>
+bool install_window_rows(const TsmHost& host, std::index_sequence<N...>) noexcept {
+    std::array<Patch, 1 + sizeof...(N)> patches{
+        {{windowCall, windowRva, std::bit_cast<const void*>(&draw_window), &previousWindow},
+         {rowCalls[N], rowRva, std::bit_cast<const void*>(&draw_row<N>), &previousRow[N]}...}};
+    return install_calls(host, patches, "production window");
+}
+bool install_window(const TsmHost& host) noexcept {
+    return install_window_rows(host, std::make_index_sequence<std::size(rowCalls)>{});
+}
 } // namespace
 
-void set_fallback(Fallback value) noexcept {
+bool electricity_calls(const TsmHost& host, std::span<const unsigned> sites, const void* const* callbacks,
+                       std::uintptr_t* previous) noexcept {
+    std::array<Patch, 32> patches{};
+    if (sites.empty() || sites.size() > patches.size())
+        return false;
+    for (size_t i = 0; i < sites.size(); ++i)
+        patches[i] = {sites[i], 0x1d6200, callbacks[i], previous + i};
+    return install_calls(host, std::span(patches).first(sites.size()), "electricity");
+}
+
+void set_fallback(Fallback value, Needed check) noexcept {
+    needed.store(check);
     fallback.store(value);
 }
 
@@ -354,25 +444,118 @@ float tick_amount(Sources& sources, const void* building, float amount, unsigned
         *electricity = 1;
     if (caller == tickCall + 5 || caller == mineCall + 5 || caller == treatmentCall + 5) {
         // Query once for each tick. The factory shortfall call uses the same factor.
-        tick = {building};
+        tick = {};
         sources.seal();
         Identity id;
         Values values;
-        if (identify(building, id) && resolve(sources, building, id, MBF_PRODUCTION_TICK, values) &&
-            std::isfinite(amount * static_cast<float>(values.amount)))
-            tick = {building, static_cast<float>(values.amount), static_cast<float>(values.electricity),
-                    values.framework};
+        if (has_production(sources) && identify(building, id, true) &&
+            resolve(sources, building, id, MBF_PRODUCTION_TICK, values) &&
+            std::isfinite(amount * static_cast<float>(values.amount))) {
+            tick = {building,
+                    static_cast<float>(values.amount),
+                    static_cast<float>(values.electricity),
+                    values.framework,
+                    values.recipe,
+                    caller};
+            if (tick.recipe)
+                std::memcpy(recipeAsset.data(), id.asset, recipeAsset.size());
+        }
         if (electricity)
             *electricity = correction(tick, caller);
         return amount * tick.factor;
     }
-    if (caller != shortfallCall + 5 || tick.building != building)
+    if (caller != shortfallCall + 5 || !tick.matches(building, tickCall))
         return amount;
     const auto last = tick;
     tick = {};
     if (electricity)
         *electricity = correction(last, caller);
     return amount * last.factor;
+}
+
+namespace {
+bool resource_factor(const RecipeEffects& effects, const BuildingFacts* design, const void* resource,
+                     bool input, bool treatment, double& factor) noexcept {
+    __try {
+        if (!resource)
+            return false;
+        const auto* name = static_cast<const char*>(resource);
+        const auto len = strnlen(name, 32);
+        if (!len || len == 32)
+            return false;
+        const std::string_view id{name, len};
+        // Treatment couples water quality to both output quantities and
+        // the usagewater balance. Change only independent input rows.
+        if (treatment && (!input || id == "water" || id == "usagewater")) {
+            factor = 1.;
+            return true;
+        }
+        factor = effects.factor(design, id, input);
+        return usable(factor);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+float scale_rows(void* result, const RecipeEffects& effects, const char* asset, bool treatment,
+                 const void* measured, const void* power, float ratio) noexcept {
+    if (!result)
+        return 1.F;
+    const bool correctPower = power && ratio != 1.F && ratio >= 0 && std::isfinite(ratio);
+    bool writing = false;
+    __try {
+        auto* bytes = static_cast<Byte*>(result);
+        Byte *first{}, *last{};
+        std::memcpy(&first, bytes + resultFirst, sizeof(first));
+        std::memcpy(&last, bytes + resultLast, sizeof(last));
+        const auto begin = reinterpret_cast<std::uintptr_t>(first);
+        const auto end = reinterpret_cast<std::uintptr_t>(last);
+        if (!begin || end < begin || (end - begin) % entryStride || (end - begin) / entryStride > entryLimit)
+            return 1.F;
+        const auto count = (end - begin) / entryStride;
+        std::array<float, entryLimit> changed{};
+        float outputRatio = 1.F;
+        // The design applies to every row. Do not retain it after this result.
+        const auto* design = asset ? building_facts(asset) : nullptr;
+        for (std::size_t n = 0; n < count; ++n) {
+            const auto* entry = first + n * entryStride;
+            const void* resource{};
+            float value{};
+            std::memcpy(&resource, entry + entryResource, sizeof(resource));
+            std::memcpy(&value, entry, sizeof(value));
+            double factor{};
+            if (!asset || !std::isfinite(value) ||
+                !resource_factor(effects, design, resource, value < 0, treatment, factor) ||
+                !usable(std::abs(value * factor))) {
+                // Power correction is independent of invalid resource coefficients.
+                if (correctPower)
+                    scale_electricity(result, power, ratio);
+                return 1.F;
+            }
+            if (measured && resource == measured && value > 0)
+                outputRatio = static_cast<float>(factor);
+            changed[n] = static_cast<float>(value * factor);
+            // Preserve the two rounding steps. Positive electricity rows are outputs.
+            if (correctPower && resource == power && changed[n] < 0) {
+                const auto adjusted = changed[n] * ratio;
+                if (std::isfinite(adjusted))
+                    changed[n] = adjusted;
+            }
+        }
+        writing = true;
+        for (std::size_t n = 0; n < count; ++n)
+            std::memcpy(first + n * entryStride, &changed[n], sizeof(float));
+        return outputRatio;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (!writing && correctPower)
+            scale_electricity(result, power, ratio);
+        return 1.F;
+    }
+}
+
+} // namespace
+void scale_resources(void* result, const RecipeEffects& effects, const char* asset, const void* electricity,
+                     float ratio) noexcept {
+    scale_rows(result, effects, asset, false, nullptr, electricity, ratio);
 }
 
 void scale_electricity(void* result, const void* electricity, float ratio) noexcept {
@@ -403,60 +586,78 @@ void scale_electricity(void* result, const void* electricity, float ratio) noexc
     }
 }
 
-void correct_output(void* building, float factor) noexcept {
-    __try {
-        auto* at = static_cast<Byte*>(building);
-        float output{};
-        std::int32_t next{};
-        std::array<float, 10> history{};
-        std::memcpy(&output, at + mineOutput, sizeof(output));
-        std::memcpy(&next, at + mineNext, sizeof(next));
-        std::memcpy(history.data(), at + mineHistory, sizeof(history));
-        if (next < 0 || next >= static_cast<std::int32_t>(history.size()))
-            return;
-        // The game advanced the index. Correct the slot that it wrote last.
-        const auto slot = (static_cast<std::size_t>(next) + history.size() - 1) % history.size();
-        output *= factor;
-        history[slot] *= factor;
-        float sum{};
-        for (const auto value : history)
-            sum += value;
-        const float average = sum / static_cast<float>(history.size());
-        if (!std::isfinite(output) || !std::isfinite(history[slot]) || !std::isfinite(average))
-            return;
-        std::memcpy(at + mineOutput, &output, sizeof(output));
-        std::memcpy(at + mineHistory + slot * sizeof(float), &history[slot], sizeof(float));
-        std::memcpy(at + mineAverage, &average, sizeof(average));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+extern "C" float mbf_mine_coefficient(const void* building, float base, float work) noexcept {
+    if (!minesReady || !building || !tick.matches(building, mineCall) || tick.factor == 1.F || !(base > 0))
+        return base;
+    const float adjusted = base * tick.factor;
+    if (adjusted == 0 && tick.factor == 0)
+        return 0;
+    return adjusted > 0 && std::isfinite(adjusted) && std::isfinite(work * adjusted) ? adjusted : base;
 }
-
-const List* shown_list(Sources& sources, const void* building, const List* list,
-                       const void* electricity) noexcept {
-    // The draw call can keep a pointer for one frame. Keep one copy for each side.
-    thread_local std::array<std::array<Row, rowLimit>, 2> rows;
-    thread_local std::array<List, 2> copies;
+const List* shown_list(Sources& sources, const void* building, const List* list, const void* electricity,
+                       PanelList source) noexcept {
+    const bool treatmentInput = source != PanelList::definition;
     sources.seal();
     Identity id;
-    if (!list || !identify(building, id))
+    if (!list || !has_production(sources) || !identify(building, id, true))
         return list;
-    const bool input = reinterpret_cast<const Byte*>(list) == id.definition + inputOffset;
+    if (treatmentInput && id.type != 0x61 && id.type != 0x62)
+        return list;
+    const bool input = treatmentInput || reinterpret_cast<const Byte*>(list) == id.definition + inputOffset;
     const bool output = reinterpret_cast<const Byte*>(list) == id.definition + outputOffset;
     Values values;
     std::size_t count{};
-    const std::size_t side = output ? 1 : 0;
-    if ((!input && !output) || !resolve(sources, building, id, MBF_PRODUCTION_DISPLAY, values) ||
-        !copy_rows(list, rows[side].data(), count))
+    std::array<Row, rowLimit> rows;
+    if (input == output || !resolve(sources, building, id, MBF_PRODUCTION_DISPLAY, values) ||
+        !copy_rows(list, rows.data(), count))
         return list;
+    if (treatmentInput) {
+        // Only accept rows copied by the game from this plant's inputs.
+        std::array<Row, rowLimit> inputs;
+        std::size_t size{};
+        if (!count ||
+            !copy_rows(reinterpret_cast<const List*>(id.definition + inputOffset), inputs.data(), size) ||
+            count > size)
+            return list;
+        std::size_t next{};
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& row = rows[i];
+            while (next < size &&
+                   (inputs[next].resource != row.resource || inputs[next].amount != row.amount))
+                ++next;
+            if (next == size)
+                return list;
+            ++next;
+        }
+    }
     const auto ratio = static_cast<float>(input ? values.shownInput : values.shownOutput);
+    const auto* design = values.recipe ? building_facts(id.asset) : nullptr;
     for (std::size_t i = 0; i < count; ++i) {
-        const bool power = input && values.framework && electricity && rows[side][i].resource == electricity;
-        rows[side][i].amount *= power ? static_cast<float>(values.electricity) : ratio;
-        if (!std::isfinite(rows[side][i].amount))
+        const bool power = input && values.framework && electricity && rows[i].resource == electricity;
+        rows[i].amount *= power ? static_cast<float>(values.electricity) : ratio;
+        if (values.recipe) {
+            double factor{};
+            if (!resource_factor(*values.recipe, design, rows[i].resource, input, values.treatment, factor))
+                return list;
+            rows[i].amount *= static_cast<float>(factor);
+        }
+        if (!std::isfinite(rows[i].amount))
             return list;
     }
-    copies[side] = {rows[side].data(), rows[side].data() + count, rows[side].data() + count};
-    return &copies[side];
+    // The panel keeps row pointers for one frame. Publish only validated rows.
+    struct DisplayCopy {
+        std::array<Row, rowLimit> rows;
+        List list;
+    };
+    thread_local DisplayCopy inputCopy, outputCopy, liquid, materials;
+    auto& copy = source == PanelList::liquid      ? liquid
+                 : source == PanelList::materials ? materials
+                 : output                         ? outputCopy
+                                                  : inputCopy;
+    auto* first = copy.rows.data();
+    std::copy_n(rows.data(), count, first);
+    copy.list = {first, first + count, first + count};
+    return &copy.list;
 }
 
 uint32_t install(const TsmHost& host) noexcept {
@@ -478,6 +679,10 @@ uint32_t install(const TsmHost& host) noexcept {
         features |= MBF_PRODUCTION_SHOWN;
     else
         host.log("ModularFramework production window disabled: unknown binding or hook failure");
+    report(Route::recipe, (features & MBF_PRODUCTION_SCALING) != 0);
+    report(Route::mines, (features & MBF_PRODUCTION_MINES) != 0);
+    report(Route::treatment, (features & MBF_PRODUCTION_TREATMENT) != 0);
+    report(Route::production_ui, (features & MBF_PRODUCTION_SHOWN) != 0);
     host.log("ModularFramework production features=%u", features);
     return features;
 }

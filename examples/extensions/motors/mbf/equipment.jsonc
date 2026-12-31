@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "motors:drive",
+      "category": "motors:motor",
+      "slots": 1,
+      "name": "Factory drive"
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "fieldcheck:crew",
+      "name": "Test jobs +100%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:crew.change",
+          "property": "mbf:worker_slots",
+          "group": "mbf:additive",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:ore",
+      "name": "Raw coal +50%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:ore.change",
+          "property": "mbf:production",
+          "group": "mbf:additive",
+          "value": 0.5,
+          "resource": "rawcoal"
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:filters",
+      "name": "Chemicals -50%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:filters.change",
+          "property": "mbf:consumption",
+          "group": "mbf:additive",
+          "value": -0.5,
+          "resource": "chemicals"
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:air",
+      "name": "Air pollution -50%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:air.change",
+          "property": "mbf:pollution_production",
+          "group": "mbf:additive",
+          "value": -0.5
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:waste",
+      "name": "New waste -50%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:waste.change",
+          "property": "mbf:waste_production",
+          "group": "mbf:additive",
+          "value": -0.5
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:zero",
+      "name": "New waste off",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:zero.change",
+          "property": "mbf:waste_production",
+          "group": "mbf:additive",
+          "value": -1
+        }
+      ]
+    },
+    {
+      "id": "fieldcheck:coal",
+      "name": "Power plant coal -50%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldcheck:coal.change",
+          "property": "mbf:consumption",
+          "group": "mbf:additive",
+          "value": -0.5,
+          "resource": "coal"
+        }
+      ]
+    }
+  ]
+}

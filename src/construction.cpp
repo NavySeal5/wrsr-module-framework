@@ -1,4 +1,6 @@
 #include "construction.hpp"
+#include "inventory_events.hpp"
+#include "inventory_service.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -178,7 +180,7 @@ bool WorkOrder::stops(InstanceId target) const {
     return restriction == Shutdown::building || (restriction == Shutdown::target && target == serial);
 }
 
-void Construction::publish(EquipmentPanel& panel, std::shared_ptr<WorkOrder> order) {
+void Construction::publish(EquipmentPanel& panel, std::shared_ptr<WorkOrder> order, bool completed) {
     std::optional<WorkStatus> next;
     if (order) {
         next = status(*order);
@@ -186,7 +188,39 @@ void Construction::publish(EquipmentPanel& panel, std::shared_ptr<WorkOrder> ord
     static_assert(std::is_nothrow_move_assignable_v<decltype(next)>);
     panel.invalidate();
     panel.work_ = std::move(next);
+    const auto previous = std::move(panel.order_);
     panel.order_ = std::move(order);
+    if (!previous && panel.order_)
+        panel.orderRevision_ = panel.key().revision;
+    if (signals::listening() && bound_panel(panel.key().session) == &panel) {
+        const auto& job = panel.order_ ? *panel.order_ : *previous;
+        auto e = signals::binding(panel.key().session);
+        e.orderId = panel.orderRevision_;
+        e.reason = MBF_CAUSE_ORDER;
+        e.orderType = job.kind == ChangeKind::remove    ? MBF_ORDER_REMOVE
+                      : job.kind == ChangeKind::install ? MBF_ORDER_INSTALL
+                                                        : MBF_ORDER_REPLACE;
+        signals::copy(e.category, job.category);
+        signals::copy(e.moduleId, job.equipment);
+        if (auto item = panel.find(job.serial)) {
+            if (job.kind == ChangeKind::remove) {
+                signals::copy(e.moduleId, item->id);
+                e.serial = item->serial;
+            } else {
+                signals::copy(e.previousModuleId, item->id);
+                e.previousSerial = item->serial;
+            }
+        }
+        if (!previous)
+            signals::emit(e, MBF_EVENT_ORDER_QUEUED);
+        if (panel.order_ && job.phase >= WorkPhase::execution &&
+            (!previous || previous->phase < WorkPhase::execution))
+            signals::emit(e, MBF_EVENT_ORDER_STARTED);
+        if (!panel.order_)
+            signals::emit(e, completed ? MBF_EVENT_ORDER_COMPLETED : MBF_EVENT_ORDER_CANCELLED);
+        if (!completed)
+            signals::changed(e);
+    }
     if (panel.order_)
         notify_effects(panel);
 }
@@ -329,10 +363,16 @@ Settlement Construction::activate(EquipmentPanel& panel, PanelKey key) {
     if (!outcome.result.allowed()) {
         return {outcome.result};
     }
-    publish(panel, nullptr);
+    publish(panel, nullptr, true);
     static_assert(std::is_nothrow_move_assignable_v<Inventory>);
     static_assert(std::is_nothrow_move_assignable_v<WearBinding>);
+    auto previous = std::move(panel.inventory_);
     panel.inventory_ = std::move(next.inventory_);
+    if (signals::listening() && bound_panel(panel.key().session) == &panel) {
+        auto e = signals::binding(panel.key().session);
+        e.reason = MBF_CAUSE_ORDER;
+        signals::modules(e, previous, panel.inventory_);
+    }
     panel.wear_ = std::move(next.wear_);
     notify_effects(panel);
     return outcome;

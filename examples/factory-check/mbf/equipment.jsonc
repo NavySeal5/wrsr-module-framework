@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "factorycheck:clothes",
+      "name": "Clothes output",
+      "category": "factorycheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "factorycheck:clothes.effect",
+          "property": "mbf:production",
+          "resource": "clothes",
+          "group": "mbf:additive",
+          "value": 0.1
+        }
+      ]
+    },
+    {
+      "id": "factorycheck:fabric",
+      "name": "Fabric use",
+      "category": "factorycheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "factorycheck:fabric.effect",
+          "property": "mbf:consumption",
+          "resource": "fabric",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "factorycheck:eletric",
+      "name": "Timed electricity",
+      "category": "factorycheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "factorycheck:eletric.effect",
+          "property": "mbf:consumption_per_second",
+          "resource": "eletric",
+          "group": "mbf:additive",
+          "value": -0.2
+        }
+      ]
+    },
+    {
+      "id": "factorycheck:air",
+      "name": "Air filter",
+      "category": "factorycheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "factorycheck:air.effect",
+          "property": "mbf:pollution_production",
+          "group": "mbf:additive",
+          "value": -0.5
+        }
+      ]
+    },
+    {
+      "id": "factorycheck:bins",
+      "name": "Waste reduction",
+      "category": "factorycheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "factorycheck:bins.effect",
+          "property": "mbf:waste_production",
+          "group": "mbf:additive",
+          "value": -0.5
+        }
+      ]
+    }
+  ]
+}

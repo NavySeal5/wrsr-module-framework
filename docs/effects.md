@@ -36,8 +36,14 @@ For other groups, an empty permission list permits all namespaces. Include only 
 [The consumer example](../examples/consumer-effects.jsonc) requires the synthetic heat provider
 in [the reference test](../tests/inventory_service.cpp). Declare the provider as a required package dependency.
 The standalone validator has no plugin registry. It rejects unresolved consumer properties.
-Use the provider test host to validate those groups and permissions. The framework does not scan folders.
-A host must supply the JSONC bytes. No author DLL is necessary.
+Use the provider test host to validate those groups and permissions. [Package discovery](package-scan.md) runs automatically at startup.
+A host that calls loadEquipment supplies the JSONC bytes. No author DLL is necessary.
+
+## Automatic registration
+
+For framework-managed inventories, use the [provider service](providers.md). For a linked simulation, check `mbfLinkedEffects(api)` after you register the properties. Register one set with `registerConsumer`. Call `createBound` with that consumer ID in place of inventory creation. The framework claims the full set before the first delivery. On failure it closes the new inventory. Use the normal inventory functions for the returned handle. Skip the manual claim and dispatch steps below. Use manual claims only for a simulation that manages its own delivery.
+
+Use `mbfBindSite` from [grid.h](../include/mbf/grid.h) to link an inventory to an existing building. Supply the asset, the current generation, X and Z, the expected counts in registration order and a separate output buffer. The helper requires both building and grid services. It checks all counts before and after the link. Allow a missing inventory on the first read only for a new site. Close the handle on failure. A failed second check requires the same cleanup.
 
 ## Plugin authors
 
@@ -114,7 +120,8 @@ base for both factors. Thus such a plant does not give its full native output.
 
 ### Owner test
 
-No game check confirms the effects. Use a disposable republic.
+Use the [Debug DLL](../BUILDING.md#developer-diagnostics) and a disposable republic.
+The in-game check is pending.
 
 1. Set `ProductionTest=1` in `tesmioloader/plugins/ModularFramework.ini`. Add the line
    to the section `[ModularFramework]` if it is not there. Start the game.
@@ -136,8 +143,8 @@ No game check confirms the effects. Use a disposable republic.
 7. Make sure that a second building of the same type without modules does not change.
 8. Remove the modules. Save and load. Make sure that the values are correct each time.
 
-Keep `ProductionTest=1` for a save with these modules. With 0, the framework
-rejects the module data of that save.
+Use the Debug DLL with `ProductionTest=1` for a save with these modules.
+The Release DLL has no definitions for the test modules.
 
 ## Recipe scaling of one building
 

@@ -1,5 +1,99 @@
 # Equipment condition
 
+## Module maintenance
+
+Each occupied module category has one wear value per building. All modules in
+the category use that value. A new module inherits the wear of the category.
+When you remove the last module, the framework clears the value. Connection
+orders and empty categories do not get maintenance rows.
+
+Enable maintenance in the game and set `ModuleConstruction=1` in the
+framework INI. For the building window, use Vanilla UI Extender 1.21 or
+later. Restart the game after an INI change.
+Check the loader log for `MBF category maintenance ready`.
+
+Open **Module maintenance** below the native maintenance section. Check
+the wear, workdays and materials. Select **Service** to request work.
+Select **Cancel** to remove a queued request. After work starts, use the
+native reconstruction window to pay for work or cancel it.
+
+A building can have one category order at a time. Finish installation,
+replacement and connection orders first. The framework stops changes to
+the inventory during service. A completed order clears the wear of its
+category. Cancellation keeps the wear. Automatic search waits one game
+day after cancellation. Manual service remains available.
+
+### Automatic search
+
+Enable automatic search and **Machine replacement** in the construction
+office. Set its normal machine wear threshold. A category at or above
+that threshold can request service. The framework checks the distance
+between the building and office origins against the office range. The
+game makes the final assignment. If several categories qualify, the
+framework requests the one with the most wear first.
+
+The threshold applies only when automatic search creates an order.
+You can select **Service** below the threshold. Once an order exists,
+any eligible office with **Machine replacement** enabled can take it,
+even if that office has a higher threshold.
+
+The order uses stage 18. The initial search uses class 7 and a score of
+100%. The bill uses actual category wear. The native structural wear
+test still applies. A new or reconstructed building can wait for wear
+above zero. A rounded value of 0% does not always mean zero.
+
+### Wear and cost
+
+Use the registered category ID in the framework INI. The value is the
+number of game days from new to full wear. The range is 0 to 365000.
+Zero disables the category. The example gives boilers a life of five
+game years and other categories a life of ten game years.
+
+```ini
+[ModuleMaintenance]
+Default=3650
+heating:boiler=1825
+```
+
+Wear increases with game time, including idle time. It stops while the
+game maintenance setting is off or the category has an order. The
+framework does not apply production penalties. Existing native repair
+cost bindings remain independent. Set the lifetime to zero for a category
+that should use only the native repair bill.
+
+The bill is the sum of the installed module recipes multiplied by category
+wear and the building cost factor. For example, two boilers each need
+8 workdays and 2 t of steel for installation. At 50% wear and the standard
+cost factor, service needs 8 workdays and 2 t of steel. The bill must fit
+the native limit of nine materials. All installed members need a valid
+recipe.
+
+The maintenance section stores positive wear and service orders.
+It is empty until a category has wear. Use the current development
+format for [inventory tests](save-compatibility.md).
+
+### In-game check for the owner
+
+1. Use a disposable republic. Set a short lifetime for one test category.
+   Install two modules in that category and one module in another category.
+2. Check the separate section with the native section open and closed.
+   Scroll the window. Check the service button at two interface scales.
+3. Disable reconstruction at one office. Enable machine replacement.
+   Check the category below and above the threshold. Compare an office
+   outside the search range and one with machine replacement off.
+   Below the threshold, check that no automatic order starts. Select
+   **Service**. Check that the enabled office takes the order and the
+   bill still matches the wear shown before you selected **Service**.
+4. Save during delivery. Reload and finish the order. Check that the
+   modules keep their slots and only the selected category returns to
+   zero wear. Compare the native structural and machinery wear.
+5. Cancel a second order. Check wear and office links. Check a newly
+   reconstructed building at exact zero wear and after wear increases.
+6. Disable game maintenance. Check that wear stops. Enable it again and
+   check that the framework counts only new time.
+
+## Private equipment model
+
 Use the private [wear model](../src/wear.hpp) on the simulation thread. It implements point 16.3.1.7. The public C service does not yet expose these controls. It can read the [building wear](#read-building-wear) and bind [repair costs](#repair-costs).
 
 ## Prepare a layout

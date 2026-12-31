@@ -73,11 +73,15 @@ LibrarySummary summarize(const grid::LibraryModule& module) {
         names.insert(building_name(asset));
         const auto& p = use.part;
         const auto& first = module.buildings.begin()->second.part;
-        if (p.details != first.details || p.effects != first.effects)
+        if (p.details != first.details || p.effects != first.effects ||
+            p.effectSummary != first.effectSummary)
             summary.effectsVary = true;
-        if (p.dependency != first.dependency || p.reason != first.reason)
+        if (p.dependency != first.dependency || p.reason != first.reason ||
+            p.requirementNotes != first.requirementNotes)
             summary.requirementsVary = true;
         add_line(summary.effects, p.details);
+        for (const auto& line : p.effectSummary)
+            add_line(summary.effects, line);
         for (const auto& effect : p.effects)
             if (effect != L"No effects supplied" && effect != L"See module details")
                 add_line(summary.effects, effect);
@@ -85,6 +89,8 @@ LibrarySummary summarize(const grid::LibraryModule& module) {
         if (p.dependency != L"Free slot" && p.dependency != L"Has requirements")
             add_line(summary.requirements, p.dependency);
         add_line(summary.requirements, p.reason);
+        for (const auto& note : p.requirementNotes)
+            add_line(summary.requirements, note);
     }
     summary.buildingCount = names.size();
     summary.buildings = join(names);

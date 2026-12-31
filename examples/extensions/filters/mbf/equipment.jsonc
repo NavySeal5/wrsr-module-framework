@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "filters:air_filter",
+      "category": "filters:filter",
+      "slots": 1,
+      "name": "Dust filter"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -19,6 +21,21 @@ class InstanceTable {
   public:
     using Live = std::map<std::string, std::uintptr_t>;
     using Remap = std::map<std::string, std::string>;
+
+    using Placement = std::array<std::uint32_t, 5>;
+    // A hit requires the current native index, address and the exact site.
+    // Compaction or a changed pose goes through lifetime() for reconciliation.
+    std::string known_anchor(std::uint32_t index, std::uintptr_t pointer, std::string_view asset,
+                             std::uint32_t type, const Placement& placement) const {
+        std::lock_guard lock(guard_);
+        return std::string(known_locked(index, pointer, asset, type, placement));
+    }
+    bool matches_anchor(std::uint32_t index, std::uintptr_t pointer, std::string_view asset,
+                        std::uint32_t type, const Placement& placement, std::string_view expected) const {
+        std::lock_guard lock(guard_);
+        const auto key = known_locked(index, pointer, asset, type, placement);
+        return !key.empty() && (expected.empty() || key == expected);
+    }
 
     std::string anchor(const std::string& original, std::uintptr_t pointer) {
         std::lock_guard lock(guard_);
@@ -34,7 +51,7 @@ class InstanceTable {
         if (known != state_.indices.end()) {
             const auto& row = state_.rows.at(known->second);
             if (parse(row.original).site == key.site)
-                return row.original + "#" + hex(row.serial);
+                return row.anchor;
             state_.forget(pointer);
         }
         if (!state_.rows.contains(key.index))
@@ -70,10 +87,7 @@ class InstanceTable {
             *hint = index;
         std::lock_guard lock(guard_);
         const auto found = state_.rows.find(index);
-        return found != state_.rows.end() && found->second.original == original &&
-                       hex(found->second.serial) == anchor.substr(split + 1)
-                   ? found->second.pointer
-                   : 0;
+        return found != state_.rows.end() && found->second.anchor == anchor ? found->second.pointer : 0;
     }
 
     void clear() {
@@ -83,9 +97,19 @@ class InstanceTable {
     }
 
     // Use this for a known demolition or an incomplete building.
-    void forget(std::uintptr_t pointer) {
+    bool forget(std::uintptr_t pointer) {
         std::lock_guard lock(guard_);
+        const bool tracked = state_.indices.contains(pointer);
         state_.forget(pointer);
+        return tracked;
+    }
+
+    // The grid needs a lifetime pass only after at least one tracked identity disappears.
+    bool take_retirements() {
+        std::lock_guard lock(guard_);
+        const bool changed = state_.retired;
+        state_.retired = false;
+        return changed;
     }
 
     // Check tracked entries only. Call the reader without the lock. Discard its results
@@ -126,6 +150,7 @@ class InstanceTable {
         for (auto it = state_.rows.begin(); it != state_.rows.end();) {
             const auto found = live.find(it->second.original);
             if (found == live.end() || found->second != it->second.pointer) {
+                state_.retired = true;
                 state_.indices.erase(it->second.pointer);
                 it = state_.rows.erase(it);
             } else {
@@ -162,62 +187,73 @@ class InstanceTable {
     }
 
     static bool empty_manifest(std::string_view input) {
-        if (input.empty())
-            return true;
         const auto count = header(input).second;
         check(count || input.empty());
         return count == 0;
     }
 
-    // The caller must verify the native snapshot before invoking restore. Old saves
-    // have no serials. In that case the caller can translate exact native keys only.
-    Remap restore(std::string_view input, const Live& live) {
+    // The caller must verify the native snapshot before invoking restore.
+    using Unmatched = std::set<std::string>;
+    // Only the native recovery path can opt in. Never infer an identity from proximity.
+    Remap restore(std::string_view input, const Live& live, Unmatched* unmatched = nullptr) {
+        Unmatched missing;
         std::lock_guard lock(guard_);
         check(live.size() <= limit);
         State staged;
         Remap mapping;
-        if (input.empty()) {
-            for (const auto& [key, pointer] : live)
-                mapping.emplace(key, staged.track(key, pointer));
-            check(staged.rows.size() == live.size());
-        } else {
-            const auto [last, count] = header(input);
-            check(count <= live.size());
-            staged.last = last;
-            std::set<std::uint64_t> serials;
-            std::set<std::uint32_t> savedIndices;
-            // Build the secondary index only if a native key has changed.
-            std::map<Site, Live::const_iterator> bySite;
-            for (std::size_t n = 0; n < count; ++n) {
-                const auto row = take(input, '\n');
-                const auto split = row.rfind('#');
-                check(split != row.npos);
-                const auto original = row.substr(0, split);
-                const auto serial = number<std::uint64_t>(row.substr(split + 1), 16);
-                check(serial && serial <= last && serials.insert(serial).second);
-                const auto prior = parse(original);
-                check(savedIndices.insert(prior.index).second);
-                auto found = live.find(std::string(original));
-                if (found == live.end()) {
-                    if (bySite.empty()) {
-                        for (auto it = live.begin(); it != live.end(); ++it) {
-                            auto [index, added] = bySite.emplace(parse(it->first).site, it);
-                            if (!added)
-                                index->second = live.end();
-                        }
+        const auto [last, count] = header(input);
+        check(unmatched || count <= live.size());
+        staged.last = last;
+        std::set<std::uint64_t> serials;
+        std::set<std::uint32_t> savedIndices;
+        // Build the secondary index only if a native key has changed.
+        std::map<Site, Live::const_iterator> bySite;
+        const auto savedRows = input;
+        std::set<Site> repeated;
+        for (std::size_t n = 0; n < count; ++n) {
+            const auto row = take(input, '\n');
+            const auto split = row.rfind('#');
+            check(split != row.npos);
+            const auto original = row.substr(0, split);
+            const auto serial = number<std::uint64_t>(row.substr(split + 1), 16);
+            check(serial && serial <= last && serials.insert(serial).second);
+            const auto prior = parse(original);
+            check(savedIndices.insert(prior.index).second);
+            auto found = live.find(std::string(original));
+            if (found == live.end()) {
+                if (bySite.empty() && !live.empty()) {
+                    // An index change must be unique in both directions. An exact key still wins.
+                    auto rest = savedRows;
+                    std::set<Site> seen;
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const auto saved = take(rest, '\n');
+                        const auto site = parse(saved.substr(0, saved.rfind('#'))).site;
+                        if (!seen.insert(site).second)
+                            repeated.insert(site);
                     }
-                    const auto match = bySite.find(prior.site);
-                    check(match != bySite.end() && match->second != live.end());
-                    found = match->second;
+                    for (auto it = live.begin(); it != live.end(); ++it) {
+                        auto [index, added] = bySite.emplace(parse(it->first).site, it);
+                        if (!added)
+                            index->second = live.end();
+                    }
                 }
-                const auto& [key, pointer] = *found;
-                const auto index = parse(key).index;
-                check(pointer && staged.indices.emplace(pointer, index).second);
-                check(staged.rows.emplace(index, Entry{key, pointer, serial}).second);
-                mapping.emplace(row, key + "#" + hex(serial));
+                const auto match = bySite.find(prior.site);
+                if (repeated.contains(prior.site) || match == bySite.end() || match->second == live.end()) {
+                    check(unmatched != nullptr);
+                    missing.emplace(row);
+                    continue;
+                }
+                found = match->second;
             }
-            check(input.empty());
+            const auto& [key, pointer] = *found;
+            const auto parsed = parse(key);
+            check(pointer && staged.indices.emplace(pointer, parsed.index).second);
+            check(staged.rows.try_emplace(parsed.index, key, pointer, serial, parsed).second);
+            mapping.emplace(row, key + "#" + hex(serial));
         }
+        check(input.empty());
+        if (unmatched)
+            unmatched->swap(missing);
         state_ = std::move(staged);
         ++world_;
         return mapping;
@@ -270,35 +306,48 @@ class InstanceTable {
     struct Parsed {
         std::uint32_t index;
         Site site;
+        std::size_t assetLength;
+        std::uint32_t type;
+        Placement bits;
     };
     static Parsed parse(std::string_view key) {
         auto rest = key;
         const auto asset = take(rest, '|');
         check(asset.size() < 64 && asset.find_first_of("\r\n\0", 0, 3) == asset.npos);
-        number<std::uint32_t>(take(rest, '|'));
+        const auto type = number<std::uint32_t>(take(rest, '|'));
         const auto prefix = key.substr(0, key.size() - rest.size());
         const auto id = number<std::uint32_t>(take(rest, '|'));
         const auto placement = rest;
+        Placement bits{};
         for (unsigned i = 0; i < 4; ++i)
-            number<std::uint32_t>(take(rest, '|'));
-        number<std::uint32_t>(rest);
-        return {id, {prefix, placement}};
+            bits[i] = number<std::uint32_t>(take(rest, '|'));
+        bits.back() = number<std::uint32_t>(rest);
+        return {id, {prefix, placement}, asset.size(), type, bits};
     }
 
     struct Entry {
         std::string original;
         std::uintptr_t pointer;
         std::uint64_t serial;
+        std::size_t assetLength;
+        std::uint32_t type;
+        Placement placement;
+        std::string anchor;
+        Entry(const std::string& key, std::uintptr_t address, std::uint64_t id, const Parsed& parsed)
+            : original(key), pointer(address), serial(id), assetLength(parsed.assetLength), type(parsed.type),
+              placement(parsed.bits), anchor(key + "#" + hex(id)) {}
     };
     struct State {
         std::uint64_t last{};
         std::uint32_t spare{std::numeric_limits<std::uint32_t>::max()};
-        std::map<std::uint32_t, Entry> rows;
+        std::unordered_map<std::uint32_t, Entry> rows;
         std::map<std::uintptr_t, std::uint32_t> indices;
+        bool retired{};
 
         void forget(std::uintptr_t pointer) {
             const auto it = indices.find(pointer);
             if (it != indices.end()) {
+                retired = true;
                 rows.erase(it->second);
                 indices.erase(it);
             }
@@ -306,20 +355,32 @@ class InstanceTable {
 
         std::string track(const std::string& original, std::uintptr_t pointer) {
             check(pointer != 0);
-            const auto index = parse(original).index;
+            const auto parsed = parse(original);
+            const auto index = parsed.index;
             const auto it = rows.find(index);
             if (it != rows.end() && it->second.pointer == pointer && it->second.original == original)
-                return original + "#" + hex(it->second.serial);
+                return it->second.anchor;
             check(last != std::numeric_limits<std::uint64_t>::max());
             if (it != rows.end())
                 forget(it->second.pointer);
             forget(pointer);
             check(rows.size() < limit);
-            rows.emplace(index, Entry{original, pointer, ++last});
+            const auto row = rows.try_emplace(index, original, pointer, ++last, parsed).first;
             indices.emplace(pointer, index);
-            return original + "#" + hex(last);
+            return row->second.anchor;
         }
     };
+    std::string_view known_locked(std::uint32_t index, std::uintptr_t pointer, std::string_view asset,
+                                  std::uint32_t type, const Placement& placement) const {
+        const auto it = state_.rows.find(index);
+        if (it == state_.rows.end())
+            return {};
+        const auto& row = it->second;
+        if (row.pointer != pointer || row.type != type || row.placement != placement ||
+            std::string_view(row.original).substr(0, row.assetLength) != asset)
+            return {};
+        return row.anchor;
+    }
     State state_;
     std::uint64_t world_{};
     mutable std::mutex guard_;

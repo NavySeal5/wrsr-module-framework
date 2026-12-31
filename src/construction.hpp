@@ -64,6 +64,6 @@ class Construction {
     static void restore(EquipmentPanel& panel, const WorkOrder& saved, WorkPolicy trusted);
 
   private:
-    static void publish(EquipmentPanel& panel, std::shared_ptr<WorkOrder> order);
+    static void publish(EquipmentPanel& panel, std::shared_ptr<WorkOrder> order, bool completed = false);
 };
 } // namespace mbf

@@ -1,15 +1,21 @@
 #include "native_section.hpp"
+#include "native_status.hpp"
+#include "package_loader.hpp"
 #include "save_events.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <construction_resources_api.h>
 #include <mbf/api.h>
 #include <mbf/grid.h>
+#include <mbf/inventory_events.h>
 #include <mbf/production.h>
+#include <mbf/providers.h>
+#include <mbf/selectors.h>
 #include <mbf/wear.h>
 #include <tesmio_api.h>
 #include <vanilla_ui_extender_api.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -39,9 +45,24 @@ void log_line(const char* format, ...) {
     logged.emplace_back(text);
 }
 const MbfApi* published = nullptr;
+const MbfInventoryEventsApi* inventoryEvents{};
 const MbfSaveApi* saveApi{};
 const MbfSaveApi* asciiApi{};
+const MbfProvidersApi* providerService{};
+const MbfSelectorApi* selectorService{};
 int publish(const char* name, unsigned version, const void* table) {
+    if (!std::strcmp(name, MBF_SELECTOR_SERVICE) && version == MBF_SELECTOR_VERSION) {
+        selectorService = static_cast<const MbfSelectorApi*>(table);
+        return 1;
+    }
+    if (!std::strcmp(name, MBF_PROVIDERS_SERVICE_NAME) && version == MBF_PROVIDERS_VERSION) {
+        providerService = static_cast<const MbfProvidersApi*>(table);
+        return 1;
+    }
+    if (!std::strcmp(name, MBF_INVENTORY_EVENTS_SERVICE_NAME) && version == MBF_INVENTORY_EVENTS_VERSION) {
+        inventoryEvents = static_cast<const MbfInventoryEventsApi*>(table);
+        return 1;
+    }
     if (!std::strcmp(name, MBF_SAVE_SERVICE_NAME) && version == MBF_SAVE_ASCII_VERSION) {
         asciiApi = static_cast<const MbfSaveApi*>(table);
         return 1;
@@ -67,12 +88,87 @@ TsmHost mock_host() {
 }
 } // namespace
 
+TEST_CASE("The extender receives startup and late hook failures once per failed feature") {
+    using namespace mbf::native;
+    static TsmVanillaUIExtenderApi api{};
+    static std::vector<std::wstring> reasons;
+    reasons.clear();
+    auto host = mock_host();
+    TsmPluginInfo info{};
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    host.consume = [](const char* name, unsigned version) -> const void* {
+        return !std::strcmp(name, TSM_SERVICE_VANILLA_UI_EXTENDER) &&
+                       version == TSM_VANILLA_UI_EXTENDER_VERSION
+                   ? &api
+                   : nullptr;
+    };
+    api.structSize = sizeof(api);
+    api.reportProblem = [](const TsmProblem* issue) {
+        if (issue && issue->structSize == sizeof(TsmProblem) && issue->mod &&
+            std::wstring_view(issue->mod) == L"Module Framework" && issue->reason)
+            reasons.emplace_back(issue->reason);
+        return 1;
+    };
+    report(Route::load, false);
+    report(Route::unload, true);
+    report(Route::production_ui, false);
+    CHECK(reasons.empty());
+    REQUIRE(TsmPluginStart() == 0);
+    REQUIRE(reasons.size() == 1);
+    CHECK(reasons.front().find(L"cargo loading") != std::wstring::npos);
+    CHECK(reasons.front().find(L"production display") != std::wstring::npos);
+    CHECK(reasons.front().find(L"cargo unloading") == std::wstring::npos);
+    CHECK(reasons.front().find(L"water loading") == std::wstring::npos);
+    // The loader callbacks must remain available independently of the startup host record.
+    const auto consume = host.consume;
+    host.consume = nullptr;
+    report(Route::load, false);
+    CHECK(reasons.size() == 1);
+    report(Route::unload, false);
+    REQUIRE(reasons.size() == 2);
+    CHECK(reasons.back().find(L"cargo unloading") != std::wstring::npos);
+    host.consume = consume;
+    notifyFailures = nullptr;
+    reasons.clear();
+    for (size_t i = 0; i < routeCount; ++i) {
+        const auto route = static_cast<Route>(i);
+        report(route, true);
+        report(route, false);
+    }
+    report_hooks(host);
+    REQUIRE(reasons.size() > 1);
+    for (const auto& text : reasons) {
+        CHECK(text.size() <= 255);
+        CHECK(text.ends_with(L"See tesmioloader.log."));
+    }
+    for (auto& value : routeStatus)
+        value = Availability::off;
+    api.structSize = offsetof(TsmVanillaUIExtenderApi, reportProblem);
+    reasons.clear();
+    logged.clear();
+    report(Route::clock, false);
+    report_hooks(host);
+    CHECK(reasons.empty());
+    REQUIRE_FALSE(logged.empty());
+    CHECK(logged.back().find("provider clock") != std::string::npos);
+    api.structSize = sizeof(api);
+    api.reportProblem = [](const TsmProblem*) { return 0; };
+    report(Route::inventory, false);
+    report_hooks(host);
+    CHECK(logged.back().find("module inventory") != std::string::npos);
+    for (auto& value : routeStatus)
+        value = Availability::off;
+}
+
 TEST_CASE("Save notifications identify a slot after inventory replacement") {
     auto host = mock_host();
     TsmPluginInfo info{};
     saveApi = nullptr;
     asciiApi = nullptr;
     REQUIRE(TsmPluginInit(&host, &info) == 0);
+    REQUIRE(inventoryEvents);
+    REQUIRE(inventoryEvents->version == 1);
+    REQUIRE(inventoryEvents->structSize == sizeof(MbfInventoryEventsApi));
     REQUIRE(saveApi);
     REQUIRE(asciiApi);
     REQUIRE(asciiApi->apiVersion == 1);
@@ -95,8 +191,7 @@ TEST_CASE("Save notifications identify a slot after inventory replacement") {
     REQUIRE(details->snapshot(&snapshot) == MBF_OK);
     CHECK(snapshot.status == MBF_SAVE_VERIFIED);
     CHECK(std::string_view(snapshot.id) == "0123456789abcdef0123456789abcdef");
-    for (auto state :
-         {MBF_SAVE_WAITING, MBF_SAVE_UNMARKED, MBF_SAVE_REJECTED, MBF_SAVE_LEGACY, MBF_SAVE_NEW}) {
+    for (auto state : {MBF_SAVE_WAITING, MBF_SAVE_UNMARKED, MBF_SAVE_REJECTED, MBF_SAVE_NEW}) {
         mbf::events::update(state);
         REQUIRE(details->snapshot(&snapshot) == MBF_OK);
         CHECK(snapshot.status == state);
@@ -129,8 +224,14 @@ TEST_CASE("Init publishes the service before Start without a dependent plugin") 
     TsmPluginInfo info{};
     REQUIRE(TsmPluginApiVersion() == TSM_API_VERSION);
     REQUIRE(TsmPluginInit(&host, &info) == 0);
-    REQUIRE(std::string_view(info.name) == "ModularFramework");
+    REQUIRE(std::string_view(info.name) == "Module Framework");
     REQUIRE(mbfApiCompatible(published));
+    REQUIRE(providerService);
+    REQUIRE(selectorService);
+    CHECK(selectorService->registerSelector);
+    CHECK(providerService->version == MBF_PROVIDERS_VERSION);
+    CHECK(providerService->registerBehaviour);
+    CHECK(providerService->registerProvider);
     REQUIRE(published->registerEquipment != nullptr);
     REQUIRE(published->findEquipment != nullptr);
     REQUIRE(mbfInventoryCompatible(published->inventory));
@@ -163,20 +264,37 @@ TEST_CASE("Init publishes the service before Start without a dependent plugin") 
     REQUIRE(published->findEquipment(part.id) != nullptr);
 }
 
-TEST_CASE("The production test option is off without a configuration value") {
+TEST_CASE("Startup reads only the supported framework settings and Debug probes") {
     auto host = mock_host();
     TsmPluginInfo info{};
-    host.configString = [](const char*, const char*, const char*, char* result, int size,
+    static std::vector<std::string> keys;
+    keys.clear();
+    host.configString = [](const char* path, const char* section, const char* key, char* result, int size,
                            const char* fallback) {
+        if (std::string_view(section) == "ModularFramework") {
+            CHECK(std::string_view(path) == "plugins\\ModularFramework.ini");
+            keys.emplace_back(key);
+            if (std::string_view(key) == "ModuleConstruction")
+                CHECK(std::string_view(fallback) == "1");
+            if (std::string_view(key) == "DisabledPackages")
+                CHECK(std::string_view(fallback).empty());
+        }
         strcpy_s(result, static_cast<size_t>(size), fallback);
-        return 0;
+        return 1;
     };
     REQUIRE(TsmPluginInit(&host, &info) == 0);
     REQUIRE(TsmPluginStart() == 0);
+    std::vector<std::string> expected{"DisabledPackages", "ModuleConstruction"};
+#ifdef MBF_DEVELOPER_PROBES
+    expected.insert(expected.end(), {"ConstructionProbeAsset", "ProductionTest", "WasteProbeBuilding"});
+#endif
+    std::sort(expected.begin(), expected.end());
+    std::sort(keys.begin(), keys.end());
+    CHECK(keys == expected);
     CHECK(published->findEquipment("mbftest:boost_scale") == nullptr);
 }
 
-TEST_CASE("Reject disabled configuration and unsupported hosts before publication") {
+TEST_CASE("Reject unsupported hosts before publication") {
     auto host = mock_host();
     TsmPluginInfo info{};
     REQUIRE(TsmPluginInit(nullptr, &info) != 0);
@@ -187,20 +305,7 @@ TEST_CASE("Reject disabled configuration and unsupported hosts before publicatio
     host.apiVersion = 3;
     REQUIRE(TsmPluginInit(&host, &info) != 0);
     host.apiVersion = TSM_API_VERSION;
-    host.configString = [](const char* path, const char* section, const char* key, char* result, int size,
-                           const char* fallback) {
-        if (std::strcmp(path, "plugins\\ModularFramework.ini") == 0 &&
-            std::strcmp(section, "ModularFramework") == 0 && std::strcmp(key, "Enabled") == 0 &&
-            std::strcmp(fallback, "1") == 0 && size >= 2) {
-            result[0] = '0';
-            result[1] = '\0';
-            return 1;
-        }
-        return 0;
-    };
-    REQUIRE(TsmPluginInit(&host, &info) != 0);
-    REQUIRE(published == nullptr);
-    host.configString = nullptr;
+    CHECK(published == nullptr);
     host.provide = nullptr;
     REQUIRE(TsmPluginInit(&host, &info) != 0);
     host.provide = [](const char*, unsigned, const void*) -> int { return 0; };
@@ -267,12 +372,13 @@ TEST_CASE("The library requires the sidebar and a working icon, independently of
         return 1;
     };
     api.reportProblem = [](const TsmProblem* issue) {
-        problem = issue->reason && issue->mod;
+        problem = issue->reason && issue->mod && std::wstring_view(issue->mod) == L"Module Framework";
         return 1;
     };
     api.structSize = offsetof(TsmVanillaUIExtenderApi, useIcon);
     CHECK_FALSE(register_library(host));
-    CHECK_FALSE(problem);
+    CHECK(problem);
+    problem = false;
     api.structSize = sizeof(api);
     CHECK_FALSE(register_library(host));
     CHECK(problem);
@@ -302,11 +408,8 @@ TEST_CASE("The host log receives the reason for rejected equipment") {
     REQUIRE(logged.size() == 1);
     CHECK(logged[0] ==
           "ModularFramework  equipment rejected: sample/equipment.jsonc:2:2: Unknown package property");
-    // A disabled plugin does not keep the host.
-    host.configString = [](const char*, const char*, const char*, char* result, int size, const char*) {
-        strcpy_s(result, static_cast<size_t>(size), "0");
-        return 1;
-    };
+    // A failed service publication must release the log callback.
+    host.provide = [](const char*, unsigned, const void*) -> int { return 0; };
     REQUIRE(TsmPluginInit(&host, &info) != 0);
     logged.clear();
     REQUIRE(effects->loadEquipment("sample", bad, sizeof(bad) - 1) == MBF_INVALID);
@@ -314,17 +417,6 @@ TEST_CASE("The host log receives the reason for rejected equipment") {
 }
 
 namespace {
-const char* scanValue{};
-const char* disabledValue{};
-int scan_config(const char*, const char*, const char* key, char* result, int size, const char* fallback) {
-    const char* value = fallback;
-    if (std::strcmp(key, "PackageScan") == 0 && scanValue)
-        value = scanValue;
-    if (std::strcmp(key, "DisabledPackages") == 0 && disabledValue)
-        value = disabledValue;
-    strcpy_s(result, static_cast<size_t>(size), value);
-    return 0;
-}
 bool logged_text(std::string_view text) {
     for (const auto& line : logged)
         if (line.find(text) != std::string::npos)
@@ -358,34 +450,60 @@ struct LocalItems {
 };
 } // namespace
 
-TEST_CASE("The package scan is off by default and rejects invalid settings") {
+TEST_CASE("Only active packages request the native effects that they use") {
     const LocalItems items;
-    auto host = mock_host();
-    host.configString = scan_config;
-    TsmPluginInfo info{};
-    for (const auto* value : {static_cast<const char*>(nullptr), "2", "yes"}) {
-        scanValue = value;
-        published = nullptr;
-        logged.clear();
-        REQUIRE(TsmPluginInit(&host, &info) == 0);
-        CHECK(logged_text("ModularFramework PackageScan=0"));
-        CHECK(logged_text("invalid PackageScan=") == (value != nullptr));
-        REQUIRE(TsmPluginStart() == 0);
-        CHECK_FALSE(logged_text("packages read"));
-    }
-    scanValue = nullptr;
+    std::ofstream(items.root / "workshop_wip/2/mbf/e.json") << R"({
+        "version":1,"equipment":[{"id":"sdk.off:a","category":"sdk.off:unit","slots":1,"effects":[
+            {"id":"sdk.off:jobs","property":"mbf:worker_slots","group":"mbf:additive","value":0.1},
+            {"id":"sdk.off:heat","property":"mbf:heating_consumption","group":"mbf:additive","value":0.1},
+            {"id":"sdk.off:load","property":"mbf:loading_speed","group":"mbf:additive","value":0.1},
+            {"id":"sdk.off:lamp","property":"mbf:electricity_consumption","component":"lighting","group":"mbf:additive","value":0.1}
+        ]}]})";
+    const std::array roots{items.root / "workshop_wip"};
+    mbf::PackageLoader loader;
+    const auto active = loader.prepare(roots, {});
+    REQUIRE(active.accepted == 2);
+    CHECK(active.properties == mbf::Names{"mbf:worker_slots", "mbf:heating_consumption", "mbf:loading_speed",
+                                          "mbf:electricity_consumption"});
+    CHECK(active.electricity == mbf::Names{"lighting"});
+    CHECK_FALSE(active.production);
+    const auto excluded = loader.prepare(roots, {"sdk.off"});
+    REQUIRE(excluded.accepted == 1);
+    CHECK(excluded.properties.empty());
+    CHECK(excluded.electricity.empty());
 }
 
-TEST_CASE("The package scan reads local items and waits for the world hook") {
+TEST_CASE("Package discovery and the building scan run without a settings file") {
     const LocalItems items;
     auto host = mock_host();
-    host.configString = scan_config;
     TsmPluginInfo info{};
-    scanValue = "1";
-    disabledValue = " sdk.off ,Bad Id,";
+    logged.clear();
+    REQUIRE(TsmPluginInit(&host, &info) == 0);
+    CHECK_FALSE(logged_text("packages read"));
+    CHECK(logged_text("ModuleConstruction=1"));
+    REQUIRE(TsmPluginStart() == 0);
+    CHECK(logged_text("packages read accepted=2 rejected=0"));
+    CHECK(logged_text("building costs read"));
+    CHECK(logged_text("packages not loaded"));
+}
+
+TEST_CASE("The package scan respects exclusions and waits for the world hook") {
+    const LocalItems items;
+    auto host = mock_host();
+    host.configString = [](const char*, const char*, const char* key, char* result, int size,
+                           const char* fallback) {
+        if (std::string_view(key) == "DisabledPackages")
+            fallback = " sdk.off ,Bad Id,";
+        if (std::string_view(key) == "ModuleConstruction")
+            fallback = "0";
+        strcpy_s(result, static_cast<size_t>(size), fallback);
+        return 1;
+    };
+    TsmPluginInfo info{};
     logged.clear();
     REQUIRE(TsmPluginInit(&host, &info) == 0);
     CHECK(logged_text("invalid DisabledPackages entry 'Bad Id'"));
+    CHECK(logged_text("ModuleConstruction=0"));
     // A consumer can register between Init and Start.
     const MbfEquipment part{sizeof(MbfEquipment), "sdkplugin:a", "sdkplugin:unit", 1};
     REQUIRE(published->registerEquipment(&part) == MBF_OK);
@@ -395,8 +513,7 @@ TEST_CASE("The package scan reads local items and waits for the world hook") {
     // The mock host has no native hooks. Nothing is registered.
     CHECK(logged_text("packages not loaded"));
     CHECK(published->findEquipment("sdk.pack:a") == nullptr);
-    scanValue = nullptr;
-    disabledValue = nullptr;
+    CHECK(published->findEquipment("sdk.off:a") == nullptr);
 }
 
 namespace {

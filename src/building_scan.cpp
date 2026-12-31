@@ -29,7 +29,7 @@ void read(const fs::path& folder, const std::string& asset, BuildingScan& result
     try {
         local::local_path(folder / "building.ini");
         const auto safe = local::local_path(file);
-        auto building = transformer::read_building(local::utf8(safe), local::read_input(safe));
+        auto building = ports::read_building(local::utf8(safe), local::read_input(safe));
         for (const auto& cost : building.typeCosts)
             if (cost)
                 resources::request(*cost);
@@ -52,8 +52,8 @@ BuildingScan scan_building_costs(std::span<const fs::path> roots) noexcept {
                     try {
                         const auto asset = name_of(item) + "/" + name_of(folder);
                         std::error_code error;
-                        if (transformer::workshop_asset(asset) &&
-                            fs::exists(folder / "building.ini", error) && seen.insert(asset).second)
+                        if (ports::workshop_asset(asset) && fs::exists(folder / "building.ini", error) &&
+                            seen.insert(asset).second)
                             read(folder, asset, result);
                     } catch (...) {
                         ++result.rejected;

@@ -56,6 +56,8 @@ Building +0xDDC gets the output before our factor. The window 0x7C4190
 shows the average at +0xDE0. The hook of 0x1CC4F0 corrects +0xDDC, the last
 history value and the average at +0xDE4. The game copies +0xDE4 to +0xDE0.
 
+The game reads the first output coefficient at 0x1CC5DC. It multiplies the rate after the storage check by this coefficient at 0x1CC8B3. The window reads +0xDE0 at 0x7C5F8A. MBF uses the factor of the matching positive resource row after the electricity adjustment. It combines that factor with the operating rate for the new sample only. The previous nine samples and the shared coefficient stay unchanged.
+
 Subtype 4 is the woodcutting post. It goes to 0x1CCAD0 at 0x1CC7D6 and does
 not reach the recipe call. It stays out of scope without a special check.
 

@@ -1,5 +1,872 @@
 # Development log
 
+## Six performance changes, 31 December 2026
+
+- Added the empty site index, direct reads with lifetime checks, numeric property keys, shared static effects, prepared cargo rates and combined staff and recipe calculations. No changes to the public API or save format.
+- Built the Release target `mbf_native_lookups`. Ran `10000 --split 6` three times before the changes and after each step. Checked `--cargo` and `--recipe` separately. The mixed pass took 4.257 ms, down from 7.941 ms. See [measurements and limitations](native-lookup-benchmark.md#six-performance-changes). The standard, mixed, split, one-module and three-module controls passed.
+- The focused identity, package, utility and storage tests passed. Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze`. One analysis process stalled on snapshot_files.cpp. The individual check passed. The second verification completed with all 68 tests, formatting and static analysis successful. All 100 checks in `./scripts/binding-check.ps1` matched.
+- Installed the verified DLL with the game closed. SHA-256 matched 79E94F504B3D039D7758EB8CB29722A49C0FC438BBE906789A2066D20BE12F70. All eight plugin INI files retained their hashes. Check in-game timing, staff selection, cargo and production in a disposable republic.
+
+## Benchmark with multiple installed modules
+
+Added a fixed catalog comparison with one, three and six installed modules. All 21 Release runs and the three original benchmark modes passed. See the [timings and test limits](native-lookup-benchmark.md#multiple-modules-per-building). No game files changed.
+
+## Benchmark with unmatched designs, 31 December 2026
+
+Built the Release target `mbf_native_lookups`. The standard and mixed controls passed. Ran `./build/Release/mbf_native_lookups.exe 10000 --split` seven times. All checks passed. The extra cost of one worker and one service check on each of 7,000 unmatched buildings was 0.500 ms per pass. See the [benchmark results](native-lookup-benchmark.md#unmatched-designs-31-december-2026). Only the benchmark and documentation changed.
+
+## Mixed population benchmark, 31 December 2026
+
+Built `mbf_native_lookups` in Release. Ran the standard 1,000-site test and seven runs of `./build/Release/mbf_native_lookups.exe 10000 --mixed`. All checks passed. The 9,000 empty buildings took an additional 2.067 ms per pass for one worker and one service check each when the other 1,000 buildings had a desk. See the [measurements](native-lookup-benchmark.md#mixed-population-31-december-2026). Only the benchmark and documentation changed. Game call frequency remains unmeasured.
+
+## Faster behaviour updates and building lookups, 31 December 2026
+
+MBF 0.6.1 at e8abb4c and Waterworks at 307dd95 with local changes. No change to public interfaces, callback frequency or save format.
+
+- Reuse the active binding list and the building store between inventory changes. Commit fixed-size values after successful callbacks. Rebuild offsets when the saved layout changes. Added tests for size changes, simultaneous bindings, failed writes and rollbacks.
+- Retain the native index, address, asset, type and exact placement checks. Reuse an anchor only on an exact match. Clear site references before removing or replacing stores. Added tests for pointer reuse, placement, identity and world changes.
+- Ran `./scripts/verify.ps1 -Preset Debug` and `./scripts/verify.ps1 -Preset Release -Full -Analyze`. All 41 offline tests and 68 SDK tests passed. Formatting and static analysis passed. All 100 checks in `./scripts/binding-check.ps1` matched. Both Waterworks tests passed with the updated core and DLL.
+- Ran the [lookup and provider benchmarks](native-lookup-benchmark.md#faster-updates-and-lookups-31-december-2026) and 1,100 reload cycles. Recurring updates and active effect queries improved. Initial binding and save capture were slower at larger sizes.
+- Installed the verified DLL with the game closed. SHA-256 matched E5D2FEE96FCD5B1ABE7239A2CB1F5162A8648C31B08D9EA703A3C10A37411D52. Plugin INI files stayed unchanged. In-game simulation timing remains unverified.
+
+## Waterworks integration and performance checks, 31 December 2026
+
+MBF 0.6.1 at e8abb4c and Waterworks at 307dd95 both had local changes. The verified MBF Release DLL had SHA-256 69975CDD98EE6A45F7A3EFC7CF7BBDFE44ADBCD5CCC324B21D327A286685A06A. No plugin code, settings or game files changed.
+
+- In Waterworks, ran `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy` with the current MBF include directory. The core test passed capacity, power, control house connections, orders, wear, repair and replacement. It restored both full turbine layouts on the 640 m wall. The DLL test with a mock host passed inventory checks for 20, 25, 80 and 640 m walls.
+- Built and ran `mbf_native_lookups`, `mbf_provider_sites` and `offline_benchmark`. Added a repeat mode to the provider benchmark. Both cycle tests passed. See the [measurements and commands](native-lookup-benchmark.md#automatic-integrations-31-december-2026).
+- The largest measured recurring cost was active behaviour updates with state writes. The exercise used synthetic inventories. Game simulation and frame time remain unmeasured.
+
+## Automatic package and effect registration, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. The public API and inventory format did not change.
+
+- TesmioLoader controls plugin activation. MBF registers the module interface, checks building definitions for compatible connections and scans packages at startup. Exclusions apply before packages request native effects. The game build and hook checks still apply.
+- Keep five settings in the default INI. They control construction mode, package exclusions, installation cost, maintenance and removal waste. Keep existing overrides for individual modules and categories. The field setup changes only construction mode. The plugin ignores retired settings.
+- Ran `./scripts/verify.ps1 -Preset Debug` and `./scripts/verify.ps1 -Preset Release -Full -Analyze`. All 41 offline tests and 68 SDK tests passed. Formatting and static analysis passed. Tests cover startup without settings, excluded packages, requests for effect groups, both construction modes and all 16 connection types.
+- Ran `./scripts/check-extension-examples.ps1 -Preset Release`, `./scripts/field-test.ps1 -Action Check` and `./scripts/binding-check.ps1`. All 24 package orders and 100 game file checks passed. The scan verified 31 modules, nine schools and both treatment plants. The Release INI matched the source defaults.
+- Installed the verified Release DLL while the game was closed. SHA-256 matched 69975CDD98EE6A45F7A3EFC7CF7BBDFE44ADBCD5CCC324B21D327A286685A06A. All plugin INI files stayed unchanged. The installed field settings still permit immediate installation.
+- In-game verification is pending. Restart the game and check the Module Library, package discovery and effect status in a disposable republic.
+
+## Use the game deposit routine for module removal, 31 December 2026
+
+Module Framework 0.6.1 on main at e8abb4c with local changes. The public API and inventory format did not change. This build replaces the split procedure below.
+
+- With waste management on, check the recipe, resource order, game bindings and source building. At the exchange, call the game copy routine at 21D0E0 and pass its copy to 1B1D80 with factor −1. Follow the [game procedure](native-waste.md#removal-binding) at 87CF5D and 87CF78 in SOVIET64.exe 1.2.0.9, Steam build 26953348.
+- The game selects the destination and releases the temporary mixture. The framework completes removal when the call returns. It does not check free space, split the load, undo deposits or retry if the game stores nothing. Removed the capacity warning and the separate distribution test. Keep the existing check of the waste management setting. Linked requests submit waste only at the inventory change.
+- Offline Debug. Ran `./scripts/verify.ps1`. All 41 tests passed.
+- Release with the SDK. Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze`. All 68 tests passed. The waste test passed 181 assertions, including a full bin, no bin, a failed copy and a deposit that stores nothing. The native grid test passed 806 assertions. Formatting and static analysis on 74 sources passed.
+- Ran `./scripts/binding-check.ps1`. All 100 sites matched, including the copy, deposit and cleanup instructions. Ran `./scripts/check-extension-examples.ps1 -Preset Release` and `./scripts/field-test.ps1 -Action Check`. All 24 package orders passed. The field check verified 31 modules, nine schools and both treatment plants. The scan matched 183 of 1,336 designs.
+- Installed only the verified Release DLL while the game was closed. The installed SHA-256 matched DEE2B654C5D47582F3CFCA6B4DCBEC5FA88BB706BC73C4EEF243392534665E74. All eight plugin INI files stayed unchanged.
+- In-game verification is pending. Run the [removal tests](native-waste.md#test-in-a-disposable-republic) in a disposable republic. Include linked replacement, full bins, no bin, a connected stand, statistics, save and reload.
+
+## Split waste after module removal, 31 December 2026
+
+Module Framework 0.6.1 on main at e8abb4c with local changes. The public API and the inventory format did not change.
+
+- First use one mixed waste bin at a connected stand if it can hold the full load. Check large bins before small bins. Otherwise, divide the mixture between stand bins. Use the internal bin only for the remainder. Count each bin once. If there is too little space, show the waste capacity message before any deposit.
+- Reviewed the [game routines](native-waste.md#removal-binding) in SOVIET64.exe 1.2.0.9, Steam build 26953348. Direct generation can overfill a bin. Production queues the load and cannot confirm the deposit at removal. Keep the game function at 4458A0 for each portion. On rejection, try to subtract earlier deposits in reverse order. Skip a bin if its contents changed again. The separate update of resource totals at 1AD280 is outside this path.
+- Offline Debug. Ran `./scripts/verify.ps1`. All 42 tests passed. The new distribution test checks the mixture, rounding and full bins.
+- Release with the SDK. Ran `cmake --build --preset Release --parallel 6 --target mbf_waste_probe_test mbf_waste_distribution_test` and `ctest --preset Release --output-on-failure -R '^mbf_waste_(probe|distribution)_test$'`. The first test setup retained steel from a previous deposit. Reset the test contents and corrected the free space. Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze`. All 69 tests passed. The distribution, native waste and native grid tests passed 1,318, 225 and 807 assertions respectively. Formatting and static analysis passed.
+- Ran `./scripts/check-extension-examples.ps1 -Preset Release` and `./scripts/field-test.ps1 -Action Check`. All 24 package orders passed. The field check verified 31 modules, nine schools and both treatment plants. The scan matched 183 of 1,336 designs. Ran `./scripts/binding-check.ps1`. All 99 sites matched. A separate comparison with the executable matched 18 bytes at 4458A0 and 81 bytes at 445945.
+- Installation pending. SOVIET64 was running. The installed DLL stayed at SHA-256 98595C4A9161F8979DF2DDFDACAF9B58DAA1FEAC85B841A06773767E02050662. The verified Release DLL has SHA-256 0FA11788E79E6FA8E5469AA307ACBB7EB7D70592EF84C6D94EC6695C3E3FA797.
+- In-game verification is pending. Run the [removal tests](native-waste.md#test-in-a-disposable-republic) in a disposable republic after installation. Check the statistics screen, save and reload.
+
+## Cleanup and stabilization, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. The public API and inventory format did not change.
+
+- Use the same cargo calculation in tests and in the plugin. Keep the original rate if the vehicle definition is unreadable. Check the image range before installing utility hooks.
+- Keep separate recipe data for factories, mines and treatment plants. Check all panel rows before use. Keep the liquid and material rows separate. Preserve the game calculation for service buildings when effects are neutral.
+- Updated the implementation plan, author guides and field checklist. Keep the developer probes out of Release. The Release DLL contained none of the four probe setting names.
+- Concurrent runs caused a linker failure and test file conflicts. A missing machine wear warning and a stale school selector check also failed. The combined build restores the warning. The example check now uses the school type. Each verification script run locks its preset. A second Debug run could not change the first verification record. Packaging checks the DLL against the recorded hash.
+- Offline verification with `./scripts/verify.ps1 -Preset Debug -Repeat 2` passed all 41 tests twice. SDK verification with `./scripts/verify.ps1 -Preset Release -Full -Analyze -Repeat 2` passed all 68 tests twice. Corrected one test format issue before the final run. Formatting, clang-tidy on 74 source files and `git diff --check` passed.
+- `./scripts/check-extension-examples.ps1 -Preset Release` passed 24 package orders and the dependency and extension checks. `./scripts/field-test.ps1 -Action Check` verified 31 modules, nine schools and both treatment plants. The scan matched 183 of 1,336 designs. `./scripts/binding-check.ps1` matched 99 sites in SOVIET64.exe 1.2.0.9 and checked 13 cargo paths.
+- The game was closed. The installed DLL already matched the verified SHA-256, 98595C4A9161F8979DF2DDFDACAF9B58DAA1FEAC85B841A06773767E02050662. All 12 installed field package files matched the examples. No settings changed during this check.
+- No game session ran during verification. Check the [field cases](field-tests.md) in a disposable republic. Include the school overview in T09, the change of republic in T33 and removal with a small waste stand. Keep the earlier owner report separate from results for this build.
+
+## Skip unrelated building checks, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. The public API and the inventory format did not change.
+
+- Count possible effects for each building and for the republic. Check the count before reading the building or the vehicle. Keep the checks for initial modules, variable capacity, external production sources and nonstandard base production. Check retired building identities after demolition or replacement.
+- Use one identity for each effect request. Use the same inventory snapshot for both staff roles in the factory limit calculation. Keep separate electricity components and separate directions for cargo.
+- Offline Debug. Ran `./scripts/verify.ps1`. Two concurrent runs used the same temporary directories. Ran the script again with `CTEST_PARALLEL_LEVEL=3` after the other process stopped. All 41 tests passed.
+- Release with the SDK. Ran `cmake --build --preset Release --parallel 8 --target all mbf_native_lookups` and `ctest --preset Release --output-on-failure --output-junit "$PWD\build\Release\query-tests.xml" -j 3`. The package test passed in isolation. Restored the one-time warning when the machine wear binding is unavailable. All 68 tests passed in the full rerun. The edited C++ files passed the format check.
+- Ran `./build/Release/mbf_native_lookups.exe 14` and `./build/Release/mbf_native_lookups.exe 1000`. Both passed. See the [measurements](native-lookup-benchmark.md).
+- Installed only the Release DLL with the game closed. The build includes the concurrent waste removal and production changes in the checkout. The installed SHA-256 matched 98595C4A9161F8979DF2DDFDACAF9B58DAA1FEAC85B841A06773767E02050662. The eight plugin INI files stayed unchanged.
+- In-game verification is pending. Use a disposable republic. Keep the camera fixed and the menus closed. Check each speed before installation, with one module and after removal. Check the same building after a save and reload.
+
+## Small container stands for module removal, 31 December 2026
+
+Module Framework 0.6.1 on main at e8abb4c with local changes. The public API and the inventory format did not change.
+
+- Keep the first suitable small mixed waste bin at a connected stand in reserve. Use it if no large stand or internal bin can hold the full load. Check the destination again before the single deposit. See [module removal](native-waste.md#configure-module-removal).
+- Show the waste capacity message in the building panel and the removal window. Check space before a linked request and again at the actual exchange. Keep the module in place on failure. A failed binding or recipe check does not give a capacity warning.
+- Offline Debug. Ran `./scripts/verify.ps1`. The first run counted an earlier deposit in the test. Cleared the test record before the linked request. All 41 tests passed on the next run.
+- Release with the SDK. Ran `cmake --build --preset Release --parallel 8` and `ctest --preset Release --output-on-failure --output-junit "$PWD\build\Release\removal-tests.xml" -j 3`. The first run failed the separate machine wear warning test. After a concurrent repair update, all 68 tests passed. The waste test passed 199 assertions. The native grid test passed 807 assertions, including the text in both windows.
+- Ran `./scripts/binding-check.ps1`. The checks passed for SOVIET64.exe 1.2.0.9 (3EB4649C01C6). A separate read of the executable matched the 18 bytes at 4458A0 and the 26 bytes at 445945.
+- The Release DLL was already in `tesmioloader/plugins` at the installation check. The installed SHA-256 matched the tested DLL, 98595C4A9161F8979DF2DDFDACAF9B58DAA1FEAC85B841A06773767E02050662. All eight INI files stayed unchanged during the check.
+- In-game verification is pending. [Test a disposable republic](native-waste.md#test-in-a-disposable-republic) with only a small stand available. Then fill all mixed waste bins. Check the warning, retry after collection and check the mass after reload.
+
+## In-game module tests
+
+The owner tested all test modules and reported that they appeared to work. At the water treatment plant, more workers arrived and throughput stayed the same. This agrees with the original staffing limit. The report covers general operation. The owner did not supply individual measurements or a build identifier for this session. Keep the results sheet as a template.
+
+## Repeated building effect reads, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. The public API and the inventory format did not change.
+
+- Read the type during the guarded identity check. Check the profile and inventory before making the building lifetime key. Keep the full identity check for sites that can have effects. A capacity provider can restore equipment to an empty site.
+- Prepare the ordered modifier values once per inventory revision. Reuse those values for changing staffing, capacity and quality inputs. Keep the wear weights, calculation order, limits and rounding. Cache the waste and pollution ratios with the utility ratios.
+- Offline Debug. Ran `./scripts/verify.ps1`. All 41 tests passed.
+- Release with the SDK. Ran `cmake --build --preset Release --parallel 8 --target all mbf_native_lookups` and `ctest --preset Release --output-on-failure --output-junit "$PWD\build\Release\performance-tests.xml" -j 3`. All 68 tests passed. After formatting, rebuilt `mbf_package_loader_test` in both modes and ran `ctest --preset <mode> -R '^mbf_package_loader_test$' --output-on-failure`. Both passed. The changed C++ files passed the format check.
+- Ran `./build/Release/mbf_native_lookups.exe 14` and `./build/Release/mbf_native_lookups.exe 1000`. The checks passed before installation, with equipment and after removal. See [measurements](native-lookup-benchmark.md).
+- Installed only the Release DLL in `tesmioloader/plugins` with the game closed. SHA-256 F648B9BECB62B851106E006678A21D84E2E0D19C1EDCC470E5C8CAEBACA8D65B matched. All eight plugin INI files stayed unchanged.
+- In-game verification is pending. With the previous DLL on game 1.2.0.9, the measured rate was 69.1 FPS at normal speed and 107.8 to 108.8 FPS while paused. Repeat the check on the same disposable map with the camera fixed and menus closed. Check the other speeds separately.
+
+## Treatment panel
+
+- The panel skipped the ordinary input display calls for water and sewage treatment plants. Added the four calls for their separate input lists. Apply the same chemical factor to local display copies. The simulation hook and the vanilla water treatment staffing limit remain unchanged.
+- Verified eight row call targets against SOVIET64.exe. Ran `cmake --build --preset Release --target mbf_native_production_test mbf_staff_recipe_test ModularFramework` and `ctest --preset Release -R '^mbf_(native_production|staff_recipe)_test$' --output-on-failure`. Both passed with 406 assertions. The synthetic treatment test covered installation and removal. Chemicals changed from 0.05 to 0.025. Water quantities stayed the same.
+- Installed the Release DLL after SOVIET64 closed. Verified SHA-256 CD65534761561BB0FB50523279AC5FBBB2D56DD57A4FF9A5CB1E1327FF413258. Plugin settings stayed unchanged. T15 and T16 require in-game verification. Compare chemical stock used for equal treated volume at the same inlet quality and outlet setting. Prevent deliveries during the measurement.
+
+## Consumer heat demand
+
+- The game can allocate more than the remaining space at a receiver. MBF limits the modified target and the incoming share before the game moves heat. Both network passes use the receiver's modifier. The indoor hook changes only the requirement. No change to the API, tank capacity or inventory.
+- Matched all three hook signatures against SOVIET64.exe 1.2.0.9. Ran `cmake --build --preset Release --target mbf_native_utilities_test mbf_sdk_test ModularFramework` and `ctest --preset Release -R '^mbf_(native_utilities|sdk)_test$' --output-on-failure`. Both passed with 291 assertions. Synthetic tests include increases, reductions, zero demand, an unmodified receiver and a nearly full tank.
+- Installed the Release DLL while the game was closed. SHA-256 was 35DAFAE941D88CC48C2A8AABEACA9328591A4372AF7A1AEE4190602AD65F8987. Settings stayed unchanged. [T25](field-tests.md#utilities) and the [increased demand check](native-utilities.md#verification) need in-game verification.
+
+## Cargo speed factors
+
+- Changed 13 station paths to apply the selected speed factor before the game checks power and during its powered calculation. Preserved the separate cabin amounts. Removed the final progress multiplier for whole objects. No API or inventory changes.
+- Matched all 26 station reads and three cabin sites against the installed SOVIET64.exe 1.2.0.9. Ran `cmake --build --preset Release --target mbf_native_storage_test mbf_cargo_progress_test mbf_sdk_test ModularFramework` and `ctest --preset Release -R '^mbf_(native_storage|cargo_progress|sdk)_test$' --output-on-failure`. All three passed. The probes include the power threshold, partial supply, disabled routes, slot selection and cabin replacement.
+- Installed the Release DLL while the game was closed. SHA-256 was 638C27C03AD7EAAB3042EBF776FCD5D7AB6B4DD4329B88BE6A120D7C8D18C2F7. The settings did not change. Live checks remain pending. See [cargo tests](field-tests.md#cargo) and [special transfers](native-storage.md#live-cargo-speed).
+
+## Mine production coefficient
+
+- Removed the edits to history and the rolling average after a mine update. The new hook at 1CC8B0 uses the local first output coefficient and the work that the game permits after the stock check. The recipe and electricity paths retain their existing filters. No change to the API or inventory.
+- Checked the 16 original bytes against SOVIET64.exe 1.2.0.9 (3EB4649C01C6). Ran `cmake --build --preset Release --target mbf_native_production_test ModularFramework` and `ctest --preset Release -R '^mbf_native_production_test$' --output-on-failure`. The focused test passed, including the assembly probe. Installed the Release DLL while the game was closed. SHA-256 was 2836DCFDDB4C001B6A08900B633795E721DDC79D46E8B24936DFFAA907A80566. Plugin settings were unchanged.
+- In-game check pending. Compare raw coal stock and production per workday at equal staffing with free output space. Fit and remove the 50 percent module. Allow ten new samples for the average. Check a full store separately.
+- Cargo review. For single resources, the station factor can depend on electricity before the current hooks. The game can also apply a separate resource rate and power check afterwards. Compare partial power with full power before changing the station factor. No cargo code changed.
+
+## Modifier design and pending checks
+
+- Change the smallest local input for the selected building. Keep shared definitions unchanged. Let the game apply its own limits, calculations and statistics. Document any necessary exception.
+- T09 is pending. Check the building overview for a percentage and identify the column before changing the service display hook. The percentage format alone does not establish what the column measures.
+
+## Mixed staffing, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API or inventory format.
+
+- Removed the divisor overrides at 1965C5, 196E88 and 197893. Schools, universities and hospitals retain the original game comparison of actual work in each role. MBF still adjusts admission and contribution limits. The preview and the overview hook use the original staffing proportions for full capacity. Existing mixed factory recipe limits already use the lower ratio.
+- Built Release targets ModularFramework, mbf_grid_test, mbf_service_capacity_test, mbf_service_staff_test, mbf_native_people_hooks_test, mbf_staff_recipe_test and mbf_validate. Ran `ctest --preset Release -R '^mbf_(service_capacity|service_staff|native_people_hooks|staff_recipe)_test$' --output-on-failure` and `./build/Release/mbf_grid_test "A school preview*"`. All four targets and the preview case passed. `./scripts/field-test.ps1 -Action Check` confirmed 31 modules and two staff slots plus one field slot at nine schools.
+- Installed the checked DLL and sitecheck profile with the game closed. SHA-256 7FC165F1D42BE4F649C0EA132F7EB4BD825223331853EF33E3034A1AFAA07D65 matched. All eight INI files remained unchanged. [Case 08A](field-tests.md) needs actual attendance and admission checks in the game.
+
+## School teacher count, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API or inventory format.
+
+- The log identified CWC_School1 and the school formatter at 766A46. The language table identifies 2906 as Teachers. The school bypasses the common staff formatter. Added an independent checked hook for the selected and maximum teacher counts. It reports a binding failure through the Extender. No change to jobs, assignments, admission or saved counts.
+- Ran `cmake --build --preset Release --target ModularFramework mbf_native_people_hooks_test mbf_staff_controls_test mbf_sdk_test` and `ctest --preset Release -R '^mbf_(native_people_hooks|staff_controls|sdk)_test$' --output-on-failure`. All three passed. The private `build/teacher-replay.exe` used the installed game file without initialization and a synthetic active effect. After excluding obsolete storage objects from the private link, the replay passed. The ordinary limit stayed at 13. The teacher limit increased from 13 to 16. The displayed counts were 16/16 and 8/16. Removal restored 7/13 at partial selection.
+- Installed Release with the game closed. SHA-256 BA8E29F983C74DF73C0421315BBF249A1469B3CC75022488E06446CEBED93CC4 matched. All eight INI files remained unchanged.
+- Repeat case 08 on CWC_School1. Verify the visible row and actual teacher arrivals separately. Other dedicated specialist displays remain outside this school fix.
+
+## Field test building variants, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API or inventory format.
+
+- The log showed eight school variants. The test selector matched only `school`. Added the bundled `cwc/buildings` folder to design discovery. Preserve the case of each `CWC_` asset and classify bundled content as vanilla. Updated sitecheck, factorycheck and fieldcheck for installed game variants. Excluded Workshop buildings. Basic and muddy open stores have no confirmed electricity support and receive speed modules only.
+- Ran `cmake --build --preset Release --target ModularFramework mbf_validate mbf_package_loader_test` and `./build/Release/mbf_package_loader_test "Bundled and DLC schools*"`. The focused test passed 20 assertions including two independent slots on each sample school. `./scripts/field-test.ps1 -Action Check` now checks all 17 reference IDs and the installed schools. It passed for 31 modules and nine schools.
+- Installed the DLL and three updated building profiles with the game closed. SHA-256 D07DFCD8AF88C6F315B0FD3205C4692A9B1594FC5D37977891098D0641B7AC7C matched. All eight INI files remained unchanged. Ran `mbf_validate --scan` on the four installed manifests. Matched 183 of 1336 designs without warnings. Each school had ten choices and each of the seven road cargo stations had four. Only the orphanage and container packing and unpacking plants from the tooltip sample were outside the tests.
+- Pending in game. Check [cases 08 and 09](field-tests.md#building-variants) on a completed community or DLC school. Verify the two groups, selected job limits and pupil admission.
+
+## Remove goods capacity changes, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the DLL interface or inventory format 1.
+
+- The game controls goods capacity. Distribution office decisions and other uses of storage limits are outside the framework scope. Removed the capacity calculations, simulation and panel hooks, effect preview, storage purpose filter and NativeCapacity setting. The installed INI can retain the unused key. Packages that declare `mbf:storage_capacity` now fail validation. Read-only building selectors, cargo speeds, resident capacity and passenger capacity remain available.
+- Removed sitecheck:space and fieldcheck:store. No save files changed. Check for [inactive modules](package-scan.md) if a saved building still holds a removed part.
+- Ran `cmake --build --preset Release --target ModularFramework mbf_validate mbf_builtin_properties_test mbf_native_storage_test mbf_native_status_test mbf_grid_test mbf_native_utilities_test mbf_package_loader_test mbf_profiles_test mbf_sdk_test`. Updated the electricity target inputs and moved vehicle class lookup into the cargo code. The first property test found that an unfiltered capacity effect could pass as a custom property. Added an explicit error. Ran `ctest --preset Release -R '^mbf_(builtin_properties|native_storage|native_status|grid|native_utilities|package_loader|profiles|sdk)_test$' --output-on-failure`. All eight passed. `./scripts/field-test.ps1 -Action Check` verified 31 modules and 17 matched designs. No full suite.
+- Installed the checked DLL and both revised packages with the game closed. SHA-256 1D5C7FB639172BCF6D41CFE562796EB763E0C4BD72F4F02A1F8E261DD6769D97 matched. All eight INI files remained unchanged.
+- [Field tests](field-tests.md) 06 and 27 remain pending. Check the original warehouse limit, removal without a bin, and cargo transfer in each direction. Cases 31 and 32 are retired. This replaces earlier capacity test instructions.
+
+## Cargo and hook reports, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. Extender source at 571e3fb. No API or inventory format change.
+
+- Use focused checks for each field fix. Defer cleanup and full verification until the owner completes the field tests.
+- The original loading and unloading instructions at 6C7D1E and 6C1FA8 each occupy 14 bytes. MBF used the length to identify an existing jump. It read an invalid address from the original instructions. MBF now checks the jump pattern separately. The installed game file matched both original signatures.
+- The private mock loader `build/cargo-replay.exe` checked all 14 transfer sites against the installed game file without running the game or writing hooks. All passed. `build/cargo-chain.exe` accepted a valid jump and rejected an invalid target and an unknown instruction.
+- MBF now uses the extender's `reportProblem` for failed hooks. It groups startup failures by feature and reports late failures. Check the [guide](private-build.md#check-hook-failures) for the log fallback.
+- Before the last fixes, `./scripts/verify.ps1` passed 41 tests and `./scripts/verify.ps1 -Preset Release -Full` passed 69 tests and analysis. `./scripts/verify.ps1 -Preset Debug -Full` passed 67 of 69. A late report used an expired mock host. The storage test used an incremental linker jump. MBF now keeps the two loader callbacks for reports. Only the storage display test disables incremental linking.
+- Ran `cmake --build --preset <mode> --target mbf_sdk_test mbf_storage_ui_test` with the additional target `ModularFramework` for Release. Ran `ctest --preset <mode> -R '^mbf_(sdk|storage_ui)_test$' --output-on-failure`. Both tests passed in Debug and Release. Installed the Release DLL with the game closed. SHA-256 1EF8D7B53EC2BC684BF8646F852761469B0EC48C64B641B0EA425FD725703D31 matched. All eight INI files remained unchanged.
+- Pending in game. Check [case 27](field-tests.md) in both directions. Check the **Mod problems** dialog if a hook fails. Case 06 still needs a warehouse panel and intake check.
+
+## Storage panel with Extender 1.29.1, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API, packages or inventory format.
+
+- The read-only Republic MCP confirmed DLL 836A6540AB42 and Vanilla UI Extender 1.29.1 (B301491EF8AC). The log confirmed two successful removals at the open warehouse with no waste bin or stand. Warehouse 26 was empty. The simulation capacity hooks loaded. The panel failed at startup.
+- Compared 15 live instruction ranges. Only the storage entry differed. The Extender wrapper moved from 2ADF0 in 1.29.0 to 2B7E0 in 1.29.1. Replaced the fixed address with checks for the Tesmio jump, loaded DLL, executable page and function boundary. Kept the remaining frame and all internal site checks. Added panel startup and first adjusted value logs.
+- The storage panel and native storage tests passed in Release. The private mock host `build/warehouse-replay.exe` mapped the installed Extender without initialization and used the observed 1.29.1 entry in a copy of the game panel instructions. All 13 panel hook checks passed. This did not run the game or draw its panel.
+- MBF calls the Extender's `reportProblem` for a failed Module Library button registration. The storage and cargo startup failures in this run went only to the loader log. The Extender was available.
+- `./scripts/verify.ps1` passed 41 offline tests. `./scripts/verify.ps1 -Preset Release -Full` passed 69 tests, formatting and static analysis. Installed the Release DLL while the game was closed. SHA-256 3EB8A26608B2CBE6EEA526776B458B7B2F18EF85CC44947C66B85720E76514FE matched. The eight INI files remained unchanged.
+- Repeat case 06 and check the first adjusted panel reading, the visible warehouse limit and actual cargo admission.
+
+## Open warehouse display and removal, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API, packages or inventory format.
+
+- The owner saw no change in capacity and could not remove the part. Autosave2 showed `fieldcheck:store` (Open capacity -25%) at warehouse 30. The log recorded a removal denial at 09:34:50. It also showed that the simulation capacity checks passed and the panel checks failed.
+- Used the local read-only Republic MCP with the same game and plugin as the coal mine test. Checked the game hash, building list, cargo records, waste destinations and 15 panel signatures. The empty warehouse had one general open store with base capacity 330 and eight matching resources. It had no internal waste bin and no linked stand. The base field stays at 330 during a capacity adjustment. This reading alone cannot confirm the effective intake limit.
+- The only panel mismatch was the storage entry. The loader logged VUE storage at 73CDB0. The destination was VanillaUIExtender.dll + 2ADF0 (SHA-256 prefix 681870639976). The panel check now accepts the observed wrapper and retains all internal checks. No extra hook is necessary.
+- At the owner's request, [removal](native-waste.md#configure-module-removal) produces no waste if both the waste bin and the linked stand are absent. An existing full bin still blocks removal when no alternative can take the waste. Test invalid recipes, unreadable ranges and unavailable stands separately.
+- `./scripts/verify.ps1` passed all 41 offline tests. `./scripts/verify.ps1 -Preset Release -Full` passed all 69 tests, formatting and static analysis. Built and ran `ctest --preset Debug -R 'mbf_(storage_ui|native_storage|waste_probe|native_grid)_test' --output-on-failure`. All four tests passed in Debug and Release.
+- After the owner closed the game, checked the process list and Release verification report. Installed ModularFramework.dll with `Copy-Item`. All eight INI files remained unchanged. `Get-FileHash` confirmed that the installed and verified Release DLLs have SHA-256 `836A6540AB424A865B2CABB3A95CE53D4A08546A52351BBA4E6173CE5972632E`. In-game verification is pending. Repeat [case 06](field-tests.md#first-session) and the storage and recovery tests. Check the effective limit and actual admissions independently.
+
+## Coal mine air pollution, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No build or setting change. The owner ran the game. Used the local Republic MCP tools `list_game_processes`, `attach`, `inspect_module` and `read_memory`. Checked the loader log and autosave5 inventory.
+
+[Case T22, coal mine](native-waste.md#coal-mine-air-test-31-december-2026) passed. Two deposits with Mine dust filter -25% measured 0.14076924 each. After the owner removed the filter, two deposits measured 0.18769231 each. The iron mine part of T22 remains open. Use the same event comparison for the other air filters.
+
+## Mine production per workday, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the API, packages or inventory format.
+
+- The owner saw no change in current production per workday after fitting or removing Raw coal +50%. The saved inventory for the second session contains `fieldcheck:ore` and `fieldextra:extra`.
+- Traced the [mine output calculation](production-study.md#mines) in the installed game. The workday sample uses the original coefficient at 1CC5DC. The game applies the storage limit before it writes the sample. The adapter now takes the resource multiplier from the matching positive result row after the rows pass validation. It combines this with the production rate when it corrects the newest sample. It does not apply the multiplier to stock a second time.
+- Built `mbf_native_production_test` in Release. The new synthetic test failed six checks before the correction. The resource amount changed from 3 to 4.5 but the sample remained 3. After the correction, `./scripts/verify.ps1` passed 41 offline tests. Configured Debug with integration enabled and built the same target. `ctest --preset Debug -R mbf_native_production_test --repeat until-fail:5 --output-on-failure` passed five runs.
+- The first Release analysis stalled in inventory_file.cpp. The standalone clang-tidy check passed. Stopped the stalled process and repeated `./scripts/verify.ps1 -Preset Release -Full`. All 69 tests, formatting and analysis passed. The coal regression passed all 30 assertions. With the game closed, installed the verified DLL. SHA-256 C54C026A542666803D52EBD89F0EB6530BA536F9E480B0759204B57338A66F21 matched. All eight INI files remained unchanged.
+- Validated the [combined effects example](builtin-properties.md#combine-jobs-and-production) with `mbf_validate --design coal_mine` in a temporary package. Both local steel mill definitions use type FACTORY and 500 ordinary jobs. No in-game result yet.
+- Repeat [case 14](field-tests.md#production) in the game. Compare stock flow and the ten-sample average with adequate staff, power and free output space. A paused game retains the previous measurements.
+
+### Separate crash evidence
+
+Recorded the 09:10:33 footpath report in the Vanilla UI Extender checklist. Another crash occurred at 09:18:23 with the previous DLL (9081DBB65EEF), about 20 seconds after inventory load. The loader reported C3DDLL64.dll + 9E1B0. The export table identifies `C3D_MATERIAL::SaveOriginalValues`. The stack includes SOVIET64.exe + 5B3D64. Kept the logs in `build/crash-20261231-091823`. Neither report establishes the cause. The production correction does not address these crashes.
+
+## Construction menu crash, 31 December 2026 at 09:10:33
+
+The owner installed coal mine modules and started to build residences. The game had loaded a world more than once in this process. The installed game and framework hashes matched the test setup. The loader accepted all six packages, including the four test packages.
+
+- The access violation occurred at SOVIET64.exe + 3A1675. The stack includes 9AFC9, the return address of the construction menu draw call at 9AFC4. The game reads a texture from the tool at +58 or the world at +B058. The texture's first pointer was invalid when the game called its method at +70. The log does not identify which texture or who wrote it. Vanilla UI Extender 1.29.0 installed a hook at 3A15A0. This does not establish the cause.
+- Saved private copies of both logs, the INI, hashes and autosave3 under the ignored build directory. Verified all 66 save files. The 09:09:57 inventory has an empty coal mine and a distillery with Factory jobs +50%. No save or setting changed.
+- The owner recalls moving to the footpath tool. At 09:04:40 the tooltip log recorded Ships then Pedestrians. At 09:10:33 it recorded Aircraft, then the Ships section labels 198 ms before the crash. The tooltip logger records each caller and string ID pair only once. A later visit to Footpaths can leave no new entry. These events cannot identify the exact icon or confirm a click.
+- From a fresh process load autosave3 and pause. Move directly to Pedestrians and open Footpaths. Then move from Aircraft across Ships to Pedestrians. Separate hovering, selecting the path and placing it. Repeat after reloading the same save in the same process, then with both mine modules. Record the last action and time.
+- Separate startup failures disabled the storage panel and ordinary cargo loading and unloading. The capacity simulation stayed enabled. Defer tests of the affected display and rates. Do not infer the cause of the crash from these failures.
+
+## Game test setup, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the DLL or public API. Added [33 cases](field-tests.md) and a [results sheet](field-results.csv). Added eight fieldcheck modules and one fieldextra module. Reused the 24 sitecheck and factorycheck modules.
+
+- `./scripts/verify.ps1` passed all 41 offline tests. No new SDK build. The installed Release DLL still matches SHA-256 prefix 9081DBB65EEF.
+- Ran `./scripts/field-test.ps1 Install` and `Restore` in a temporary game directory. All four items left the scan folder. The original settings hash matched after restoration.
+- With owner approval, ran `./scripts/field-test.ps1 Install` in the actual game directory. Verified all 12 JSONC file hashes. The Release validator with `--scan` matched 17 of 1147 designs and 33 modules without warnings. The coal mine received two slots. The iron mine supplies the separate air test because the coal power plant does not declare pollution.
+- Items 9100000051 through 9100000054 are active. Enabled package scanning, the module interface and all five optional native settings. Set `ModuleConstruction=0`. Verified the original INI in `tesmioloader/mbf-field-test/original.ini`.
+- No game session ran. Use a disposable republic. Start with cases 01–07. Drain surplus stock and close the game before `./scripts/field-test.ps1 Restore`. Restore before normal play.
+
+## Eight framework priorities, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. Heating Rework at d669393. No public API change. Inventory format 1 remains in use.
+
+1. Added [adapter status](../src/native_status.cpp). Separated the people and cargo checks. Storage capacity requires all nine simulation checks. The panel can fail separately.
+2. Extended [design detection](selectors.md) for `hasProperty`, including utility demand, input rows, homes, waste and default cargo rates.
+3. Added adapter and provider status to the grid. A [preview](providers.md) can reuse a live base after successful delivery for the current inventory revision. It cannot run the provider's base or apply callbacks.
+4. Extended [workforce](native-people.md) and [recipe](native-recipes.md) support for specialized plants. Retained the original staff curves for power, heating and water treatment. Preserved treatment quality and water balance.
+5. Investigated [special storage](investigation-special-storage.md). Water, sewage and waste have separate stock and overflow calculations. Keep these capacity changes disabled. Added filter diagnostics.
+6. Added [emission checks](native-waste.md#building-emissions) for seven direct waste sources and five additional air sources. Leave transfers, stored mixtures and unidentified emissions unchanged.
+7. Added [package scans and selector mismatch details](packages.md). DLL selectors still need the live framework.
+8. Reused a single snapshot within each paired service calculation. Built `cmake --build --preset Release --target mbf_native_lookups`. Ran `./build/Release/mbf_native_lookups.exe` at 100, 1000 and 5000 sites. See the [timing comparison](native-lookup-benchmark.md).
+
+### Verification of the eight priorities
+
+- Checked SOVIET64.exe 1.2.0.9, Steam build 26953348. SHA-256 prefix 3eb4649c01c6 matched the index. The read-only mock host in `build/admission_verify.exe` accepted 135 instruction ranges. The checks found no overlaps or external branches into the ranges. This check did not run the game.
+- `./scripts/verify.ps1` passed 41 offline tests. `./scripts/verify.ps1 -Preset Debug -Full` passed 69 tests, formatting and analysis. The initial Release analysis found a pointer conversion and two implicit comparisons in the waste adapter. Corrected all three. Rebuilt Debug with `cmake --build --preset Debug` and repeated `ctest --preset Debug --output-on-failure`. All 69 tests passed.
+- `./scripts/check-extension-examples.ps1 -Preset Release` and the Debug equivalent passed. `./build/Release/mbf_validate.exe --scan GAME_DIRECTORY examples/site-check/mbf/manifest.jsonc` matched 10 of 1147 designs. The initial scan reported nine incorrect cargo warnings. The final scan reported none.
+- Repeated `./scripts/verify.ps1 -Preset Release -Full`. All 69 tests, formatting and static analysis passed. The game was closed. Installed only ModularFramework.dll. The source and installed SHA-256 values matched `9081DBB65EEF50843A79CD679A392ED0082B58542A1EF7BDD970431111D3C380`. All eight INI files remained unchanged.
+- No game test ran. Complete the [owner checks](release-0.6.0.md#additional-checks-for-the-eight-priorities) in a disposable republic. Include save and reload, module removal, and simulation performance under load.
+
+## Six native changes, 31 December 2026
+
+Module Framework 0.6.1 at e8abb4c with local changes. No change to the public API or inventory format 1.
+
+1. [Workforce option B](native-people.md#staff-and-output) uses the same staff limits for vacancies, role selection, controls and both type 6 factory paths. Saved counts stay within the design range. A larger maximum keeps the selected fraction. An increase can skip individual counts. Original staffing divisors retain rated output at the original workforce.
+2. Added 16 housing checks for immigration, searches, relocation, demolition, initial occupancy and availability. Keep payment and occupancy calculations.
+3. Storage uses one verified capacity per window call for 12 calculations. Preserve the zero check, allocation data and stock floor.
+4. Added 16 service contribution checks, three school staffing pairs, utilization, prison selection and the prison caption. Apply the selected count to the church product. Keep current visitor counts and financial divisors.
+5. The staff label checks the caller for equal selections. The passenger warning uses the adjusted limit and the original threshold.
+6. [Cargo](native-storage.md#live-cargo-speed) changes seven whole-object increments and the replacement cabin load. Use the vehicles family for objects. No individual mixture filters, garbage phase timers, network flow or direct transfer changes.
+
+### Verification
+
+- Checked SOVIET64.exe 1.2.0.9, Steam build 26953348 with `Get-FileHash`. SHA-256 prefix 3eb4649c01c6 matched the private index. Reviewed targeted instruction ranges and updated the index. The local `build/admission_verify.exe` used a read-only image and a mock host. It accepted 87 people, 22 storage and 12 cargo bindings. The other two cargo sites passed separate byte checks. All 123 ranges had instruction boundaries, no overlaps and no direct external branches into their interiors.
+- The targeted Release run passed 11 suites. `./scripts/verify.ps1` passed 40 offline tests. `./scripts/verify.ps1 -Preset Debug -Full` passed 68 tests and analysis. After the first Release analysis flagged implicit byte comparisons, made comparisons explicit and corrected a signedness warning in the cargo test.
+- `./build/Release/mbf_validate.exe examples/site-check/mbf/manifest.jsonc` accepted 19 modules. Repeated with `--design ASSET INI` for all 10 installed designs. The [test package](../examples/site-check/mbf) includes a 100-job distillery, a prison, container storage and both large gravel terminals.
+- Repeated `./scripts/verify.ps1 -Preset Release -Full`. All 68 tests, formatting and static analysis passed. Rebuilt Debug with `cmake --build --preset Debug`. All 68 tests passed with `ctest --preset Debug --output-on-failure`. No public interface changes.
+- Installation pending. The installation check found SOVIET64 running. The verified Release DLL SHA-256 is `E5E7A9AC9F766F744212CF5EE2F893D776495D64F685343D4B43069B03412DC8`. The installed DLL still has prefix `5A1BA76A`. No installed file changed.
+- No game test ran. After installation, run the [owner checks](release-0.6.0.md#experimental-building-effects) in a disposable republic. Include save and reload, module removal, throughput and simulation performance under load.
+
+## Native coverage investigation, 31 December 2026
+
+Static review only. The installed SOVIET64.exe SHA-256 matched 3eb4649c01c6 for 1.2.0.9. Used `Get-FileHash`, targeted `rg` searches, constant reads and a limited `dumpbin` check of the station dispatcher. Updated the private index. No code change, build, installation or game test. Individual constituents of mixed loads were outside the review.
+
+1. [Staff](investigation-staff.md). Align controls, role selection and contributions before changing production denominators.
+2. [Admission](investigation-admission.md). Check paid immigration and manual relocation together. Reconcile demolition and housing searches. The vehicle dispatcher can reach the existing station checks.
+3. [Service](investigation-service-storage.md). Reuse the current service result. Correct prison selection and check the percentage denominator. Keep payment calculations separate.
+4. [Storage](investigation-service-storage.md). Check the common window routine and its 13 reads against the protected capacity for each live goods store.
+5. [People displays](native-people.md). Resolve ambiguous staff labels, station warnings and full capacity labels. Keep current visitor counts separate.
+6. [Cargo](investigation-cargo.md). Trace the seven whole-object calculations, the cabin load overwrite and garbage timing. Keep engine throughput separate.
+7. [Quality](investigation-service-storage.md). Closed the false lead at 87301A. Both callers supply the world object. Check existing housing calculations after wear and repair in a disposable republic.
+
+## Seven implementation priorities, 30 December 2026
+
+Module Framework 0.6.1 at e8abb4c, Heating Rework at d669393 and Waterworks at 307dd95 all have local changes. Keep this build private. The provider service now requires version 2. Rebuild DLL providers. The framework reads only ModuleInterface for panel visibility. The default is 1. Inventory format 1 is unchanged.
+
+1. The loader resolves category dependencies, exclusions and cycles before it publishes each combined profile. Static DLL layouts can accept separate categories. Dynamic and linked layouts stay with the owner.
+2. Providers use the simulation date, an index of active inventories and separate state for each binding. A paused date skips unchanged work. Read-only mode releases live effects. Behaviour registration supports parameter bounds.
+3. Shared recipe paths include power and heating plants. Family filters use the original resource and vehicle classes. Added cargo, people and heat withdrawal checks. Heat transfer electricity stays outside the scope. See [native limits](builtin-properties.md).
+4. The installer compares the proposed inventory with the layout after queued work. The library uses the default layout. Custom property providers can format their own results. Missing design data, live bases and linked simulations limit the preview. The package grid does not infer a wear curve from repair costs.
+5. The shared connection code uses ports. Waterworks now uses that name. Heating Rework requires the current registration services and checks six plant counts around a site link.
+6. The [validator](packages.md) can resolve a design and list selectors, source locations, categories and modules. The [slot examples](../examples/expansion) include an unauthorized package.
+7. Native snapshots cache active properties and calculations by revision. Runtime bindings retain decoded state until the inventory changes. A specialist production owner can skip the default production preview.
+
+### Verification
+
+- Ran `./scripts/verify.ps1` with 40 offline tests. Ran `./scripts/verify.ps1 -Preset Debug -Full` and `./scripts/verify.ps1 -Preset Release -Full` with 59 tests each. All tests passed. The first preview test used an unavailable native production route. The revised test uses the offline package fixture and checks installation and removal. The first analysis found string copies and integer conversions. LLVM 16 also stopped during optional value checks. Simplified the date and layout checks and separated footprint parsing. One later Release analysis stalled in native_inventory.cpp. A separate run completed in 14 seconds. Stopped the stalled process and repeated the full command successfully. A final check removed the unchecked site link for a missing grid service. The helper requires both current services. Repeated the full builds with this header. The Release analyzer then stalled on snapshot_files.cpp. The same file passed separately in 10 seconds. Stopped the stalled process and repeated the full Release command. Both full builds passed formatting and static analysis.
+- Ran `./scripts/check-extension-examples.ps1 -Preset Release` and `-Preset Debug`. Both passed all 24 package orders, the missing dependency check, the two extension orders and the permission refusal. After the final selector output change, rebuilt `mbf_validate` and ran `ctest --preset Release -R mbf_validate` and its Debug equivalent. All six tests and both separate validator analysis runs passed. Ran all four `tests/*schema.ps1` suites.
+- Waterworks passed `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy` after the test changed to the current ports namespace. Checks include the full turbine inventory and reload on a 640 m wall.
+- Heating Rework passed `./scripts/verify.ps1 -Full -Preset Release` with 126 tests. The loader fixture initially requested version 1 for the provider service. After the correction, all nine affected tests, both load orders and heating_save_pair_test passed.
+
+### Synthetic site costs
+
+Ran `cmake --build --preset Release --target mbf_provider_sites`. From build/Release, ran `./mbf_provider_sites.exe N` three times per size. Each site has one meter and two counters. The table gives medians. Each update time covers all sites and averages 50 calls. Private memory includes the captured data and allocator overhead. The last column gives the additional memory after the snapshot lookups.
+
+| Sites | Setup ms | Bind ms | Paused ms | Active ms | Capture ms | Bytes | Private MiB | Snapshots MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 3.27 | 0.58 | 0.000016 | 0.18 | 0.17 | 24104 | 1.06 | 0.24 |
+| 1000 | 13.50 | 5.17 | 0.000016 | 1.88 | 1.85 | 241905 | 9.84 | 2.51 |
+| 5000 | 58.23 | 27.97 | 0.000026 | 10.01 | 10.14 | 1213905 | 43.17 | 14.79 |
+| 10000 | 112.58 | 53.58 | 0.000020 | 25.94 | 23.42 | 2428906 | 89.37 | 24.28 |
+
+The earlier single run with 5000 sites took 29.38 ms for setup and 14.51 ms per active update. Setup now takes longer and active updates take less time. Save sizes match at 100, 1000 and 5000 sites. No earlier private memory figures are available. At 10000 sites, registration took 0.088 ms and package processing took 1.33 ms. The median cold and warm lookup times were 2182 and 201 ns. A worker limit calculation took 97 ns without the modifier and 537 ns with a 25% increase. These measurements exclude actual game calls and rendering. Repeat the comparison in one disposable republic before release.
+
+### Game checks
+
+The game was closed. Installed both verified Release DLLs with `Copy-Item`. Checked SHA-256 with `Get-FileHash`. Both installed files matched the build. All eight INI hashes stayed the same.
+
+- ModularFramework.dll `5A1BA76A06D930BD9009C238FE523503B88E9247DF0EB749DDC430A0B029D348`
+- HeatingRework.dll `71B54206FEF337419ADFD9D5EE282AB96B6D8E9B12FE90266BF397A38BC1387F`
+
+No agent started the game. The target is SOVIET64.exe 1.2.0.9, Steam build 26953348, SHA-256 `3EB4649C01C6A4E01F86ACE3BD8135D6359EC3774CF93E17AB69C0F1B65E6D28`. The loader uses Tesmio API 4. The local loader DLL SHA-256 is `DF8182971F8BBF2035BC16553D48E670E3FF8AF2F73917DE3415C6C7DA4A735B`. The installed settings enable PackageScan and ModuleConstruction. The experimental adapters default to off. Record DLC, actual load order and settings during the [owner checks](release-0.6.0.md). Check partial staffing, cargo filters, surplus stock, demolition, folder saves, load recovery and a change of republic. ZIP save support remains unverified.
+
+## Experimental storage capacity, 30 December 2026
+
+Module Framework e8abb4c had local changes. Tesmio API 4. No public DLL interface or inventory version change. No in-game tests ran.
+
+- Added nine local capacity reads for occupancy, free space, allocation and grouped stores. Checked the nine byte sequences against the installed 1.2.0.9 executable with PowerShell and `Get-FileHash`. The hash matched the shared index `3eb4649c01c6`. Updated the index. The default `NativeCapacity=0` keeps these hooks off.
+- The adapter compares original and live records on each adjusted read. It excludes utility buffers and unsupported records. It never writes the base or inventory. The calculated limit protects converted stock after removal and package loss. A missing framework, invalid record or an unhandled game route can bypass the protection. Check the [warehouse test](release-0.6.0.md#experimental-building-effects) before normal use. Check deliveries and simulation speed. Verify that native saves preserve excess stock on load.
+- `./scripts/verify.ps1` passed 40 of 40 offline tests. `./scripts/verify.ps1 -Preset Release -Full` and `./scripts/verify.ps1 -Preset Debug -Full` each passed 59 of 59 SDK tests, formatting and static analysis. The initial analysis reported pointer conversions, an offset calculation and an incompatible offset macro. Corrected the reads and the layout check. Stopped three stalled clang-tidy processes for inventory_file.cpp and reran verification. The checks stayed enabled.
+- Ran `mbf_native_storage_test.exe` in both configurations. Each passed 494 assertions in 18 cases. The tests use synthetic stores and assembly probes. Added a package test for a 25 percent bonus across a framework inventory reload. `cmake --build --preset Release --target mbf_package_loader_test` and `ctest --preset Release` passed. The first example description exceeded 59 bytes. Shortened it. `./scripts/check-extension-examples.ps1 -Preset Release` and the Debug equivalent accepted 16 site modules on five profiles. Game asset matches remain unverified.
+- A game process was present during an earlier check. It was closed at installation. Installed only the verified Release ModularFramework.dll with `Copy-Item`. `Get-FileHash` confirmed DLL SHA-256 `DB4A24702E0501B02CDA81635CF8B575F6F8B38E04A308F41114963FA310DD53` and unchanged hashes for all eight INI files. The installed INI has `PackageScan=1` and no NativeCapacity entry. The effect stays off.
+
+## Heat transfer electricity decision, 30 December 2026
+
+Exclude the small electrical charge for heat transfer from the implementation plan. Keep indoor heat demand. The current validator accepts the electricity component `heating` for calculations only. No game adapter will use it. This decision supersedes the proposed integration below. No code or settings changed.
+
+## Storage and heat transfer investigation, 30 December 2026
+
+Module Framework e8abb4c and Heating Rework d669393 had local changes. No runtime code, interface, settings or save format changed. No game session or DLL build ran.
+
+- `Get-FileHash` confirmed SOVIET64.exe 1.2.0.9 against the shared index `3eb4649c01c6`. Used `rg` on the index and vanilla building files. Checked executable strings with `ReadAllBytes`. Updated the shared index.
+- Storage has a saved limit for each instance record. Test surplus recovery before enabling any increase. Verify all storage reads against the same effective capacity.
+- [Heat transfer](native-electricity.md#electricity-for-heat-transfer) uses electricity at the source. Checked the recorded Test 18d totals with `Get-Content` on the Heating Rework meter audit. No separate indoor electric heating charge was found. The proposed source adjustment requires implementation and tests.
+- Ran the existing `mbf_native_power_test.exe`, `mbf_native_utilities_test.exe`, `mbf_native_storage_test.exe` and `mbf_builtin_properties_test.exe` in both `build/Release` and `build/Debug`. All 215 assertions in 18 cases passed in each configuration. The Release inventory restore and save codec tests also passed. These tests do not check native goods recovery or a modified heat transfer.
+
+## Optional native building effects, 30 December 2026
+
+Module Framework e8abb4c, Heating Rework d669393 and Waterworks 307dd95 had local changes. The test host uses Tesmio API 4. The public interface and inventory version 1 did not change.
+
+- Added optional [people](native-people.md), [utilities](native-utilities.md), [cargo transfer](native-storage.md) and [electricity](native-electricity.md) effects. Each uses the active modules of one building. The tests include two buildings, removal, changes in condition and register checks. The first people test failed because the hook changed RAX when it saved the flags. Restored RAX and repeated the tests.
+- Compared 32 instruction sequences and 31 direct calls with SOVIET64.exe 1.2.0.9. Its SHA-256 was `3EB4649C01C6A4E01F86ACE3BD8135D6359EC3774CF93E17AB69C0F1B65E6D28`. No game or loader session ran. Use the [in-game checklist](release-0.6.0.md#experimental-building-effects) before release. Check the effect on simulation time.
+- `./scripts/verify.ps1` passed 40 of 40 offline tests. `./scripts/verify.ps1 -Preset Release -Full` and `./scripts/verify.ps1 -Preset Debug -Full` each passed 59 of 59 tests, formatting and static analysis. The initial Release analysis found integer division in the living quality display limit. Corrected the calculation and repeated both runs.
+- `./scripts/check-extension-examples.ps1 -Preset Release` and the Debug equivalent passed. The validator accepted five factory definitions on two profiles and 15 site definitions on five profiles. Game matches remain unverified.
+- Heating Rework `./scripts/verify.ps1 -Full -Preset Release` passed 126 of 126 tests. Waterworks `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy` passed.
+- The game was closed. Installed only ModularFramework.dll with `Copy-Item`. `Get-FileHash` confirmed unchanged hashes for all eight INI files and the matching DLL SHA-256 `3CFE701B3CE6CC885FFF3167408C12219F5963BF5D314D4E954A323F1F7FD060`. The new settings default to off.
+- Goods capacity requires consistent stock, free space and allocation checks. Verify the store identity and resource family before a live change. Separate electric heating demand remains unverified. See the [limits for each property](builtin-properties.md#optional-native-effects).
+
+## Factory integration, 30 December 2026
+
+Module Framework e8abb4c, Heating Rework d669393 and Waterworks 307dd95 had local changes. The executable SHA-256 matched the game 1.2.0.9 index. The test host uses Tesmio API 4. No live game or loader session ran.
+
+- Added [factory recipe changes](native-recipes.md) and [independent air and waste factors](native-waste.md#building-emissions). The game bindings use the managed factory inventory. The new package test checks two sites, reload and removal. The production tests use synthetic game rows. Tests do not establish live effect delivery.
+- Added read-only [workforce and living quality](native-people.md) and [storage and transfer](native-storage.md) calculations. Live changes remain disabled. Utility, resident, passenger and non-recipe electricity changes still require verified per-building bindings.
+- `./scripts/verify.ps1` passed 38 of 38 offline tests. `./scripts/verify.ps1 -Preset Release -Full` and `./scripts/verify.ps1 -Preset Debug -Full` each passed 56 of 56 tests, formatting and static analysis. The initial Release analysis reported an implicit comparison of a memory check. Made the comparison explicit and repeated the full run. A separate clang-tidy check of native_inventory.cpp also passed.
+- Heating Rework `./scripts/verify.ps1 -Full -Preset Release` passed 126 of 126 tests. Waterworks `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy` passed.
+- `./build/Release/mbf_validate.exe examples/factory-check/mbf/manifest.jsonc` and the Debug equivalent accepted five definitions and two profiles. The validator reported the expected unverified game matches. The package is separate from the installed plugin.
+- The game was closed. Installed only ModularFramework.dll with `Copy-Item`. `Get-FileHash` confirmed unchanged hashes for all eight INI files and the matching DLL SHA-256 `F4DAE9DBE76796BF90D600AF677153F7BF92A5D80454737DE16265048375E99B`.
+
+Run the [factory checks](release-0.6.0.md#factory-checks) in a disposable republic. Check stock changes and new emissions separately. Record the loader version, DLC, package order and game results before release.
+
+## Module extension implementation, 30 December 2026
+
+Module Framework e8abb4c, Heating Rework d669393 and Waterworks 307dd95 all had local changes. See the [phase status](module-implementation-plan.md#implementation-status). The main API stays at version 2. The optional selector and provider services use version 1. The inventory container stays at version 1. Behaviour data uses the existing module state field.
+
+- Added [design selectors and combined profiles](selectors.md), [automatic providers and private state](providers.md), [property calculations and slot expansion](builtin-properties.md), default recipe registration and linked effect registration. Heating Rework supplies five default recipes and registers four plant effects. Waterworks keeps its site limits.
+- Added numerical summaries and limited production previews. The new ModuleInterface key takes priority over ModulesProbe. Kept manual claims, existing port identities and Debug probes.
+- Offline verification with `./scripts/verify.ps1` passed 35 of 35 tests before the changes and 36 of 36 during implementation.
+- SDK verification with `./scripts/verify.ps1 -Preset Debug -Full` passed 54 of 54 tests, formatting and analysis. The example provider test used the SDK test host. It restored two independent counters and reported a rating of 120.
+- Early Release analysis stopped in LLVM 16 during optional selector access. The loader and validator now use a checked accessor. Each source file has an analysis log. Corrected a conversion and a copied parameter. Stopped one stalled Release analysis of native_inventory.cpp and repeated the full command.
+- `./scripts/check-extension-examples.ps1 -Preset Release` checked all 24 manifest orders. The validator rejected drives without motors. The example provider manifests passed with the expected warnings about runtime checks.
+- In Heating Rework, `./scripts/verify.ps1 -Full -Preset Release` passed 126 of 126 tests including paired recovery. In Waterworks, `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy` passed. These checks cover saved turbine layouts and the four dam sizes.
+
+The final `./scripts/verify.ps1 -Preset Release -Full` passed 54 of 54 tests, formatting and static analysis. Both SDK builds produced verification reports. The consumer tests passed again with the final DLL. The Debug validator also passed all 24 orders.
+
+Built the [site benchmark](providers.md#measure-provider-cost) with `cmake --build --preset Release --target mbf_provider_sites`. A single run gave the following results. Each active update covers all sites. The figures exclude the game. A matching baseline and memory measurements are still pending.
+
+| Sites | Setup ms | Initial binding ms | Paused ms | Active update ms | Capture ms | Bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 2.12 | 0.54 | 0.003 | 0.21 | 0.21 | 24104 |
+| 1000 | 6.21 | 6.46 | 0.044 | 2.39 | 1.92 | 241905 |
+| 5000 | 29.38 | 26.58 | 0.187 | 14.51 | 11.31 | 1213905 |
+
+The game was closed. Installed both Release DLLs with `Copy-Item`. `Get-FileHash` confirmed unchanged hashes for all eight INI files and matching DLL SHA-256 values.
+
+- ModularFramework.dll `1D1EF88B6D455BBE2962EC351F3C125366D39BB977C16DA5B613E034DB51809F`
+- HeatingRework.dll `CF77E2BCFCA304869E7B121E742375436D34A53D0F94ED3B954EF313631EEAA9`
+
+No game session ran. Game build, loader version, DLC, settings and load order for the next test are pending. Use the [game checklist](release-0.6.0.md#checks-for-the-new-services) in a disposable republic. Keep package discovery opt-in and keep the ZIP save warning. Groups 5B to 5E have calculation tests only. Do not claim game support for those effects.
+
+## Module extension plan, 30 December 2026
+
+The [decision record](module-extension-review.md) now includes the approved removal review. The [implementation plan](module-implementation-plan.md) starts with baseline checks and a test of several packages on one building. The owner lifted the 0.6.0 feature freeze. Complete the rework before release and repeat the release checks on the revised candidate. This entry records planning only. No runtime or verification status changed.
+
+## Inventory events, 30 December 2026
+
+At e8abb4c with local changes, added the optional
+[inventory event service](inventory-events.md) version 1. The 32 event
+types include inventory lifetime, module work, condition, effects, layout
+and connections. Delivery occurs during input refresh. The framework API
+and inventory file versions stay unchanged.
+
+- `./scripts/verify.ps1` passed 35 of 35 offline tests. The event tests
+  passed 89 assertions in six cases.
+- `./scripts/verify.ps1 -Preset Release -Full` passed 52 of 52 SDK tests
+  and formatting after a correction to the grid reset on release.
+  An initial analysis read a header during an edit. The next single
+  clang-tidy process stalled. Stopped that process and used the same
+  Release compile database and clang-tidy rules in ten groups of five.
+  All 50 source files passed. The combined script did not finish.
+- Heating Rework d669393 with local changes passed all 126 Release
+  tests after the test loader learned to decline the optional service.
+- The game was closed. Installed with `Copy-Item`. `Get-FileHash`
+  confirmed an unchanged INI and matching DLL SHA-256
+  `D0D23D3F6F3C620951526FD85C144C3011DFE542E7AF407FB197970472EAEF04`.
+- In-game checks are pending. Use a disposable republic and an event
+  listener. Check wire changes between views and reload behavior.
+
+## Overwrites without permanent copies, 30 December 2026
+
+On e8abb4c with local changes, removed automatic save copies and archive
+rotation. Existing recovery folders stay unchanged. During an overwrite
+of an invalid slot, the framework compares its own files with data held
+in memory. A complete native write and a healthy live inventory are
+necessary before it can replace interrupted files. See [the overwrite
+procedure](save-compatibility.md#overwrite-a-damaged-destination).
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 51 of 51 tests,
+  formatting and static analysis. Simulated tests included interrupted
+  token replacement, changed files, a blocked source and a successful
+  overwrite and reload without a recovery folder.
+- Installation. `Get-Process` showed no game. Installed with `Copy-Item`.
+  `Get-FileHash` confirmed an unchanged INI and matching DLL SHA-256
+  `37BB3F43FE27F9A16E096F2D7626D4214678CDC9C6E5E4DC3C6B52EBA61F6F28`.
+- Check manual and automatic overwrites in a disposable republic.
+  No in-game test was done.
+
+## Inventory archive messages, 30 December 2026
+
+On e8abb4c with local changes, archive names and messages distinguish
+incompatible formats, damaged data and interrupted writes. A successful
+overwrite of an incompatible numbered autosave gives no replacement
+message. The archive, log and subscriber notifications remain active.
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 51 of 51 tests,
+  formatting and static analysis. Simulated tests included manual and
+  numbered slots, a failed write and an interrupted incompatible save.
+- Installation. `Get-Process` showed no game. Installed with `Copy-Item`.
+  `Get-FileHash` confirmed an unchanged INI and matching DLL SHA-256
+  `0108CD92BB595CB7CB72171435A08F2780F38B23696E4B9EA7BBDEDD4C19838B`.
+- Check the messages and archive names in a disposable republic.
+  No in-game test was done.
+
+## Reuse a damaged save folder, 30 December 2026
+
+On e8abb4c with local changes, a healthy inventory can replace a damaged
+destination after a complete native save. The framework archives the old
+files separately and keeps the last verified backup. Strict load checks
+remain in effect. See [the procedure](save-compatibility.md#overwrite-a-damaged-destination).
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 51 of 51 tests,
+  formatting and static analysis. Simulated tests included blocked sources,
+  changed markers, ZIP saves, interrupted writes and a successful reload.
+- Installation. `Get-Process` showed no game. Installed with `Copy-Item`.
+  `Get-FileHash` confirmed an unchanged INI and matching DLL SHA-256
+  `8CAF1E5C08C8BF39F447BC696AD230E351C6C1CCA141477EF01B0FFF6AE009CB`.
+- In-game testing is pending. Check the overwrite notice, archive and
+  replacement inventory in a disposable republic.
+
+## Inventory notices, 30 December 2026
+
+On e8abb4c with local changes, pending inventory notices start the overlay.
+Errors stay visible. A player can acknowledge each warning. Recovery
+messages appear for 10 seconds. Optional version 1 history identifies
+reactivated modules. See [the test steps](save-compatibility.md).
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 51 of 51 tests,
+  formatting and static analysis. The initial analyzer crashed in grid
+  restore. After extraction of the history reader and correction of numeric
+  conversions, the full run passed with the same checks.
+- Installation. `Get-Process` showed no game. Installed with `Copy-Item`.
+  `Get-FileHash` confirmed an unchanged INI and matching DLL SHA-256
+  `63E1E8508300085EE4A4B4C6FA7DDB80CEEA05A459CBB1602CDB89E92B493286`.
+- In-game checks are pending. Check notices with Modules closed, warning
+  clicks, recovery messages and changes of republic.
+
+## Independent inventory versions, 30 December 2026
+
+On e8abb4c with local changes, the container, each of the six required
+sections and each module state use version 1. The reader keeps unknown
+optional sections across a load and save. It rejects unknown required
+sections. Use a new test republic. Earlier development saves have no
+migration path. See [save compatibility](save-compatibility.md).
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 51 of 51 tests,
+  formatting and static analysis. The simulated game test kept the optional
+  section data after a load and save.
+- After the game closed, installed the DLL with `Copy-Item`. `Get-FileHash` confirmed that the installed DLL matches the build and the INI file is unchanged.
+  `Get-FileHash build/Release/ModularFramework.dll` gave SHA-256
+  `3D222D7B03050D1A0CEE060E9637AAFB407C111AAC184CD6974E2A68C4A5EB50`.
+  Test folder save, Save As, autosave and republic changes in the game
+  after installation.
+
+## One development inventory format, 30 December 2026
+
+The development build reads only the current version 1 inventory and snapshot.
+The first release will set the compatibility baseline. Removed the earlier
+readers for identities, slots and orders. Added tests for rejected files,
+including the earlier version 1 layout, and for preservation of valid data.
+
+- `./scripts/verify.ps1` passed all 34 offline targets.
+- `cmake --build --preset Release` succeeded. All 51 targets passed twice
+  with `ctest --preset Release --output-junit build/Release/tests.xml --repeat until-fail:2`.
+- `clang-format --dry-run --Werror` passed. `clang-tidy -p build/Release`
+  reported no active diagnostics for native_inventory.cpp, inventory_file.cpp,
+  grid.cpp, save_codec.cpp or connection_orders.cpp.
+- `Get-Process` showed no running game. Installed the DLL with `Copy-Item`.
+  `Get-FileHash` confirmed that the INI did not change. The build and installed
+  DLL had the same SHA-256 hash
+  `A8E2341AF9139212AC2C00368AB078350393DA913F7B9708D8599D27C8346ABB`.
+  No in-game test was done.
+
+## Category service dispatch, 30 December 2026
+
+On main at e8abb4c with local changes, only automatic order creation checks
+the machine wear threshold. A service order requests class 7 with a score
+of 100%. The bill uses actual category wear. Automatic assignment still
+checks the machine replacement option. The native zero-wear test remains.
+
+- Before the fix, ctest --test-dir build/Release -R mbf_native_category_test
+  --output-on-failure reproduced the refusal below threshold.
+- Offline. ./scripts/verify.ps1 passed 34 of 34 tests.
+- SDK. ./scripts/verify.ps1 -Preset Release -Full passed 51 of 51 tests,
+  formatting and static analysis. ./build/Release/mbf_native_repair_test.exe
+  '[category]' passed 32 assertions. ./scripts/binding-check.ps1 matched
+  all 13 patterns and the executable hash for 1.2.0.9.
+- Installed with the game closed. Get-FileHash confirmed an unchanged INI
+  and a matching DLL at both locations. SHA-256
+  319D399AA42261186FE44427AF0FB0A2A1CED28ACBB53DE492DD15B7740F2F5B.
+- Pending in game. Request service below the office threshold. Check
+  categoryWear and searchScore in the log, the office count and delivery.
+
+
+## Development inventory recovery, 30 December 2026
+
+Main at e8abb4c includes local changes. The public C API stays at version 2.
+The development DLL writes inventory version 3. Use a new folder. The 0.6.0
+release candidate cannot load it. See [recovery and owner checks](save-compatibility.md).
+
+- Before a folder overwrite, copy the verified slot. Retain an edited
+  recovery folder. Show a persistent warning if a copy or save fails.
+- Keep verified equipment visible in read-only recovery. Reject unsafe work
+  and connection changes. Permit a new building scan after 30 seconds.
+- ./scripts/verify.ps1 passed 34 of 34 offline targets.
+- ./scripts/verify.ps1 -Preset Release -Full passed 51 SDK targets after
+  the first-use layout check changed. Static analysis found optional access
+  and numeric conversion errors. Both corrections passed clang-tidy.
+- ./scripts/verify.ps1 -Preset Release -Full -Repeat 2 encountered a
+  category assignment test failure during concurrent maintenance changes.
+  The source and test changed during verification. After the rebuild,
+  cmake --build --preset Release reported no pending work.
+  ctest --preset Release --output-junit recovery-checks.xml --repeat
+  until-fail:2 passed 51 of 51 targets twice. The DLL hash stayed the same.
+- clang-format --dry-run --Werror passed on the project sources.
+  clang-tidy -p build/Release passed on src/native_inventory.cpp,
+  src/inventory_file.cpp, src/overlay.cpp, src/native_grid.cpp and
+  src/native_installation.cpp in two runs. See build/recovery-tidy.log
+  and build/recovery-analysis.log.
+- The initial process check found SOVIET64. A later Get-Process check
+  found no game process. Copy-Item installed the development DLL.
+  Get-FileHash verified the installed file and the unchanged INI.
+  DLL SHA-256 319D399AA42261186FE44427AF0FB0A2A1CED28ACBB53DE492DD15B7740F2F5B.
+- In-game checks are pending. Test folder recovery, large autosaves,
+  maintenance, rapid demolition and the read-only display in a disposable republic.
+
+## Module removal at large waste stands, 30 December 2026
+
+On main at e8abb4c with local changes, removal checks the large mixed waste
+bins at nearby stands before internal storage. One bin must take the full
+load. See [the test procedure](native-waste.md#test-in-a-disposable-republic).
+
+- Offline. ./scripts/verify.ps1 passed 34 of 34 tests.
+- SDK. ./scripts/verify.ps1 -Preset Release -Full passed 51 of 51 tests,
+  formatting and static analysis. ./build/Release/mbf_waste_probe_test.exe
+  passed 75 assertions with simulated buildings.
+- ./scripts/binding-check.ps1 matched the game hash and all 13 patterns
+  for 1.2.0.9. The stand checks still need an in-game test.
+- Get-Process -Name SOVIET64 found PID 20728. Installation is pending.
+  Get-FileHash build/Release/ModularFramework.dll gave SHA-256
+  F62A0B7DB0EFA6E03D37B7185F696465FF9606E06C4C77EDBC30358F5A280953.
+
+## Category maintenance on main, 30 December 2026
+
+The main checkout at e8abb4c includes local changes. The release/0.6.0
+checkout stays separate. The public C API did not change. The optional
+MBFM1 block adds category wear and service orders to the inventory file.
+See [Module maintenance](wear.md#module-maintenance) for the settings,
+save compatibility and the in-game test.
+
+- The framework uses machine replacement settings for automatic search,
+  reconstruction for the bill and deliveries, and Vanilla UI Extender
+  for a separate section. The native zero-wear test stays in effect.
+- Offline. ./scripts/verify.ps1 passed 34 of 34 tests.
+- SDK. ./scripts/verify.ps1 -Preset Release -Full passed 51 of 51 tests,
+  formatting and static analysis. The initial analyzer runs stopped in
+  the optional access check. The final run passed after the order storage
+  change and separation of the save parser.
+- ./scripts/binding-check.ps1 matched the game hash and all 13 patterns
+  for 1.2.0.9. The office test uses a simulated building and office.
+- Installed after the game closed. The installed DLL matches the build.
+  The INI hash did not change. Get-FileHash reported
+  65CC9104DB147365EE3AE508FF5094FDEEE5D8D1C3CC66AEA9CF99B2C8DDCDED
+  for build/Release/ModularFramework.dll.
+- Next, the owner checks
+  office selection and dispatch, deliveries, cancellation, completion,
+  the window and reload in a disposable republic.
+
+
+## Feature freeze for 0.6.0, 30 December 2026 (superseded)
+
+Use the private release/0.6.0 checkout. Build revision 42147be includes the
+local 0.5.5 work. The product version changed. The C API stays at version 2.
+There is no save format change. Only defect corrections, tests, packaging
+and instructions are in scope. Wait for the [game tests](release-0.6.0.md)
+before tagging. No Steam publication is authorized.
+
+- Offline. `./scripts/verify.ps1` passed 34/34. `./scripts/stability.ps1 -Repeat 2`
+  passed both runs of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full -Analyze` passed 50/50,
+  formatting and static analysis. `./scripts/binding-check.ps1` matched
+  the executable hash and all 12 patterns for game 1.2.0.9.
+- Fixtures. Ran `./scripts/package-test.ps1`, `./scripts/storage-test.ps1`
+  and `./scripts/transformer-test.ps1` with no switch, `-Variants`, `-Yard`
+  and `-Connections`. Parsed definitions matched the installed test items.
+  `./build/Release/mbf_validate.exe --building` accepted all eight installed
+  building files. The validator accepted the sample, brick factories and
+  Waterworks 0.5.7 manifests. Keep the sample out of the player package.
+- Waterworks 307dd95 with local changes. `python -B test_dam_power.py`
+  and `./test_dam_modules.ps1 -Mbf ../wrsr-module-framework-rc060/include`
+  passed. Heating Rework d669393 with local changes passed 126/126 with
+  `./scripts/verify.ps1 -Full -Preset Release -Framework ../wrsr-module-framework-rc060`.
+  Both load orders and the paired save test passed.
+- Distribution. See the [package instructions and draft](workshop-0.6.0.md).
+  The release archive contains the default INI. The local test INI enables
+  package scanning. Use the [player guide](player-guide.txt) for setup.
+- In game. Pending. Use disposable republics. Check save recovery first.
+  A subscription test needs a private Workshop item.
+
+## Equipment removal waste, 30 December 2026
+
+Module Framework 0.5.5 at `e8abb4c` and Waterworks 0.14.27-dev at
+`307dd95` both had local changes. Dam package 0.5.7 supplies
+[`removalWaste`](native-waste.md#configure-module-removal) for all ten turbines.
+The module INI entry has priority over the package. The default applies
+when neither supplies a recipe. The public C API and save format stay the same.
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 50 of 50 tests,
+  formatting and static analysis. The mock host checked both package and INI values.
+- Waterworks. `python -B test_dam_power.py`, `python -B package_waterworks.py 9100000345`
+  and `./test_dam_modules.ps1` passed. `mbf_validate.exe` accepted packages
+  0.5.6 and 0.5.7. PowerShell `Test-Json` accepted the new equipment and
+  rejected five invalid recipes.
+- Local installation. With the game closed, installed the Release DLL and
+  updated the development package manifest and equipment. File hashes matched.
+  The INI hash matched the original before the ten local overrides.
+- In-game checks are pending. With waste management on, remove a Small Kaplan
+  with at least 0.5133 t free. Check the confirmation and the bin contents.
+  Check a high-head Francis with less than 6.4416 t free and again with an empty bin.
+  With waste management off, check that removal adds no waste.
+
+## Module Library subgroups, 30 December 2026
+
+Module Framework 0.5.4 at `e8abb4c` and Waterworks 0.14.26-dev at
+`307dd95` both had local changes. The optional equipment field
+[`subgroup`](definitions.md) supplies a searchable heading in the category.
+Dam package 0.5.6 requires this reader. The public C API and save format
+stay the same.
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 50 of 50 tests,
+  formatting and static analysis.
+- Waterworks. `python -B test_dam_power.py`, `python -B package_waterworks.py 9100000345`
+  and `./test_dam_modules.ps1` passed. The library test checked the heading
+  against the bay size for all ten turbines. `mbf_validate.exe` accepted
+  the manifests for dam packages 0.5.5 and 0.5.6.
+- Local installation. Republic MCP and Get-Process found no running game.
+  Copy-Item installed the Release DLL in tesmioloader/plugins. Get-FileHash
+  confirmed that the installed DLL matched the verified build and that
+  ModularFramework.ini did not change.
+- In-game checks are pending. Check both headings in Turbines and search for
+  small bays and large bays in a disposable republic.
+
+## Module requirements in building profiles, 29 December 2026
+
+Module Framework 0.5.3 at `e8abb4c6f5427ef63c34304414078f9233aee225`
+and Waterworks 0.14.25-dev at `307dd9521f1d9227a27293b85ff6e246671c6e84`
+both had local changes. The optional [requirements list](profiles.md#custom-requirements)
+adds text to the Module Library and installer. Site checks, equipment rules,
+bills, the public C API and save formats stay the same. Dam package 0.5.5
+uses this field for all ten turbines and requires Module Framework 0.5.3 or later.
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+  `./tests/profiles_schema.ps1` passed 52 cases. The validator accepted
+  Waterworks packages 0.5.4 and 0.5.5. The new reader accepts profiles
+  with no requirement text and rejects invalid text or line counts.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 50 of 50 tests,
+  formatting and static analysis on 49 sources. The build used TesmioLoader
+  API 4 from Vehicle Production Manager `67b64fa` and Vanilla UI Extender
+  `694dcb1`. The test in [native_grid.cpp](../tests/native_grid.cpp) captured
+  the rendered text in both windows. The Library combined repeated lines
+  and indicated differences between buildings.
+- Consumer. In Waterworks, `python -B test_dam_power.py`,
+  `python -B package_waterworks.py 9100000345` and
+  `./test_dam_modules.ps1` passed. The test checked the installer and Library
+  against the simulation for all ten turbine models, eight control house
+  profiles and three cost presets.
+  An older dam test failed the construction cost check. A later test
+  found a gap in the 20 m dam mesh. After the dam source changed, a
+  separate `cl.exe` build of `dam_test.cpp` passed `dam_test.exe --turbines`
+  and `dam_test.exe --quick`. `dam_crest_test.exe`, `test.exe --quick`
+  and `reservoir_test.exe` also passed.
+- Local installation. Republic MCP and `Get-Process` found no running game.
+  `Copy-Item` installed the Release DLL and updated the profile, manifest and
+  guide of the local test item. `Get-FileHash` confirmed the installed files
+  and unchanged settings for both plugins. The DLL SHA-256 was
+  `645C0E5CFCAA96A718B9567F0F53BDA87CCBFE54D2054BE2E6E61D0BB366AB0C`.
+- In game. Pending in a disposable republic. Check the Bulb and Pelton
+  requirements before construction. Check the text during installation
+  and replacement on a compatible dam.
+
+
+## Module Framework name and thumbnail, 29 December 2026
+
+Module Framework 0.5.2 at `e8abb4c` had local changes. TesmioLoader and the
+Module Library error message now use **Module Framework**. The DLL name,
+INI file, save files, service IDs and CMake API target stay the same.
+The [thumbnail](../artwork/thumbnail/previewimage.png) uses the high voltage,
+water input and conveyor output icons. See the [artwork notes](../artwork/thumbnail/source/prompts.md).
+
+- Offline. `./scripts/verify.ps1` passed all 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed all 50 tests,
+  formatting and static analysis on 49 sources. The build used TesmioLoader
+  API 4 from Vehicle Production Manager `67b64fa` and Vanilla UI Extender
+  `d055c99`. The SDK test checks the loader name and the name in the warning.
+- Debug. `cmake --build build/probe-check --parallel 4 --target mbf_sdk_test`
+  and `ctest --test-dir build/probe-check -R '^mbf_sdk_test$' --output-on-failure`
+  passed.
+- Local checks. With test data, `package-test.ps1`, `storage-test.ps1`
+  and all four modes of `transformer-test.ps1` gave the expected 14 names.
+  `-DefinitionsOnly` accepted the old name and rejected a different building.
+  A pixel comparison confirmed that the buildings, lines and plus sign stayed
+  the same in both images. The 512 × 512 preview uses the 96 × 96 PNG files.
+- Installation pending. `Get-Process` found `SOVIET64` running. The installed
+  DLL and INI file did not change. After the game closes, install the verified
+  Release DLL with SHA-256
+  `EFD836B4156151EAAA6270E6D2ED7753D504DF673E6957FF4F597E09013D7905`.
+- In game. Pending. After installation, check the plugin name in the loader
+  log and open the Module Library in a disposable republic.
+
+## Remove developer probes from Release, 29 December 2026
+
+Private Module Framework 0.5.2 at `e8abb4c` and Waterworks at
+`307dd95` had local changes. The loader log for WRSR 1.2.0.9, TesmioLoader
+0.4.6 and Waterworks 0.14.22-dev showed that the construction probe changed
+the start function at RVA `0x1C1A50`. Waterworks disabled paid dam refits.
+
+Only the Debug plugin can use the [three developer settings](../BUILDING.md#developer-diagnostics).
+Release ignores old values. Modules, the Module Library, package loading,
+construction orders and removal waste still work through their usual settings.
+The public API and save formats did not change.
+
+- Offline. `./scripts/verify.ps1` passed 34 of 34 tests.
+- SDK. `./scripts/verify.ps1 -Preset Release -Full` passed 50 of 50 tests,
+  formatting and static analysis on 49 sources. MSVC reported the existing
+  C4459 warning in `src/plugin.cpp`. The build used TesmioLoader API 4 from
+  Vehicle Production Manager `67b64fa` and Vanilla UI Extender `950f7e6`.
+- Debug. `cmake --preset Debug -B build/probe-check -DBUILD_INTEGRATION=ON -DTESMIO_SDK:PATH=D:/dev/wrsr-vehicle-production-manager/third_party/tesmio`,
+  `cmake --build build/probe-check --parallel 6 --target mbf_sdk_test mbf_native_repair_test mbf_construction_probe_test mbf_waste_probe_test`
+  and `ctest --test-dir build/probe-check --output-on-failure -R '^mbf_(sdk|native_repair|construction_probe|waste_probe)_test$'`
+  passed all four checks.
+- Final check. After the move of the nearby bin check to the probe,
+  `clang-format --dry-run --Werror src/waste_bins.hpp src/native_waste_probe.cpp src/native_waste.cpp`,
+  `cmake --build --preset Release --parallel 5` and
+  `ctest --preset Release --output-junit build/Release/tests.xml` passed.
+  All 50 Release tests and the four Debug checks passed again.
+- Installation. Republic MCP and `Get-Process` found no game. `Copy-Item`
+  installed the private Release DLL. `Get-FileHash` confirmed SHA-256
+  `599CC4CCCFED29A41B9484B9D51B1670040EBF0FDF2ADF626171BA12428A9FB4`.
+  Only the two obsolete diagnostic settings and their comments were removed
+  from the installed INI. All other bytes matched.
+- Local tests. A temporary mock host loaded the installed DLL with string
+  and integer configuration functions. It read no developer settings and
+  registered no test equipment. A separate Waterworks test used game file
+  data and five simulated framework hooks. Startup, free and paid orders,
+  delivery, both currencies and repair dispatch passed.
+- In game. Pending. In a disposable republic, check for
+  `Waterworks refit orders ready.` and complete a paid refit. Check module
+  installation and removal. No game session or Workshop upload ran.
+
+## Vanilla UI Extender headers, 29 December 2026
+
+Module Framework `7c6d7d0` and Heating Rework `0d1a2e0` had local
+changes. Vanilla UI Extender `452f9fc` moved the public headers to `include/`.
+The API did not change. CMake accepts both the old and new paths.
+
+- Offline. The checkout moved to `wrsr-module-framework` during verification.
+  In the new folder, `mbf_profiles_test` failed once. A repeat of
+  `./scripts/verify.ps1` passed all 34 tests.
+- SDK. `cmake --preset Release -B build/vue-include-140b24b` with
+  `BUILD_INTEGRATION=ON` and `TESMIO_SDK` found the headers with the default
+  and the old `VUE_SDK`. `cmake --build` and `ctest --test-dir` passed for
+  `mbf_sdk_test`, `mbf_native_actions_test` and `mbf_native_grid_test`.
+- No game session ran for this change.
+
 ## Repository name, 29 December 2026
 
 Use `wrsr-module-framework` for the checkout and the vcpkg package.
@@ -29,7 +896,7 @@ with local changes to the checkout name and UI header location.
 
 ## Workshop folders, save names and ZIP warning, 29 December 2026
 
-Private Modular Building Framework 0.5.2 at `b920e02` and Heating Rework
+Private Module Framework 0.5.2 at `b920e02` and Heating Rework
 0.36.2 at `0d1a2e0`. Both checkouts had local changes. The main framework
 API stays at 2. The save formats and the save identity extension are unchanged.
 
@@ -151,7 +1018,7 @@ paths in use at the time of each test.
 
 ## Building identity and save checks, 28 December 2026
 
-Private Modular Building Framework 0.5.1 on `b920e02` with local changes.
+Private Module Framework 0.5.1 on `b920e02` with local changes.
 The public API stays at version 2. The save service and its identity
 extension stay at version 1. The native save format is unchanged.
 
@@ -216,7 +1083,7 @@ extension stay at version 1. The native save format is unchanged.
 
 ## Save compatibility, 28 December 2026
 
-Private Modular Building Framework 0.5.0 on `b920e02` with local changes.
+Private Module Framework 0.5.0 on `b920e02` with local changes.
 The build used Vanilla UI Extender headers at `b700efc` and TesmioLoader API
 4 from Vehicle Production Manager at `67b64fa`. The original `mbf.save`
 version 1 table remains the first part of the [extended service](save-events.md).
@@ -261,7 +1128,7 @@ The framework API stays at version 2.
 
 ## Turbine installation costs, 28 December 2026
 
-Private changes on Modular Framework 0.4.1 at `484e811` and Waterworks
+Private changes on Module Framework 0.4.1 at `484e811` and Waterworks
 0.14.8-dev at `b3d08d0`. Both checkouts included local changes. The
 [slot service](profiles.md) now accepts version 3. Versions 1 and 2
 keep their original rates. No save format change is necessary.
@@ -296,7 +1163,7 @@ separate preset for each plan.
 
 ## Module Library button and pointer, 28 December 2026
 
-Private changes on Modular Framework 0.4.0 at `484e811`. Heating Rework
+Private changes on Module Framework 0.4.0 at `484e811`. Heating Rework
 at `0d1a2e0` and Vanilla UI Extender at `6c55b3e` also had local changes.
 The public API, save format and player settings did not change.
 
@@ -360,7 +1227,7 @@ its own pointer, the overlay draws no pointer.
 
 ## Installer selection and quantity, 27 December 2026
 
-Private local changes on Modular Framework 0.4.0 at `484e811`.
+Private local changes on Module Framework 0.4.0 at `484e811`.
 The [installer](building-modules.md#install-a-module) keeps the last accepted
 module ID for each category until the game stops. It opens at that row.
 Each new selection starts with one module. **Max** uses the selected slot
@@ -446,7 +1313,7 @@ order and a running autosave still need the owner checks in the service guide.
 
 ## Local power storage study, 27 December 2026
 
-Modular Framework 0.4.0 at `484e811` had local changes. I also read
+Module Framework 0.4.0 at `484e811` had local changes. I also read
 the Waterworks study at `98f47ee` and the Heating Rework meter code at
 `6c2052e`. No public interface, save format or game plugin changed.
 
@@ -475,7 +1342,7 @@ with energy in its buffer.
 
 ## Control house connections after a map generator rebuild, 27 December 2026
 
-Modular Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
+Module Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
 local changes. The public interface and save format did not change.
 
 The player saw “Connections unavailable” on a medium dam control house.
@@ -513,7 +1380,7 @@ locations of the function and the saved pointer.
 
 ## Waterworks control house connections, 27 December 2026
 
-Modular Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
+Module Framework 0.4.0 at `484e811` and Waterworks at `93ef0f0` had
 local changes. The public interface and save format did not change.
 
 The loader log showed `MBF transformer test rejected import 8B1060`.
@@ -550,7 +1417,7 @@ forwarding call or saved engine address.
 
 ## Review corrections, 26 December 2026
 
-Modular Framework 0.4.0 at `484e811` had local changes. The public C interface
+Module Framework 0.4.0 at `484e811` had local changes. The public C interface
 and save format did not change. The numbers refer to the [review](review-2026-12-26.md).
 
 | Findings | Correction | Regression tests |
@@ -602,7 +1469,7 @@ and save format did not change. The numbers refer to the [review](review-2026-12
 
 ## Code review, 26 December 2026
 
-Modular Framework 0.4.0 at `484e811` had local changes. The
+Module Framework 0.4.0 at `484e811` had local changes. The
 [review](review-2026-12-26.md) records eight findings and one open rule
 for cancellation. Correct inventory links and protect the port list first.
 
@@ -617,7 +1484,7 @@ for cancellation. Correct inventory links and protect the port list first.
 
 ## Module group spacing, 26 December 2026
 
-- Modular Framework 0.4.0 at `484e811` and Dynamic Rivers at `414f7e0` had local changes.
+- Module Framework 0.4.0 at `484e811` and Dynamic Rivers at `414f7e0` had local changes.
   Only the framework changed for this fix. The turbine and connection groups now share space
   for a tooltip or dialog. The window shows the building queue once. For four turbine slots,
   the transformer heading starts 98 layout units below the turbine heading. It was 196.
@@ -637,7 +1504,7 @@ for cancellation. Correct inventory links and protect the port list first.
 
 ## Module size at each dam, 26 December 2026
 
-- Modular Framework 0.4.0 at `484e811` and Dynamic Rivers 0.13.75-dev at `414f7e0` both had local changes.
+- Module Framework 0.4.0 at `484e811` and Dynamic Rivers 0.13.75-dev at `414f7e0` both had local changes.
   Version 2 of the [capacity service](../include/mbf/capacity.h) checks each module at the selected site.
   The framework still accepts version 1 for providers that specify only the slot count.
   Dynamic Rivers supplies only version 2. Install both DLLs together.
@@ -654,7 +1521,7 @@ for cancellation. Correct inventory links and protect the port list first.
 - Installation. Republic `list_game_processes` and `Get-Process -Name SOVIET64` confirmed that the game had closed.
   `Copy-Item` installed both DLLs in the local loader folder. The settings did not change.
   `Get-FileHash` confirmed SHA-256 `16AE18319722AA8896CC7F21C6F0550C683626768809116D6B0153A51D6003F4`
-  for Modular Framework and `C16999526893B5FFCC1431E465FDDD2E73AE10802CEE21168260CD4C988B44E1` for Dynamic Rivers.
+  for Module Framework and `C16999526893B5FFCC1431E465FDDD2E73AE10802CEE21168260CD4C988B44E1` for Dynamic Rivers.
 - In-game checks are pending. In a disposable republic, check the installation and replacement lists
   for small and large bays. Replace a turbine of the wrong size and check **Start turbines**.
 
@@ -3073,7 +3940,7 @@ module. Add a boiler and check again. Save and reload. Check two open windows in
 ## Native building section registration
 
 Vanilla UI Extender 1.6.0 (583a7ec) owns the building window layout hook and scroll boundary.
-Modular Framework (0c025b7 with local changes) registers mbf.modules. The framework supplies the
+Module Framework (0c025b7 with local changes) registers mbf.modules. The framework supplies the
 visibility rule, grid, popups and text. Its service and save format stay the same.
 
 Ran ./scripts/verify.ps1 (21/21) and ./scripts/verify.ps1 -Full -Preset Release (23/23).

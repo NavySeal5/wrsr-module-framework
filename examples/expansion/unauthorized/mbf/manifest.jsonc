@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "id": "unauthorized",
+  "version": "1.0.0",
+  "requires": [{"id": "industry"}],
+  "definitions": ["equipment.jsonc"],
+  "buildings": ["buildings.jsonc"]
+}

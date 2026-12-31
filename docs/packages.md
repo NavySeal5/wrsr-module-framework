@@ -2,7 +2,7 @@
 
 See [power connection definitions](transformer-ports.md#define-power-connections) for the building file and the `mbf_validate --building` command.
 
-Build the validator with `./scripts/verify.ps1`. The console program runs without the game, loader or a dependent plugin. It only reads the files you supply and the definition files that a manifest names. It does not install or activate anything. The game loads packages with the [package scan](package-scan.md), which is off by default.
+Build the validator with `./scripts/verify.ps1`. The console program runs without the game, loader or a dependent plugin. It only reads the files you supply and the definition files that a manifest names. It does not install or activate anything. The framework runs the [package scan](package-scan.md) automatically at startup.
 
 From the framework root, run one of these commands.
 
@@ -41,5 +41,9 @@ A missing or incompatible required package prevents validation. A missing or inc
 ## Scope
 
 Use local files in a stable directory. The Windows validator rejects reparse points, alternate streams and network drives. It limits each file to 4 MiB. It does not monitor file changes during a run. Keep executable content separate from declarative files.
+
+Use `mbf_validate --scan GAME_DIRECTORY manifest.jsonc [...]` to check the package set against installed designs. Supply the directory that contains `SOVIET64.exe`. The tool reads the base game, DLC and configured local and Workshop sources. It lists matching designs, categories, modules, permission errors and effect warnings. It does not start the game or run DLL code.
+
+Use `mbf_validate --design ASSET INI [--source vanilla|workshop|dlc] manifest.jsonc [...]` to check a single design. The default source is vanilla. The tool reads the adjacent `.bbox` file if present. It applies the package dependency order and the same category rules as the framework. The output gives each selector, its location and the match on the final design. For a mismatch, check the reported field, rule, alternatives, exclusions or range. A match does not grant permission to add slots. A rejected contribution causes an error. A design without a match is valid. The tool cannot load a DLL selector or a live layout. See the [extension example](../examples/expansion).
 
 This version checks the manifest, dependency graph, equipment namespaces, duplicate IDs, supported equipment fields and building slot profiles. External property providers, asset existence, native building types, game state and translations remain unverified. The validator does not search Workshop folders. The [package scan](package-scan.md) does this at game start. To check the schemas independently, run `./tests/manifest_schema.ps1` and `./tests/equipment_schema.ps1` with PowerShell that supports `Test-Json -Options`.

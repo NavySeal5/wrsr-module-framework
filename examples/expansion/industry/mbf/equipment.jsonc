@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "equipment": [{
+    "id": "industry:drive",
+    "category": "industry:motor",
+    "slots": 1,
+    "name": "Steel plant drive"
+  }]
+}

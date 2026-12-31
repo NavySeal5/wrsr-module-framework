@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "industry",
+  "version": "1.0.0",
+  "definitions": ["equipment.jsonc"],
+  "buildings": ["buildings.jsonc"]
+}

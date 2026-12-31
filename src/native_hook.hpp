@@ -9,20 +9,7 @@
 #endif
 #include <windows.h>
 namespace mbf::native {
-template <size_t N>
-bool install_chain(const TsmHost* host, unsigned rva, const unsigned char (&original)[N], void* detour,
-                   void** previous, const char* name) {
-    if (rva > host->exeSize || N > host->exeSize - rva || !host->installInlineHook)
-        return false;
-    auto* entry = host->exeBase + rva;
-    unsigned char expected[N]{};
-    std::memcpy(expected, entry, N);
-    const auto stolen = chain_size(expected, original);
-    if (!stolen)
-        return false;
-    void* target = entry;
-    if (stolen == 14)
-        std::memcpy(&target, expected + 6, sizeof(target));
+inline bool check_chain_target(const TsmHost* host, void* target, unsigned rva, const char* name) {
     HMODULE module{};
     MEMORY_BASIC_INFORMATION info{};
     char path[MAX_PATH]{};
@@ -32,9 +19,32 @@ bool install_chain(const TsmHost* host, unsigned rva, const unsigned char (&orig
         !VirtualQuery(target, &info, sizeof(info)) || info.Type != MEM_IMAGE ||
         !(info.Protect &
           (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) ||
-        !GetModuleFileNameA(module, path, MAX_PATH))
+        !GetModuleFileNameA(module, path, MAX_PATH)) {
+        host->log("ModularFramework %s invalid hook target %p at RVA %X", name, target, rva);
         return false;
+    }
     host->log("ModularFramework %s chain %s at %p", name, path, target);
-    return host->installInlineHook(entry, detour, previous, expected, stolen, name) != 0;
+    return true;
+}
+template <size_t N>
+bool install_chain(const TsmHost* host, unsigned rva, const unsigned char (&original)[N], void* detour,
+                   void** previous, const char* name) {
+    if (!host || !host->exeBase || !host->log || rva > host->exeSize || N > host->exeSize - rva ||
+        !host->installInlineHook)
+        return false;
+    auto* entry = host->exeBase + rva;
+    unsigned char expected[N]{};
+    std::memcpy(expected, entry, N);
+    const auto chain = inspect_chain(expected, original);
+    if (!chain.length) {
+        host->log("ModularFramework %s unexpected instructions at RVA %X", name, rva);
+        return false;
+    }
+    void* target = entry;
+    if (chain.redirected)
+        std::memcpy(&target, expected + 6, sizeof(target));
+    if (!check_chain_target(host, target, rva, name))
+        return false;
+    return host->installInlineHook(entry, detour, previous, expected, chain.length, name) != 0;
 }
 } // namespace mbf::native

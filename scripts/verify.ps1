@@ -30,6 +30,7 @@ if (!$VisualStudio -or !(Test-Path -LiteralPath "$VisualStudio/Common7/Tools/Mic
 }
 $argsForConfigure = @('--preset', $Preset, '-DBUILD_TESTING=ON', '-DBUILD_INTEGRATION=OFF')
 if ($Full) {
+    if (!$Sdk -and (Test-Path "$root/third_party/tesmio/tesmio_api.h")) { $Sdk = "$root/third_party/tesmio" }
     if (!$Sdk) { $Sdk = Join-Path $parent 'wrsr-vehicle-production-manager/third_party/tesmio' }
     if (!(Test-Path -LiteralPath "$Sdk/tesmio_api.h")) { throw "Expected API 4 header in $Sdk. Supply -Sdk." }
     $argsForConfigure[-1] = '-DBUILD_INTEGRATION=ON'
@@ -46,9 +47,17 @@ $env:VCPKG_DISABLE_METRICS = '1'
 foreach ($name in 'cl.exe','cmake','ctest','ninja','git') {
     if (!(Get-Command $name -ErrorAction SilentlyContinue)) { throw "Missing $name. Check BUILDING.md." }
 }
+# The compiler, CTest fixtures and verification record share the preset directory.
+$out = Join-Path $root "build/$Preset"
+[IO.Directory]::CreateDirectory($out) | Out-Null
+$lockPath = Join-Path $out 'verify.lock'
+try {
+    $buildLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+} catch [IO.IOException] {
+    throw "Cannot lock $lockPath. Check for another $Preset verification. $_"
+}
 Push-Location $root
 try {
-    $out = Join-Path $root "build/$Preset"
     if (Test-Path -LiteralPath "$out/verified.json") { Remove-Item -LiteralPath "$out/verified.json" }
     cmake @argsForConfigure
     if ($LASTEXITCODE) { throw 'Configuration failed.' }
@@ -72,8 +81,21 @@ try {
             $sources = Get-ChildItem src -Recurse -Filter *.cpp |
                 Where-Object { $_.FullName -in $compiled }
             if (!$sources) { throw 'No compiled project sources for clang-tidy.' }
-            & $tidy.Source -p $out @($sources.FullName)
-            if ($LASTEXITCODE) { throw 'Static analysis failed.' }
+            # Keep analysis independent for each source. LLVM 16 can exhaust
+            # resources or stop before it reports diagnostics for later files.
+            $analysis = Join-Path $out 'analysis'
+            New-Item -ItemType Directory -Force -Path $analysis | Out-Null
+            $tidyPath = $tidy.Source
+            $errors = @($sources | ForEach-Object -Parallel {
+                $file = $_.FullName
+                $log = Join-Path $using:analysis ($_.Name + '.log')
+                & $using:tidyPath -p $using:out $file *> $log
+                if ($LASTEXITCODE) { $log }
+            } -ThrottleLimit 4)
+            if ($errors.Count) {
+                foreach ($log in $errors) { Get-Content -LiteralPath $log }
+                throw "Static analysis failed. See $analysis."
+            }
         } elseif ($Analyze) {
             throw 'Install clang-format and clang-tidy to run -Analyze.'
         } else {
@@ -93,7 +115,11 @@ try {
         integration = $Full.IsPresent
         baseline = (Get-Content -Raw vcpkg.json | ConvertFrom-Json).'builtin-baseline'
     }
+    if ($Full) {
+        $report.dllSha256 = (Get-FileHash -LiteralPath "$out/ModularFramework.dll").Hash
+    }
     $report | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$out/verified.json"
 } finally {
+    $buildLock.Dispose()
     Pop-Location
 }

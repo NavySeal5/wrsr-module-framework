@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
-namespace mbf::transformer {
+namespace mbf::ports {
 struct Point {
     float x, y, z;
     bool operator==(const Point&) const = default;
@@ -48,4 +48,4 @@ Building read_building(std::string_view file, std::string_view text);
 // negated. The order and the IDs do not change.
 Building mirrored(Building building);
 bool workshop_asset(std::string_view asset) noexcept;
-} // namespace mbf::transformer
+} // namespace mbf::ports

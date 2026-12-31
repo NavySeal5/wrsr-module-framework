@@ -42,6 +42,48 @@ static inline const MbfGridApi* mbfGrid(const MbfApi* api) {
                ? g
                : 0;
 }
+/* Simulation thread only. Call after the specialist simulation has populated
+ * the handle. Use the same generation as reset(). Keep both arrays distinct,
+ * with count entries in registration order. A grid can lack an inventory
+ * before the first link. The inventory must exist after a successful link.
+ * Both the building and grid services are required. If either is missing,
+ * return MBF_NOT_FOUND. Close the handle on any failure, including
+ * failure of the final read. Closing a handle releases its link. */
+typedef struct MbfInventorySite {
+    const char* asset;
+    uint32_t generation;
+    double x;
+    double z;
+} MbfInventorySite;
+
+static inline uint32_t mbfBindSite(const MbfApi* api, const MbfInventorySite* site, uint64_t handle,
+                                   uint32_t count, const uint32_t* expected, uint32_t allowMissing,
+                                   uint32_t* scratch) {
+    if (!mbfApiCompatible(api) || !site || !site->asset || !site->asset[0] || !site->generation || !handle ||
+        !count || !expected || !scratch || scratch == expected || allowMissing > 1)
+        return MBF_INVALID;
+    const MbfBuildingApi* buildings = mbfBuildings(api);
+    const MbfGridApi* grid = mbfGrid(api);
+    if (!buildings || !grid)
+        return MBF_NOT_FOUND;
+    for (uint32_t linked = 0; linked < 2; ++linked) {
+        if (linked) {
+            const uint32_t status = buildings->link(site->asset, site->generation, site->x, site->z, handle);
+            if (status != MBF_OK)
+                return status;
+        }
+        const uint32_t status = grid->counts(site->asset, site->x, site->z, scratch, count);
+        if (!linked && allowMissing && status == MBF_NOT_FOUND)
+            continue;
+        if (status != MBF_OK)
+            return status;
+        for (uint32_t i = 0; i < count; ++i)
+            if (expected[i] != scratch[i])
+                return MBF_STALE;
+    }
+    return MBF_OK;
+}
+
 /* Optional tail on grid v1. One entry per part in the same order.
  * Printable ASCII, up to 28 bytes per cost/effect line and dependency name.
  * A non-null category requires an installed item in that group at installation.
@@ -122,5 +164,22 @@ static inline const MbfReplacementApi* mbfReplacement(const MbfApi* api) {
         return 0;
     const MbfReplacementApi* ext = (const MbfReplacementApi*)p;
     return ext->replacementVersion == MBF_REPLACEMENT_VERSION && ext->configureReplacement ? ext : 0;
+}
+
+/* Register once after equipment registration, before configuring the grid.
+ * A per-module player setting overrides this default. Explicit bills still win.
+ * The text is copied. A second registration of the same value is harmless. */
+#define MBF_RECIPE_DEFAULTS_VERSION 1u
+typedef struct MbfRecipeDefaultsApi {
+    MbfReplacementApi replacement;
+    uint32_t defaultsVersion;
+    uint32_t (*setDefault)(const char* equipmentId, const char* recipe);
+} MbfRecipeDefaultsApi;
+static inline const MbfRecipeDefaultsApi* mbfRecipeDefaults(const MbfApi* api) {
+    const MbfGridApi* grid = mbfGrid(api);
+    if (!grid || grid->structSize < sizeof(MbfRecipeDefaultsApi))
+        return 0;
+    const MbfRecipeDefaultsApi* ext = (const MbfRecipeDefaultsApi*)grid;
+    return ext->defaultsVersion == MBF_RECIPE_DEFAULTS_VERSION && ext->setDefault ? ext : 0;
 }
 #endif

@@ -1,12 +1,15 @@
 #pragma once
 #include "install_recipe.hpp"
 #include "inventory.hpp"
+#include "recipe_effects.hpp"
+#include "save_codec.hpp"
 #include <array>
 #include <limits>
 #include <mbf/capacity.h>
 #include <mbf/grid.h>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace mbf::grid {
 // Internal type of a profile that takes the native type at its first use. Never saved.
@@ -14,8 +17,16 @@ inline constexpr uint32_t anyType = std::numeric_limits<uint32_t>::max();
 // The game reports a type that differs from the type of the profile. One call for each asset.
 using ReportType = void (*)(const char* asset, uint32_t profile, uint32_t game) noexcept;
 void set_type_report(ReportType);
+void update_providers(double date) noexcept;
 // Exact name. The duplicate check of packages uses it. Other functions also serve a mirrored asset.
 [[nodiscard]] bool has_profile(std::string_view asset);
+// Startup only. An existing grid owns its categories. Contributions append distinct groups.
+struct ExtensionBase {
+    uint32_t type{};
+    std::map<std::string, unsigned> categories;
+    Names equipment;
+};
+[[nodiscard]] std::optional<ExtensionBase> extension_base(std::string_view asset);
 // anyType if the asset has no profile or no type yet.
 [[nodiscard]] uint32_t bound_type(std::string_view asset);
 struct Site {
@@ -23,6 +34,9 @@ struct Site {
     float x{}, z{};
     auto operator<=>(const Site&) const = default;
 };
+bool has_initial_modules(std::string_view asset, uint32_t type);
+void init_provider_site(const Site&, uint32_t type, std::string_view anchor);
+using RequirementNotes = std::vector<std::wstring>;
 struct Part {
     std::string id;
     std::wstring name, details;
@@ -32,12 +46,16 @@ struct Part {
     std::wstring dependency{L"Free slot"};
     std::string requiredCategory;
     std::wstring reason;
+    std::vector<std::wstring> effectSummary;
+    std::string packageWaste;
     std::string removalWaste;
     Recipe recipe;
-    std::vector<std::wstring> requirements;
+    std::vector<std::wstring> requirements; // Materials and workdays for the cost table.
+    RequirementNotes requirementNotes;      // Display text from the module profile.
     // A saved module that cannot be active. It has no effect and the player can only remove it.
     bool placeholder{};
     unsigned slots{1};
+    bool fixedBill{};
 };
 // A read-only description of one module. Each building can supply a different bill and effects.
 struct LibraryUse {
@@ -72,7 +90,18 @@ struct Group {
     std::vector<Cell> cells;
     std::string category;
 };
-enum class Block { none, waiting, unavailable, snapshot, file, building };
+enum class Block {
+    none,
+    waiting,
+    unavailable,
+    snapshot,
+    file,
+    building,
+    timeout,
+    recovery,
+    format,
+    interrupted
+};
 // One order in the queue of a building. Both order stores use it.
 struct Queued {
     // The first cell of the order in this view. -1 if this view has no such cell.
@@ -96,13 +125,14 @@ struct View {
     std::vector<Group> groups;
     bool blocked{}, pending{};
     Block reason{};
-    bool power{};
+    bool connection{};
     std::vector<std::wstring> spotStatus;
     // All orders of the building, in queue order.
     std::vector<Queued> queue;
 };
 using ReadRecipe = std::string (*)(const char*);
 void set_recipe_reader(ReadRecipe);
+bool has_recipe_default(const char* id);
 // Requests the materials of the recipe setting of a module before its profile is registered. Without a
 // recipe reader, the registration does it later.
 void request_setting(const std::string& id) noexcept;
@@ -131,8 +161,27 @@ struct Installation {
         bool operator==(const SavedSlot&) const = default;
     };
     std::optional<SavedSlot> unavailable{};
+    // Service uses the native order lifecycle but never occupies or replaces a slot.
+    std::string service{};
+    float serviceWear{};
     bool operator==(const Installation&) const = default;
 };
+struct ServiceRow {
+    std::string category;
+    std::wstring name;
+    double wear{};
+    Recipe cost;
+    bool busy{}, ordered{};
+    uint64_t cancel{};
+};
+using ServiceDays = unsigned (*)(const char*);
+void set_service_days(ServiceDays);
+std::vector<ServiceRow> maintenance(const Site&, uint32_t type, std::string_view anchor,
+                                    std::optional<double> date = {});
+bool order_service(const Site&, uint32_t type, std::string_view anchor, const ServiceRow&);
+bool servicing(const Site&);
+bool supports_profile(std::string_view);
+bool service_due(float wear, bool enabled, float threshold);
 // A started order is always first.
 inline bool before(const Installation& a, const Installation& b) {
     const bool first = a.phase != InstallPhase::queued, second = b.phase != InstallPhase::queued;
@@ -153,14 +202,18 @@ uint32_t bind_wear(std::string_view id, double share, WearSource source = WearSo
 // Ratios to the native values for one building.
 struct Production {
     double amount = 1, electricity = 1;
+    std::shared_ptr<const mbf::RecipeEffects> recipe{};
+    double waste = 1, air = 1;
 };
 // Registration of a package profile. `baseProduction` is from 0 to 1. A plugin profile has 1.
 // `bills` can be null.
 uint32_t configure_package(const MbfBuildingProfile* spec, const MbfGridPart* parts, uint32_t count,
                            const MbfInstallation* info, const MbfConstructionBill* bills,
                            double baseProduction, MbfCapacityQuery capacity = nullptr,
-                           MbfEquipmentFit accepts = nullptr,
-                           MbfCostPermille costPermille = nullptr) noexcept;
+                           MbfEquipmentFit accepts = nullptr, MbfCostPermille costPermille = nullptr,
+                           std::span<const RequirementNotes> notes = {},
+                           const std::map<std::string, Names>& extensions = {}, bool extend = false,
+                           std::span<const MbfReplacementBill> swaps = {}) noexcept;
 // Empty keeps the native behaviour. Does not create a store.
 // While the module data is blocked, a base other than 1 gives the base.
 std::optional<Production> production(const Site&, uint32_t type, std::string_view anchor) noexcept;
@@ -197,7 +250,7 @@ using Deposit = bool (*)(const Site&, uint32_t, std::string_view, const Part&) n
 using PrepareRemoval = void (*)(Part&);
 // True only if the game has no waste management.
 using WasteOff = bool (*)() noexcept;
-// 'check' has the same result as 'callback', but it does not change the bin.
+// 'check' validates the request without submitting waste to the game.
 // 'wasteOff' lets a removal that cannot call 'callback' succeed.
 void set_deposit(Deposit callback, PrepareRemoval prepare = nullptr, Deposit check = nullptr,
                  WasteOff wasteOff = nullptr);
@@ -213,19 +266,32 @@ bool continue_installations();
 bool replace(const View& view, unsigned index, std::string_view id);
 // The properties are the conditions of the linked inventory. Each call replaces the stored copy.
 uint32_t link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties = {});
-void sync(uint64_t handle, const Inventory& actual, const Properties& properties = {}) noexcept;
+void ready();
+void check_lifetimes();
+bool sync(uint64_t handle, const Inventory& actual, const Properties& properties = {}) noexcept;
 void set_properties(uint64_t handle, const Properties& properties) noexcept;
 void unlink(uint64_t handle) noexcept;
 using Anchors = std::map<Site, std::string>;
 // Anchor and site of all other complete buildings. Their saved modules stay inactive.
 using Others = std::map<std::string, Site>;
 std::string capture(const Anchors& live, const Others& others = {},
-                    const std::map<std::string, std::string>& saved = {});
-void restore(std::string_view payload, const Anchors& live, const Others& others = {},
-             const std::map<std::string, std::string>& remap = {});
-// Saved data that is not active. The owner list has the namespaces of unregistered modules.
+                    const std::map<std::string, std::string>& saved = {},
+                    save::GridImage* sections = nullptr);
+// Returns the number of inventories without a verified building. Keep their source file intact.
+size_t restore(std::string_view payload, const Anchors& live, const Others& others = {},
+               const std::map<std::string, std::string>& remap = {},
+               const std::set<std::string>& unmatched = {}, const save::GridImage* sections = nullptr);
+void validate_sections(const save::GridImage& image);
+void read_only();
+inline constexpr size_t maximum_orders = 100'000;
+constexpr bool room_for_orders(size_t used, size_t extra) {
+    return used <= maximum_orders && extra <= maximum_orders - used;
+}
+// The owner list contains the namespaces of unregistered modules.
 struct Inactive {
-    size_t modules{}, buildings{}, orders{};
+    size_t modules{}, buildings{}, orders{}, outside{}, missing{}, incompatible{}, droppedOrders{},
+        reactivated{};
+    bool historyInvalid{};
     std::string owners;
 };
 Inactive inactive();
@@ -233,6 +299,7 @@ Inactive inactive();
 void clear(Block reason = Block::none);
 // False while the saved inventory waits or is blocked.
 bool usable();
+bool update_failed();
 // Count queries have a site but no live anchor. Reject a retired instance.
 void set_anchor_check(bool (*current)(std::string_view));
 bool supports(std::string_view asset, uint32_t type);

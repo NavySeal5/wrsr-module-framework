@@ -1,20 +1,21 @@
 # Small heating plant UI test
 
-Use a disposable republic. This private build adds a read-only test to the end of the shared layout.
+This page records an earlier read-only test at the end of the shared layout.
+For the current build, use the [Modules and Library checks](building-modules.md#owner-test-in-a-disposable-republic).
 It does not read the Heating Rework inventory, change equipment or write save data.
 
 ## Installation and removal
 
 With the game closed, copy build/Release/ModularFramework.dll to the game's tesmioloader/plugins folder.
 Keep the existing ModularFramework.ini. For a new installation, use the INI in the build folder.
-The default for ModulesProbe is 1. To disable only the test, put ModulesProbe=0 under [ModularFramework] and restart.
+Enable Vanilla UI Extender in the launcher. Restart the game.
 To remove the hook, [rebuild and verify the DLL](../BUILDING.md#commands) from a compatible revision without the hook.
 Close the game and replace only the DLL.
 Do not remove the service while a dependent mod needs it.
 
 ## Owner checks
 
-1. Start the game. Check tesmioloader/tesmioloader.log for the active DLL path, ModulesProbe=1 and
+1. Start the game. Check tesmioloader/tesmioloader.log for the active DLL path and
    "ModularFramework UI installed". If the log says "UI disabled", record the reason.
 2. Open a completed small heating plant. Scroll to the bottom of the shared sections.
    Look for a plus button and Modules. Check for "UI heating_plant_small drawn" in the log.

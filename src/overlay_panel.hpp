@@ -9,8 +9,8 @@ std::wstring building_name(std::string_view key);
 void load_font();
 bool pointer_in_window();
 void draw_pointer(bool covered, bool systemHidden);
-// Draw a passive notice on the first focused frame after a ZIP save.
-bool draw_zip_warning(uint64_t now);
+bool draw_inventory_notices(uint64_t now);
+bool acknowledge_inventory_notice(float x, float y) noexcept;
 
 // Input refresh and display can run on different threads.
 class PanelMouse {
@@ -53,6 +53,7 @@ class Panel {
     void identity(const std::wstring& name, const std::wstring& subtitle, const grid::Part*) const;
     void costs(const grid::Part&) const;
     void effect(const std::wstring& line) const;
+    void effects(const grid::Part&) const;
     bool row(int index, bool selected, const std::wstring& name, const grid::Part* part,
              const std::wstring& count, bool installer = false) const;
     bool button(const char* name, float x, float y, float w, bool enabled = true, bool primary = false) const;

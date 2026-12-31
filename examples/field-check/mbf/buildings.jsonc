@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "selectors": {
+    "fieldcheck:mine": {
+      "type": "mine_coal",
+      "source": ["vanilla", "dlc"],
+      "produces": "rawcoal",
+      "hasProperty": "mbf:worker_slots"
+    }
+  },
+  "profiles": [
+    {
+      "selector": "fieldcheck:mine",
+      "groups": [
+        {
+          "category": "fieldcheck:parts",
+          "label": "Field tests",
+          "capacity": 1,
+          "shared": true,
+          "allowExtensions": [
+            "fieldextra"
+          ]
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "fieldcheck:crew",
+          "details": "Double the job limit. Check actual arrivals."
+        },
+        {
+          "equipment": "fieldcheck:ore",
+          "details": "Increase raw coal per unit of work."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "type": ["water_treatment", "sewage_treatment"],
+        "source": ["vanilla", "dlc"],
+        "consumes": "chemicals"
+      },
+      "groups": [
+        {
+          "category": "fieldcheck:parts",
+          "label": "Field tests",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "fieldcheck:crew",
+          "details": "Double the job limit. Check actual arrivals."
+        },
+        {
+          "equipment": "fieldcheck:filters",
+          "details": "Keep water flow and quality constant."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "type": "powerplant", "consumes": "coal",
+        "source": ["vanilla", "dlc"]
+      },
+      "groups": [
+        {
+          "category": "fieldcheck:parts",
+          "label": "Field tests",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "fieldcheck:crew",
+          "details": "Double the job limit. Check actual arrivals."
+        },
+        {
+          "equipment": "fieldcheck:coal",
+          "details": "Compare coal use at equal power output."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "type": "mine_iron",
+        "source": ["vanilla", "dlc"],
+        "hasProperty": "mbf:pollution_production"
+      },
+      "groups": [
+        {
+          "category": "fieldcheck:parts",
+          "label": "Field tests",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "fieldcheck:air",
+          "details": "Compare new emissions at equal output."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "anyOf": [
+          {"type": "school", "source": ["vanilla", "dlc"]},
+          {"type": "living", "source": ["vanilla", "dlc"], "hasProperty": "mbf:living_quality", "residentCapacity": {"min": 1}}
+        ],
+        "hasProperty": "mbf:waste_production"
+      },
+      "groups": [
+        {
+          "category": "fieldcheck:parts",
+          "label": "Field tests",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "fieldcheck:waste",
+          "details": "Compare new waste at equal occupancy."
+        },
+        {
+          "equipment": "fieldcheck:zero",
+          "details": "Existing waste must stay in the bin."
+        }
+      ]
+    }
+  ]
+}

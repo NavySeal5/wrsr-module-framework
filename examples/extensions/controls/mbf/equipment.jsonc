@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "controls:regulator",
+      "category": "controls:control",
+      "slots": 1,
+      "name": "Plant controller"
+    }
+  ]
+}

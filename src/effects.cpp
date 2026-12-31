@@ -1,11 +1,14 @@
 #include "effects.hpp"
 #include "building_modules.hpp"
+#include "builtin_properties.hpp"
 #include "definitions.hpp"
 #include "equipment.hpp"
 #include "equipment_panel.hpp"
 #include "grid.hpp"
 #include "identifier.hpp"
+#include "inventory_events.hpp"
 #include "inventory_service.hpp"
+#include "native_effects.hpp"
 #include "production.hpp"
 #include <algorithm>
 #include <cmath>
@@ -21,22 +24,13 @@ struct Spec {
     double base;
 };
 auto& specs() {
-    static std::map<std::string, Spec, std::less<>> registry{
-        {rate_property,
-         {{"mbf",
-           rate_property,
-           {{"mbf:flat", Stacking::flat},
-            {"mbf:additive", Stacking::additive_percentage},
-            {"mbf:multiplicative", Stacking::multiplicative_percentage},
-            {"mbf:strongest", Stacking::strongest},
-            {"mbf:diminishing", Stacking::diminishing},
-            {"mbf:minimum", Stacking::minimum},
-            {"mbf:maximum", Stacking::maximum},
-            {"mbf:override", Stacking::override_value}},
-           0,
-           {}},
-          "ratio",
-          1}}};
+    static const auto defaults = [] {
+        std::map<std::string, Spec, std::less<>> result;
+        for (const auto& property : builtin_properties())
+            result.emplace(property.id, Spec{builtin_rule(property), property.unit, property.default_base});
+        return result;
+    };
+    static auto registry = defaults();
     return registry;
 }
 std::vector<Modifier>& modifiers() {
@@ -104,8 +98,8 @@ std::vector<Modifier> collect(const Catalog& catalog) {
     std::vector<Modifier> all;
     for (const auto& [id, d] : catalog.definitions())
         for (const auto& e : d.rules.effects)
-            all.push_back(
-                {id.substr(0, id.find(':')), e.id, id, e.property, e.group, e.value, e.scales_electricity});
+            all.push_back({id.substr(0, id.find(':')), e.id, id, e.property, e.group, e.value,
+                           e.scales_electricity, e.filter});
     for (const auto& m : modifiers())
         if (catalog.find(m.equipment))
             all.push_back(m);
@@ -113,8 +107,9 @@ std::vector<Modifier> collect(const Catalog& catalog) {
 }
 size_t production_modifiers(const Catalog& catalog) {
     const auto all = collect(catalog);
-    return static_cast<size_t>(
-        std::count_if(all.begin(), all.end(), [](const Modifier& m) { return m.property == rate_property; }));
+    return static_cast<size_t>(std::count_if(all.begin(), all.end(), [](const Modifier& m) {
+        return m.property == rate_property || recipe_power(m.property, m.filter);
+    }));
 }
 // The electricity choice is present for the production property only.
 uint32_t insert(const MbfModifier* m, std::optional<bool> electricity) noexcept {
@@ -126,6 +121,8 @@ uint32_t insert(const MbfModifier* m, std::optional<bool> electricity) noexcept 
             return MBF_DENIED;
         auto* record = equipment_service().findEquipment(m->equipment);
         auto catalog = registered_catalog();
+        if (identifier(m->property) == "mbf:module_slots")
+            return MBF_INVALID;
         if (!record || !specs().contains(m->property))
             return MBF_NOT_FOUND;
         Modifier next{
@@ -140,7 +137,8 @@ uint32_t insert(const MbfModifier* m, std::optional<bool> electricity) noexcept 
             rules.push_back(entry.second.rule);
         (void)ModifierPlan(catalog, rules, all);
         modifiers().push_back(std::move(next));
-        if (electricity)
+        grid::modifiers_changed();
+        if (electricity || identifier(m->property) == electricity_property)
             production::require();
         return MBF_OK;
     });
@@ -194,6 +192,9 @@ template <class F> uint32_t route(uint64_t handle, const char* id, F f) noexcept
 uint32_t claim(uint64_t h, const char* id, const char* consumer, uint32_t version,
                MbfApplyEffect callback) noexcept {
     return route(h, id, [&](EquipmentPanel& p, EffectRoute& r, const Spec&) {
+        // The scalar claim API cannot represent separate targets or own the recipe electricity correction.
+        if (builtin_property(id) && identifier(id) != rate_property)
+            return MBF_DENIED;
         if (identifier(consumer).empty())
             return MBF_INVALID;
         if (r.delivered && r.claimed)
@@ -246,7 +247,39 @@ uint32_t condition(uint64_t h, const char* id, double value) noexcept {
         auto props = p->conditions();
         props[id] = value;
         if (props != p->conditions()) {
+            std::vector<signals::Event> updates;
+            if (signals::listening())
+                try {
+                    const auto& layout = p->layout();
+                    for (auto& item : p->inventory().records()) {
+                        auto allowed = [&](const Properties& values) {
+                            return p->inventory()
+                                .operation(layout.slots, layout.catalog, values, item.serial)
+                                .allowed();
+                        };
+                        auto old = allowed(p->conditions()), next = allowed(props);
+                        if (old == next)
+                            continue;
+                        auto e = signals::binding(h);
+                        e.serial = item.serial;
+                        e.oldValue = old;
+                        e.newValue = next;
+                        signals::copy(e.moduleId, item.id);
+                        signals::copy(e.category, item.category);
+                        signals::copy(e.propertyId, id);
+                        updates.push_back(e);
+                    }
+                } catch (...) {
+                    updates.clear();
+                }
             p->refresh(std::move(props), p->order() ? std::nullopt : p->work());
+            for (auto& e : updates) {
+                e.inventoryRevision = p->key().revision;
+                signals::emit(e, MBF_EVENT_OPERATING_REQUIREMENTS_CHANGED);
+                signals::emit(e, e.newValue != 0 ? MBF_EVENT_MODULE_ACTIVATED : MBF_EVENT_MODULE_DEACTIVATED);
+            }
+            if (signals::listening())
+                signals::changed(signals::binding(h));
             grid::set_properties(h, p->conditions());
         }
         return MBF_OK;
@@ -286,7 +319,12 @@ uint32_t query(uint64_t h, const char* id, uint64_t ticket, MbfEffectResult* out
             return MBF_STALE;
         if (!r.cache) {
             auto all = collect(p.layout().catalog);
-            std::erase_if(all, [&](const Modifier& m) { return m.property != id; });
+            std::erase_if(all, [&](const Modifier& m) {
+                if (m.property != id)
+                    return true;
+                // The scalar API has no resource, storage or component selector.
+                return !m.filter.empty() && !recipe_power(m.property, m.filter);
+            });
             r.cache = std::make_unique<PropertyCache>(
                 std::make_shared<ModifierPlan>(p.layout().catalog, std::vector{s.rule}, all));
         }
@@ -307,7 +345,14 @@ uint32_t query(uint64_t h, const char* id, uint64_t ticket, MbfEffectResult* out
             strcpy_s(value.reason, "Binding failed or incompatible");
         else if (r.consumer)
             value.mode = MBF_CONSUMER;
-        else if (r.adapter && s.rule.id == rate_property)
+        else if (s.rule.id == electricity_property) {
+            const auto rate = p.routes.find(rate_property);
+            if (rate != p.routes.end() && rate->second.adapter && !rate->second.claimed &&
+                !rate->second.failed && !rate->second.conflict)
+                value.mode = MBF_FRAMEWORK;
+            else
+                strcpy_s(value.reason, "No native recipe adapter");
+        } else if (r.adapter && s.rule.id == rate_property)
             value.mode = MBF_FRAMEWORK;
         else
             strcpy_s(value.reason,
@@ -325,6 +370,13 @@ uint32_t query(uint64_t h, const char* id, uint64_t ticket, MbfEffectResult* out
 }
 uint32_t dispatch(uint64_t h, const char* id) noexcept {
     MbfEffectResult result{};
+    // The production route owns both factors and releases them together.
+    if (identifier(id) == electricity_property) {
+        const auto power = query(h, id, 0, &result, 0, nullptr);
+        if (power != MBF_OK || result.mode != MBF_FRAMEWORK)
+            return power == MBF_OK ? MBF_DENIED : power;
+        return dispatch(h, rate_property);
+    }
     auto status = query(h, id, 0, &result, 0, nullptr);
     if (status != MBF_OK)
         return status;
@@ -343,6 +395,14 @@ uint32_t dispatch(uint64_t h, const char* id) noexcept {
             return MBF_ERROR;
         }
         r.failed = false;
+        if (signals::listening() && r.lastValue.value_or(result.base) != result.value) {
+            auto event = signals::binding(h);
+            signals::copy(event.propertyId, id);
+            event.oldValue = r.lastValue.value_or(result.base);
+            event.newValue = result.value;
+            signals::emit(event, MBF_EVENT_EFFECTS_CHANGED);
+        }
+        r.lastValue = result.value;
         return MBF_OK;
     });
 }
@@ -366,12 +426,34 @@ uint32_t apply_production(uint64_t h, const char*, const MbfEffectResult* result
 void set_diagnostic(Diagnostic sink) noexcept {
     diagnostic = sink;
 }
+std::span<const Modifier> registered_modifiers() noexcept {
+    return modifiers();
+}
+std::vector<Modifier> site_modifiers(const Catalog& catalog) {
+    return collect(catalog);
+}
+Emissions factory_emissions(const Catalog& catalog, const EffectInputs& inputs) {
+    auto effects = collect(catalog);
+    constexpr auto waste = "mbf:waste_production";
+    constexpr auto air = "mbf:pollution_production";
+    std::erase_if(effects, [&](const Modifier& m) { return m.property != waste && m.property != air; });
+    if (effects.empty())
+        return {};
+    const std::vector rules{builtin_rule(*builtin_property(waste)), builtin_rule(*builtin_property(air))};
+    PropertyCache cache(std::make_shared<ModifierPlan>(catalog, rules, effects));
+    return {cache.resolve(waste, 1, inputs.active, inputs.weights).value,
+            cache.resolve(air, 1, inputs.active, inputs.weights).value};
+}
 std::optional<ProductionFactors> production_factors(const Catalog& catalog, const EffectInputs& inputs,
                                                     double base) {
     auto used = collect(catalog);
+    std::vector<Modifier> power;
+    for (const auto& m : used)
+        if (recipe_power(m.property, m.filter))
+            power.push_back(m);
     std::erase_if(used, [](const Modifier& m) { return m.property != rate_property; });
     // A base other than 1 changes the building also without a production effect.
-    if (used.empty() && base == 1)
+    if (used.empty() && power.empty() && base == 1)
         return std::nullopt;
     const auto& rule = specs().find(rate_property)->second.rule;
     const auto resolve = [&] {
@@ -382,6 +464,13 @@ std::optional<ProductionFactors> production_factors(const Catalog& catalog, cons
     out.amount = resolve();
     std::erase_if(used, [](const Modifier& m) { return !m.scales_electricity; });
     out.electricity = resolve();
+    if (!power.empty()) {
+        const auto& rulePower = specs().at(electricity_property).rule;
+        PropertyCache independent(std::make_shared<ModifierPlan>(catalog, std::vector{rulePower}, power));
+        out.electricity *= independent.resolve(electricity_property, 1, inputs.active, inputs.weights).value;
+        if (!std::isfinite(out.electricity))
+            throw std::invalid_argument("Non-finite electricity multiplier");
+    }
     return out;
 }
 void bind_production(uint64_t handle, const char* asset, uint32_t type) noexcept {
@@ -436,18 +525,103 @@ bool property_registered(std::string_view owner) {
     return std::any_of(specs().begin(), specs().end(),
                        [&](const auto& entry) { return entry.second.rule.owner == owner; });
 }
+std::optional<MbfEffectResult> provider_result(const Catalog& catalog, const std::string& id,
+                                               const Quantities& active, uint64_t revision,
+                                               std::optional<double> base) {
+    auto it = specs().find(id);
+    if (it == specs().end())
+        return std::nullopt;
+    auto mods = collect(catalog);
+    std::erase_if(mods, [&](const Modifier& m) { return m.property != id || !active.contains(m.equipment); });
+    if (mods.empty())
+        return std::nullopt;
+    const auto& spec = it->second;
+    PropertyCache cache(std::make_shared<ModifierPlan>(catalog, std::vector{spec.rule}, mods));
+    MbfEffectResult out{};
+    out.base = base.value_or(spec.base);
+    const auto& value = cache.resolve(id, out.base, active);
+    out.value = value.value;
+    out.mode = MBF_CONSUMER;
+    out.limited = value.limited;
+    out.groupCount = static_cast<uint32_t>(value.groups.size());
+    out.revision = revision;
+    std::snprintf(out.unit, sizeof(out.unit), "%s", spec.unit.c_str());
+    return out;
+}
 void validate_effects(const Catalog& catalog) {
+    validate_expansions(catalog);
     std::vector<PropertyDefinition> rules;
     for (const auto& entry : specs())
         rules.push_back(entry.second.rule);
     (void)ModifierPlan(catalog, rules, collect(catalog));
 }
+namespace {
+struct Consumer {
+    std::vector<std::string> properties;
+    MbfApplyEffect callback;
+};
+auto& consumers() {
+    static std::map<std::string, Consumer, std::less<>> registry;
+    return registry;
+}
+uint32_t register_consumer(const char* name, uint32_t count, const char* const* properties,
+                           MbfApplyEffect callback) noexcept {
+    return guard([&]() -> uint32_t {
+        if (identifier(name).empty() || !count || count > 128 || !properties || !callback)
+            return MBF_INVALID;
+        Consumer entry{{}, callback};
+        Names seen;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto* id = properties[i];
+            if (identifier(id).empty() || !seen.insert(id).second)
+                return MBF_INVALID;
+            if (!specs().contains(id))
+                return MBF_NOT_FOUND;
+            if (builtin_property(id) && identifier(id) != rate_property)
+                return MBF_DENIED;
+            entry.properties.emplace_back(id);
+        }
+        return consumers().emplace(name, std::move(entry)).second ? MBF_OK : MBF_DUPLICATE;
+    });
+}
+uint32_t create_bound(const char* name, const MbfInventorySpec* spec, uint64_t* handle) noexcept {
+    if (!handle || identifier(name).empty())
+        return MBF_INVALID;
+    const auto it = consumers().find(identifier(name));
+    if (it == consumers().end())
+        return MBF_NOT_FOUND;
+    const auto& api = inventory_service();
+    uint64_t next{};
+    auto rc = api.create(spec, &next);
+    if (rc != MBF_OK)
+        return rc;
+    for (const auto& id : it->second.properties) {
+        rc = claim(next, id.c_str(), name, MBF_EFFECTS_VERSION, it->second.callback);
+        if (rc != MBF_OK)
+            break;
+    }
+    if (rc == MBF_OK)
+        for (const auto& id : it->second.properties) {
+            rc = dispatch(next, id.c_str());
+            if (rc != MBF_OK)
+                break;
+        }
+    if (rc != MBF_OK)
+        (void)api.close(next);
+    else
+        *handle = next;
+    return rc;
+}
+} // namespace
 const MbfEffectsApi& effect_service() noexcept {
-    static const MbfProductionEffectsApi api{{sizeof(MbfProductionEffectsApi), MBF_EFFECTS_VERSION, define,
-                                              add, load, claim, set_base, condition, query, dispatch,
-                                              operating, invalidate},
-                                             MBF_PRODUCTION_EFFECTS_VERSION,
-                                             add_production};
-    return api.effects;
+    static const MbfLinkedEffectsApi api{
+        {{sizeof(MbfLinkedEffectsApi), MBF_EFFECTS_VERSION, define, add, load, claim, set_base, condition,
+          query, dispatch, operating, invalidate},
+         MBF_PRODUCTION_EFFECTS_VERSION,
+         add_production},
+        MBF_LINKED_EFFECTS_VERSION,
+        register_consumer,
+        create_bound};
+    return api.previous.effects;
 }
 } // namespace mbf

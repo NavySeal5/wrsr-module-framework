@@ -45,6 +45,18 @@ class Reader {
     std::size_t position() const {
         return pos_;
     }
+    bool at(char c) const {
+        return pos_ < text_.size() && text_[pos_] == c;
+    }
+    bool boolean() {
+        const auto rest = text_.substr(pos_);
+        if (!rest.starts_with("true") && !rest.starts_with("false"))
+            fail("Expected a boolean");
+        const bool value = rest.starts_with("true");
+        pos_ += value ? 4 : 5;
+        skip();
+        return value;
+    }
     bool at_string() const {
         return pos_ < text_.size() && text_[pos_] == '"';
     }

@@ -34,7 +34,7 @@ std::unique_ptr<grid::Installation> installation(const grid::Site&);
 // One available head per site, in ascending site order.
 std::vector<grid::Installation> installations();
 bool transition(const grid::Installation&, grid::InstallPhase);
-bool abandon(const grid::Installation&);
+bool abandon(const grid::Installation&, bool writing = false);
 
 // Save data in front of the grid payload. Empty without orders.
 std::string encode(const grid::Anchors& live, const grid::Others& others,

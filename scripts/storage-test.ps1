@@ -51,11 +51,11 @@ function New-StorageCopy([string]$Folder, [string]$Stock, [string]$Ini) {
 "@
 }
 # Read and check all sources before the first write.
-$storage = Get-Building 'oil_storage' 'MBF - Storage test' 'PIPE' 4 'RESOURCE_TRANSPORT_OIL 1500' `
+$storage = Get-Building 'oil_storage' 'Module Framework - Storage test' 'PIPE' 4 'RESOURCE_TRANSPORT_OIL 1500' `
     'RESOURCE_TRANSPORT_OIL 500', 'RESOURCE_TRANSPORT_GRAVEL 500', 'RESOURCE_TRANSPORT_CEMENT 500'
-$water = Get-Building 'water_reservoir_small' 'MBF - Water test' 'WATERPIPE' 2 'RESOURCE_TRANSPORT_WATER 70.0' `
+$water = Get-Building 'water_reservoir_small' 'Module Framework - Water test' 'WATERPIPE' 2 'RESOURCE_TRANSPORT_WATER 70.0' `
     'RESOURCE_TRANSPORT_WATER 70.0'
-$sewage = Get-Building 'sewage_switch' 'MBF - Sewage test' 'SEWAGE' 4 'RESOURCE_TRANSPORT_SEWAGE 1' `
+$sewage = Get-Building 'sewage_switch' 'Module Framework - Sewage test' 'SEWAGE' 4 'RESOURCE_TRANSPORT_SEWAGE 1' `
     'RESOURCE_TRANSPORT_SEWAGE 20'
 New-StorageCopy 'mbf_storage' 'oil_storage' $storage
 New-StorageCopy 'mbf_water' 'water_reservoir_small' $water
@@ -68,7 +68,7 @@ New-StorageCopy 'mbf_sewage' 'sewage_switch' $sewage
 `$OBJECT_BUILDING mbf_storage
 `$OBJECT_BUILDING mbf_water
 `$OBJECT_BUILDING mbf_sewage
-`$ITEM_NAME "MBF - Storage tests"
+`$ITEM_NAME "Module Framework - Storage tests"
 `$ITEM_DESC "Private test of resource flow through module connections."
 `$END
 "@ | Set-Content -LiteralPath "$path/workshopconfig.ini" -Encoding ascii

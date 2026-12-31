@@ -4,7 +4,7 @@
 #include <iterator>
 #include <map>
 #include <set>
-namespace mbf::transformer {
+namespace mbf::ports {
 bool workshop_asset(std::string_view asset) noexcept {
     const auto slash = asset.find('/');
     if (!slash || slash == asset.npos || asset.size() > 63 ||
@@ -199,4 +199,4 @@ Building read_building(std::string_view file, std::string_view text) {
         b.moduleSlots = static_cast<unsigned>(std::min<size_t>(128, b.spots.size()));
     return b;
 }
-} // namespace mbf::transformer
+} // namespace mbf::ports

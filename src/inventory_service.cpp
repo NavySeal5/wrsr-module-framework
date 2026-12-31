@@ -4,6 +4,7 @@
 #include "equipment_panel.hpp"
 #include "grid.hpp"
 #include "identifier.hpp"
+#include "inventory_events.hpp"
 #include "inventory_restore.hpp"
 #include <stdexcept>
 #include <type_traits>
@@ -117,6 +118,7 @@ uint32_t create(const MbfInventorySpec* spec, uint64_t* handle) noexcept {
         }
         store.last_handle = next;
         *handle = next;
+        signals::emit(signals::panel(spec->session, spec->building, 0), MBF_EVENT_INVENTORY_CREATED);
         return MBF_OK;
     } catch (...) {
         return MBF_ERROR;
@@ -241,14 +243,20 @@ uint32_t apply(uint64_t handle, uint64_t token) noexcept {
         if (!binding->pending || token != binding->token) {
             return MBF_STALE;
         }
+        Inventory before;
+        if (signals::listening())
+            before = binding->panel->inventory();
         const auto ticket = std::move(binding->pending);
         const bool replacement = ticket->change().kind != ChangeKind::remove;
         const auto result = status(binding->panel->apply(
             *ticket, Confirmation::normal, [handle, replacement](const std::string& id) {
                 return grid::deposit_bound(handle, id, replacement);
             }));
-        if (result == MBF_OK)
-            grid::sync(handle, binding->panel->inventory(), binding->panel->conditions());
+        if (result == MBF_OK &&
+            !grid::sync(handle, binding->panel->inventory(), binding->panel->conditions()))
+            signals::modules(
+                signals::panel(binding->key.first, binding->key.second, binding->panel->key().revision),
+                before, binding->panel->inventory());
         return result;
     } catch (...) {
         return MBF_ERROR;
@@ -263,6 +271,9 @@ uint32_t close(uint64_t handle) noexcept {
         }
         release_effects(*it->second.panel);
         unlink_building(handle);
+        signals::emit(
+            signals::panel(it->second.key.first, it->second.key.second, it->second.panel->key().revision),
+            MBF_EVENT_INVENTORY_DESTROYED);
         store.buildings.erase(it->second.key);
         store.bindings.erase(it);
         return MBF_OK;
@@ -285,6 +296,10 @@ const EquipmentPreview* pending_effects(uint64_t handle, uint64_t token) noexcep
     return b && b->token == token && b->pending && b->pending->change().key == b->panel->key()
                ? b->pending.get()
                : nullptr;
+}
+signals::Event signals::binding(uint64_t handle) noexcept {
+    auto* b = lookup(handle);
+    return b ? panel(b->key.first, b->key.second, b->panel->key().revision) : Event{};
 }
 EquipmentPanel* bound_panel(uint64_t handle) noexcept {
     auto* entry = lookup(handle);
@@ -429,6 +444,16 @@ std::unique_ptr<InventoryHandles> InventoryRestore::commit() {
     store.bindings.swap(staged.bindings);
     store.buildings.swap(staged.buildings);
     store.last_handle = staged.last_handle;
+    if (signals::listening()) {
+        signals::emit(signals::panel(plan->source, 0, 0), MBF_EVENT_INVENTORY_RESET);
+        for (auto& [key, b] : store.bindings)
+            if (b.key.first == plan->destination) {
+                auto e = signals::panel(b.key.first, b.key.second, b.panel->key().revision);
+                e.reason = MBF_CAUSE_RESTORE;
+                signals::emit(e, MBF_EVENT_INVENTORY_RESTORED);
+            }
+        signals::emit(signals::panel(plan->destination, 0, 0), MBF_EVENT_INVENTORY_READY);
+    }
     return std::move(plan->handles);
 }
 } // namespace mbf

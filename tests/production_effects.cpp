@@ -1,6 +1,7 @@
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "grid.hpp"
+#include "native_effects.hpp"
 #include "production.hpp"
 #include "production_test.hpp"
 #include <array>
@@ -119,6 +120,8 @@ TEST_CASE("Production effects install on demand, resolve both factors and serve 
     MbfEffectResult out{};
     REQUIRE(effects.query(handle, rate, 0, &out, 0, nullptr) == MBF_OK);
     CHECK(out.mode == MBF_FRAMEWORK);
+    CHECK(grid::may_have_effects(queries::production));
+    CHECK(grid::may_have_effects(site.asset, 6, site.x, site.z, queries::production));
     auto value = grid::production(site, 6, "");
     REQUIRE(value);
     CHECK(value->amount == 1.5);
@@ -131,6 +134,7 @@ TEST_CASE("Production effects install on demand, resolve both factors and serve 
 
     // A consumer claims after the framework adapter delivered.
     REQUIRE(effects.claim(handle, rate, "heat:sim", 1, consumer) == MBF_OK);
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z, queries::production));
     CHECK_FALSE(grid::production(site, 6, ""));
     REQUIRE(effects.dispatch(handle, rate) == MBF_OK);
     CHECK(consumed == 2);

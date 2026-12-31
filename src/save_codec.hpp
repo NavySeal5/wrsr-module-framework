@@ -2,6 +2,7 @@
 
 #include "inventory.hpp"
 #include <cstddef>
+#include <stdexcept>
 
 namespace mbf::save {
 inline constexpr std::size_t maximum_bytes = 256u * 1024u * 1024u;
@@ -28,11 +29,22 @@ using Inventories = std::map<std::string, Inventory, std::less<>>;
 [[nodiscard]] std::string encode(const Record& record);
 [[nodiscard]] Record decode(std::string_view bytes);
 
-// Version 2 of mbf.grid. Each section has its own format identifier.
+struct UnsupportedFormat : std::invalid_argument {
+    UnsupportedFormat() : std::invalid_argument("Unsupported module format. Load with the matching DLL.") {}
+};
+inline constexpr std::uint32_t inventory_version = 1;
+struct OptionalSection {
+    std::uint32_t version = 1;
+    std::string payload;
+    bool operator==(const OptionalSection&) const = default;
+};
+using OptionalSections = std::map<std::string, OptionalSection, std::less<>>;
 struct GridImage {
     std::string instances;
     std::string ports;
     std::string equipment;
+    std::string connections{}, maintenance{}, orders{};
+    OptionalSections extensions{};
     bool operator==(const GridImage&) const = default;
 };
 [[nodiscard]] std::string encode_image(const GridImage& image);

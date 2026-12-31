@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 // Game view overlay logic on plain data. No game pointer and no window dependency.
-namespace mbf::transformer {
+namespace mbf::ports {
 // D3D row vectors: clip = point * view * projection.
 inline Matrix multiply(const Matrix& a, const Matrix& b) {
     Matrix out{};
@@ -137,4 +137,4 @@ struct Hover {
         return true;
     }
 };
-} // namespace mbf::transformer
+} // namespace mbf::ports

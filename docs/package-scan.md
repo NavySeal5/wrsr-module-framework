@@ -2,18 +2,13 @@
 
 A mod author can add modules to a building with JSONC files only. The player gets a Workshop item. The game shows the modules after a restart. No author DLL is necessary.
 
-Status on 24 December 2026: work packages 1 to 4 are complete with offline tests and SDK mock host tests. No in-game test was done. The scan is off by default.
+The framework scans the local and Workshop item folders automatically at startup. Keep the required packages installed for each save.
 
 This version covers the first two locations in the [design](design.md#package-discovery-and-distribution-point-163113). It does not include localization, custom icons, replacement permissions or changes during a game session.
 
 ## Settings
 
-Set these keys in the `[ModularFramework]` section of `ModularFramework.ini`. Restart the game after a change.
-
-| Key | Meaning |
-|---|---|
-| `PackageScan` | 0 or 1. Default 0. Use 1 only in a disposable republic until the in-game test passes. Keep 1 for saves that contain package modules. |
-| `DisabledPackages` | Package IDs with commas between them. Default empty. A package that requires a disabled package does not load. |
+To exclude packages for troubleshooting, set `DisabledPackages` under `[ModularFramework]` in the active `ModularFramework.ini`. Separate package IDs with commas. The default list is empty. A package that requires an excluded package cannot load. Restart the game after a change.
 
 ## Locations
 
@@ -50,10 +45,10 @@ The commit occurs one time in each game process. A second world uses the same re
 The commit rejects a package in these conditions.
 
 - A required package did not load.
-- A required plugin declaration has no registered equipment or property in its namespace.
+- A required plugin declaration has no registered equipment, property, behaviour or selector in its namespace.
 - The equipment files of the package do not agree together or with the registry. An effect on a property of another namespace needs that namespace in `requires`.
 - A building profile is incorrect. See [building profiles](profiles.md). Unknown equipment of a plugin is now an error.
-- An asset already has a profile. A plugin has priority. Between two packages, the first one in the commit order wins. Packages without a dependency between them load in the order of their IDs.
+- An asset already has an explicit profile and the package defines a second explicit profile. [Selector contributions](selectors.md) can extend compatible package layouts. A plugin has priority. Between two packages, the first one in the commit order wins. Packages without a dependency between them load in the order of their IDs.
 
 A rejected package registers nothing. The other packages continue. The namespace `mbf` is reserved.
 
@@ -84,7 +79,7 @@ If you remove a package that was the only profile of a building, you see no plac
 Use a disposable republic. Keep a copy of the current `ModularFramework.ini`.
 
 1. Close the game. Install the new framework DLL. Run `./scripts/package-test.ps1 -Install`. Add `-Force` to replace an installed test item. It makes item 9100000036 in `workshop_wip`. The item has no building of its own.
-2. Set `PackageScan=1`. Start the game. Check that the game accepts the item without a building.
+2. Start the game. Check that the game accepts the item without a building.
 3. Start or load the disposable republic. Check the log: `packages read accepted=1`, then `package mbfpkg 1.0.0 accepted equipment=3 profiles=3`.
 4. Build a brick factory (`brick_factory_v2` or `DLC3_brick_factory_small`). The old asset `brick_factory` also has a profile. Open its Modules window. Check the group `Package line` with 4 slots.
 5. Check the bills. `Package line boost`: 4 workdays, steel 1.5 t, mechanical components 0.2 t. The other two modules: 2 workdays, steel 0.2 t.

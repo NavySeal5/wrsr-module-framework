@@ -3,6 +3,7 @@
 #include "overlay_panel.hpp"
 #include "mirrored_asset.hpp"
 #include "module_icons.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <windows.h>
 
@@ -249,6 +250,19 @@ void Panel::effect(const std::wstring& line) const {
         }
     }
     text(line, colors.ink);
+}
+void Panel::effects(const grid::Part& part) const {
+    for (const auto& line : part.effectSummary)
+        effect(line);
+    for (const auto& line : part.effects) {
+        if (line.empty() || line == part.details)
+            continue;
+        if (!part.effectSummary.empty() &&
+            (line == L"No effects supplied" || line == L"See module details" ||
+             std::ranges::find(part.effectSummary, line) != part.effectSummary.end()))
+            continue;
+        effect(line);
+    }
 }
 void Panel::costs(const grid::Part& part) const {
     const bool recipe = !part.requirements.empty();

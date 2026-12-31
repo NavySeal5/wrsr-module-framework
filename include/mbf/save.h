@@ -29,7 +29,7 @@ typedef struct MbfSaveApi {
 #define MBF_SAVE_UNMARKED 2u
 #define MBF_SAVE_REJECTED 3u
 #define MBF_SAVE_NEW 4u
-#define MBF_SAVE_LEGACY 5u
+#define MBF_SAVE_LEGACY 5u /* Reserved. The framework no longer returns this status. */
 #define MBF_SAVE_VERIFIED 6u
 
 typedef struct MbfSaveSnapshot {

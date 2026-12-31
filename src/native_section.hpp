@@ -12,8 +12,16 @@
 struct TsmHost;
 struct TsmCanvas;
 namespace mbf::native {
-void start(const TsmHost& host, bool ui, int wasteBuilding, const char* asset, bool moduleConstruction,
-           uint32_t connectionFamilies) noexcept;
+struct Options {
+    bool moduleConstruction{};
+#ifdef MBF_DEVELOPER_PROBES
+    int wasteBuilding{-1};
+    char constructionAsset[66]{};
+    bool productionTest{};
+#endif
+};
+void report_hooks(const TsmHost& host) noexcept;
+void start(const TsmHost& host, const Options& options) noexcept;
 
 using Byte = unsigned char;
 struct Color {
@@ -28,7 +36,10 @@ inline constexpr Color palette[]{{0.15F, 0.17F, 0.19F, 1}, {0.28F, 0.34F, 0.37F,
 bool register_modules(const TsmHost& host);
 bool register_library(const TsmHost& host);
 // The native production bindings install at the first source registration.
+bool verified_build() noexcept;
 void prepare_production(const TsmHost&) noexcept;
+void start_production_waste(const TsmHost&) noexcept;
+void start_pollution(const TsmHost&) noexcept;
 using Print = void (*)(void*, void*, float, float, unsigned, const wchar_t*, ...);
 
 struct Controls {
@@ -46,12 +57,12 @@ struct Controls {
     const TsmCanvas* canvas{};
 };
 
-// This probe stores no inventory or native object to dereference on a later frame.
+// The window keeps no inventory or game object between frames.
 struct WindowState {
     uint64_t expansion{}, last{};
     int selected = -1;
     uint64_t revision{};
-    bool error{};
+    const wchar_t* error{};
     // The queued order of the cancel popup. 0 if the popup is closed.
     uint64_t cancel{};
     bool cancelConnection{};
@@ -60,7 +71,7 @@ struct WindowState {
 
 void configure_removal(const TsmHost&) noexcept;
 std::wstring removal_label(const grid::Part&);
-bool open_installer(const TsmHost*, const grid::View&, unsigned);
+bool open_installer(const TsmHost*, const grid::View&, unsigned, bool removal = false);
 bool toggle_library(const TsmHost*);
 bool library_button_hovered(const TsmHost&);
 // The library and the installer share one modal window and input handler.
@@ -69,15 +80,18 @@ bool library_editing();
 // True if the window covers the game pointer in this frame.
 bool draw_installer(const TsmHost* host = nullptr);
 void close_installer();
+#ifdef MBF_DEVELOPER_PROBES
+void start_waste_probe(const TsmHost&, int) noexcept;
+void sample_construction(uint64_t) noexcept;
 bool tracing_construction(std::string_view asset) noexcept;
 void start_construction_probe(const TsmHost&, const char*) noexcept;
+#endif
 void start_installation(const TsmHost&, bool) noexcept;
 // True from 'delivers' if the offices deliver a non-native material. Null without Construction Resources.
 void set_delivery(int (*delivers)(const char*)) noexcept;
 // Without module construction: only the repair cost in the reconstruction bill.
 void start_repair_bill(const TsmHost&) noexcept;
 void service_installation(uint64_t) noexcept;
-void sample_construction(uint64_t) noexcept;
 // True while the building has an active module installation order.
 bool module_order_active(const Byte* building) noexcept;
 // Why the queued orders of a building wait, or null.
@@ -88,6 +102,8 @@ bool can_open_order_window(const Byte* context, const Byte* window, const Byte* 
 void open_order_window(Byte* context, Byte* window, const Byte* building) noexcept;
 void order_window_tooltip(Byte* context) noexcept;
 void retry_inventory(uint64_t now) noexcept;
+uint64_t retry_session() noexcept;
+void request_inventory_retry(uint64_t session) noexcept;
 uint64_t unmarked_session() noexcept;
 void initialize_unmarked(uint64_t session) noexcept;
 // True if the world initialization, load, save and release hooks are installed.
@@ -109,8 +125,42 @@ void draw_spot_overlay();
 void cancel_spot_overlay(bool disable = false) noexcept;
 bool attach_input(const TsmHost&);
 bool attach_overlay(const TsmHost&);
-void queue_zip_warning() noexcept;
-void clear_zip_warning() noexcept;
+enum class InventoryNotice {
+    none,
+    disabled,
+    format,
+    interrupted,
+    snapshot,
+    file,
+    reload,
+    building,
+    recovery,
+    timeout,
+    firstUse,
+    saveFailed,
+    zip,
+    subscriber,
+    inactive,
+    orders,
+    dropped,
+    connection,
+    installation,
+    bill,
+    history,
+    unmatched,
+    zipCheck,
+    retryOK,
+    saveOK,
+    damagedReplaced,
+    incompatibleReplaced,
+    interruptedReplaced,
+    firstOK,
+    restored,
+    count
+};
+void inventory_notice(InventoryNotice notice, size_t count = 0, size_t buildings = 0) noexcept;
+bool clear_inventory_notice(InventoryNotice notice) noexcept;
+bool inventory_notice_pending(InventoryNotice notice) noexcept;
 struct GridPane {
     const grid::View* model;
     WindowState& state;

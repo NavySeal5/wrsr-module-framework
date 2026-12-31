@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "fieldextra",
+  "version": "1.0.0",
+  "requires": [
+    {
+      "id": "fieldcheck"
+    }
+  ],
+  "definitions": [
+    "equipment.jsonc"
+  ],
+  "buildings": [
+    "buildings.jsonc"
+  ]
+}

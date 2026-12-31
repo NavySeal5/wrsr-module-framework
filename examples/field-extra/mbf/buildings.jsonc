@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": "fieldcheck:mine",
+      "extraSlots": {
+        "fieldcheck:parts": 1
+      },
+      "modules": [
+        {
+          "equipment": "fieldextra:extra",
+          "details": "Extension module. Compare new emissions at equal output."
+        }
+      ]
+    }
+  ]
+}

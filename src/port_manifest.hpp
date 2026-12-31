@@ -6,7 +6,7 @@
 #include <map>
 #include <stdexcept>
 
-namespace mbf::transformer {
+namespace mbf::ports {
 // Spot indices are local to the current definition. Orders refer to the ID.
 inline std::vector<Waiting> waiting(const std::vector<grid::Installation>& orders,
                                     const Building& definition) {
@@ -81,8 +81,7 @@ class PortManifest {
     }
 
     void verify(std::string_view saved) const {
-        // Old saves have no manifest. The native checks and the order checks still apply.
-        if (!saved.empty() && saved != encode())
+        if (saved != encode())
             throw std::invalid_argument("Saved connection spots do not match the buildings or orders");
     }
 
@@ -97,4 +96,4 @@ class PortManifest {
         }
     }
 };
-} // namespace mbf::transformer
+} // namespace mbf::ports

@@ -19,7 +19,7 @@ grid::Installation ticket(const grid::Site& site, const std::string& anchor, uns
             InstallPhase::queued,
             0,
             7,
-            transformer::types[type].id,
+            ports::types[type].id,
             connections::default_cost(type),
             "pipe_out.north"};
 }
@@ -48,7 +48,7 @@ TEST_CASE("Each type has the default construction cost") {
                                      "workdays:10,steel:2,mcomponents:0.3",
                                      "workdays:6,steel:0.8,mcomponents:0.1",
                                      "workdays:6,steel:0.8,mcomponents:0.1"};
-    for (unsigned t = 1; t < transformer::typeCount; ++t)
+    for (unsigned t = 1; t < ports::typeCount; ++t)
         CHECK(grid::encode_recipe(connections::default_cost(t)) == expected[t - 1]);
 }
 
@@ -70,7 +70,7 @@ TEST_CASE("The file type key has priority over the file default, the setting and
 }
 
 TEST_CASE("Repeated connections reserve distinct compatible spots and queue together") {
-    using namespace transformer;
+    using namespace ports;
     const Slots slots({Access::shared, Access::mv, Access::hv, Access::mv}, 0, 4);
     const auto after = project(slots, Layout::restore(slots), {{1, 3, 0}});
     const auto automatic = placements(after, 3, 0, 4);
@@ -298,7 +298,7 @@ TEST_CASE("A mixed queue keeps its order over a save and a load") {
     const auto order = kinds();
     REQUIRE(order == std::vector<bool>{true, false, true, true, false});
     const auto saved = save_all();
-    REQUIRE(saved.starts_with("MBFC2 3\n"));
+    REQUIRE(saved.starts_with("MBFL1 3\n"));
     grid::clear();
     load_all(saved);
     CHECK(kinds() == order);
@@ -317,8 +317,8 @@ TEST_CASE("A building has one started order after a load") {
     REQUIRE(pump(0));
     REQUIRE(grid::transition(*grid::installation(works), InstallPhase::active));
     const auto modules = grid::capture(worksLive);
-    const std::string row = "1 0 7 mbf.connection.pipe_output a workdays:1 " + worksAnchor + "\n";
-    std::string_view payload = "MBFC1 1\n";
+    const std::string row = "1 0 7 mbf.connection.pipe_output a workdays:1 0 " + worksAnchor + "\n";
+    std::string_view payload = "MBFL1 1\n";
     const auto saved = std::string(payload) + row + modules;
     payload = saved;
     auto rows = connections::decode(payload);
@@ -341,7 +341,7 @@ TEST_CASE("Orders survive encode and decode in all phases with exact recipes") {
         if (phase != InstallPhase::queued)
             REQUIRE(connections::transition(*connections::order(yard), phase));
         const auto text = connections::encode(live, others);
-        REQUIRE(text.starts_with("MBFC2 2\n"));
+        REQUIRE(text.starts_with("MBFL1 2\n"));
         const std::string saved = text + "grid payload";
         std::string_view payload = saved;
         auto rows = connections::decode(payload);
@@ -356,16 +356,16 @@ TEST_CASE("Orders survive encode and decode in all phases with exact recipes") {
         CHECK(connections::encode(live, others) == text);
     }
     // A building that is not live is not written.
-    CHECK(connections::encode({}, others).starts_with("MBFC2 1\n"));
+    CHECK(connections::encode({}, others).starts_with("MBFL1 1\n"));
     CHECK(connections::encode({}, {}).empty());
-    std::string_view plain = "MBFI2 data";
+    std::string_view plain = "MBFO1 data";
     CHECK(connections::decode(plain).empty());
-    CHECK(plain == "MBFI2 data");
+    CHECK(plain == "MBFO1 data");
     grid::clear();
 }
 
 TEST_CASE("A saved connection order reserves the same spot and geometry until installation") {
-    using namespace transformer;
+    using namespace ports;
     grid::clear();
     Building definition;
     definition.moduleSlots = 2;
@@ -434,24 +434,24 @@ TEST_CASE("A restore drops rows without a building and queued rows that cannot s
 
 TEST_CASE("The new connection rows have the number of earlier module orders") {
     const std::string row = "0 1 7 mbf.connection.pipe_output out workdays:1 2 " + tankAnchor + "\n";
-    const auto rows = parse("MBFC2 2\n" + row + row);
+    const auto rows = parse("MBFL1 2\n" + row + row);
     REQUIRE(rows.size() == 2);
     CHECK(rows[0].rank == 2);
-    CHECK_THROWS_AS(parse("MBFC1 2\n" + row + row), std::invalid_argument);
+    CHECK(parse("MBFC1 2\n" + row + row).empty());
     for (const auto* number : {"x", "-1", "100001"})
-        CHECK_THROWS_AS(parse("MBFC2 1\n0 1 7 mbf.connection.pipe_output out workdays:1 " +
+        CHECK_THROWS_AS(parse("MBFL1 1\n0 1 7 mbf.connection.pipe_output out workdays:1 " +
                               std::string(number) + " " + tankAnchor + "\n"),
                         std::invalid_argument);
 }
 
 TEST_CASE("Malformed and truncated connection rows are rejected") {
-    const std::string row = "0 1 7 mbf.connection.pipe_output out workdays:1 " + tankAnchor + "\n";
-    CHECK(parse("MBFC1 1\n" + row).size() == 1);
-    const std::string whole = "MBFC1 1\n" + row;
+    const std::string row = "0 1 7 mbf.connection.pipe_output out workdays:1 0 " + tankAnchor + "\n";
+    CHECK(parse("MBFL1 1\n" + row).size() == 1);
+    const std::string whole = "MBFL1 1\n" + row;
     for (size_t n = 6; n < whole.size(); ++n)
         CHECK_THROWS_AS(parse(whole.substr(0, n)), std::invalid_argument);
     const auto bad = [&](const std::string& fields) {
-        CHECK_THROWS_AS(parse("MBFC1 1\n" + fields + " " + tankAnchor + "\n"), std::invalid_argument);
+        CHECK_THROWS_AS(parse("MBFL1 1\n" + fields + " 0 " + tankAnchor + "\n"), std::invalid_argument);
     };
     bad("3 1 7 mbf.connection.pipe_output out workdays:1");
     bad("0 4096 7 mbf.connection.pipe_output out workdays:1");
@@ -461,7 +461,8 @@ TEST_CASE("Malformed and truncated connection rows are rejected") {
     bad("0 1 7 mbf.connection.pipe_output out steel:1");
     bad("0 1 7 mbf.connection.pipe_output out free");
     for (const auto* count : {"0", "100001", "x", "-1", ""})
-        CHECK_THROWS_AS(parse("MBFC1 " + std::string(count) + "\n" + row), std::invalid_argument);
-    CHECK_THROWS_AS(parse("MBFC1 2\n" + row), std::invalid_argument);
-    CHECK_THROWS_AS(parse("MBFC1 2\n" + row + row), std::invalid_argument);
+        CHECK_THROWS_AS(parse("MBFL1 " + std::string(count) + "\n" + row), std::invalid_argument);
+    CHECK_THROWS_AS(parse("MBFL1 2\n" + row), std::invalid_argument);
+    CHECK_THROWS_AS(parse("MBFL1 1\n0 1 7 mbf.connection.pipe_output out workdays:1 " + tankAnchor + "\n"),
+                    std::invalid_argument);
 }

@@ -2,16 +2,14 @@
 
 ## Save compatibility
 
-The [version 2 inventory](save-compatibility.md) records each installed extra port
+The [inventory](save-compatibility.md) records each installed extra port
 and each order by building serial and spot ID. The native files keep the physical
 ports and network links. The framework checks the port index, type, local position,
 direction, contacts and wire status. It also checks the order targets and phases.
 Changing the order of the spot declarations alone preserves the binding.
 
 If any check fails, restore the original definitions and a complete save.
-The framework cannot rebuild a missing wire from the inventory. Version 1 has
-no saved spot manifest. On the first load the framework checks the available
-native data and orders. It cannot verify the former definition of an unused spot.
+The framework cannot rebuild a missing wire from the inventory.
 
 For heating, pipes, conveyors and the other types, see
 [connection types](connection-types.md).
@@ -71,10 +69,10 @@ Use a disposable republic.
 
 | Building | Module slots | Spots in file order |
 |---|---:|---|
-| MBF - Transformer test | 3 | MV, HV, ANY |
-| MBF - Transformer shared | 3 | ANY, ANY, ANY |
-| MBF - Transformer fixed | 3 | MV, HV, MV |
-| MBF - Transformer yard | 4 | MV, HV, ANY, MV, MV |
+| Module Framework - Transformer test | 3 | MV, HV, ANY |
+| Module Framework - Transformer shared | 3 | ANY, ANY, ANY |
+| Module Framework - Transformer fixed | 3 | MV, HV, MV |
+| Module Framework - Transformer yard | 4 | MV, HV, ANY, MV, MV |
 
 
 1. Complete the buildings on flat ground. Do not mirror them. Pause and
@@ -166,7 +164,8 @@ Run `./scripts/transformer-test.ps1` to generate the local copy under
 `./scripts/transformer-test.ps1 -Install` for a new private item.
 Use `-Variants -Install` for the shared and fixed copies. Use `-Yard -Install` for the yard.
 For an existing test copy, add `-DefinitionsOnly` to install a missing definition.
-The script checks the building and keeps existing files. Keep these local assets private.
+The script accepts earlier copies with the `MBF` name prefix. It checks the rest of the building
+and keeps existing files. Keep these local assets private.
 Remove the buildings from the republic before you remove the private items
 `9100000031`, `9100000032` and `9100000033` from `media_soviet/workshop_wip`.
 
@@ -185,7 +184,7 @@ The paths below start in that folder.
 | `tesmioloader\plugins\HeatingRework.dll` | `9616B2CC5C9FE32F790B14711542C05885464C136BB41477C6559D6A1AA97EB5` |
 
 Both plugin file hashes matched the local Release files. The working
-copies had base revisions MBF `0c025b7` and Heating Rework `80f93cd`.
+copies had base revisions Module Framework `0c025b7` and Heating Rework `80f93cd`.
 The hashes do not identify all local source changes.
 
 ### From the definition to the building

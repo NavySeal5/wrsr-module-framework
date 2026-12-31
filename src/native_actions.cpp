@@ -4,6 +4,8 @@
 #include <cwchar>
 #include <tesmio_api.h>
 
+#include "native_status.hpp"
+
 namespace mbf::native {
 namespace {
 constexpr size_t tooltipSize = 0x800;
@@ -33,6 +35,7 @@ void start_order_actions(const TsmHost& loader) noexcept {
     host = &loader;
     ready = false;
     if (!loader.exeBase || loader.exeSize != 0xae9000 || !loader.readablePtr) {
+        report(Route::orders, false);
         loader.log("ModularFramework order overlay disabled. Unsupported executable or host");
         return;
     }
@@ -42,6 +45,7 @@ void start_order_actions(const TsmHost& loader) noexcept {
                          : !loader.readablePtr(get<void*>(loader.exeBase + 0x8b1930), 1) ? "label import"
                                                                                          : nullptr;
     ready = !failed;
+    report(Route::orders, ready);
     if (failed)
         loader.log("ModularFramework order overlay disabled. Native binding unavailable: %s", failed);
     else

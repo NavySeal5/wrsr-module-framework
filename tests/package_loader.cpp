@@ -8,6 +8,7 @@
 #include "grid.hpp"
 #include "inventory_service.hpp"
 #include "local_input.hpp"
+#include "native_effects.hpp"
 #include "resource_requests.hpp"
 #include "save_codec.hpp"
 #include <algorithm>
@@ -80,6 +81,44 @@ std::vector<std::string> ids(const CommitResult& result) {
     for (const auto& p : result.accepted)
         out.push_back(p.id);
     return out;
+}
+
+TEST_CASE("Bundled and DLC schools keep their game asset IDs") {
+    const Folder f("school_assets");
+    const auto media = f.path / "media_soviet";
+    const std::vector<fs::path> roots{media / "workshop_wip"};
+    fs::create_directories(roots.front());
+    for (const auto* file : {"buildings_types/school.ini", "cwc/buildings/School1/building.ini",
+                             "dlc3/buildings/school_small/building.ini"})
+        write(media / file, "$TYPE_SCHOOL\n$WORKERS_NEEDED 10\n");
+    std::vector<PackageMessage> messages;
+    const auto designs = scan_designs(roots, messages);
+    REQUIRE(designs.size() == 3);
+    for (const auto* id : {"school", "CWC_School1", "DLC3_school_small"})
+        CHECK(designs.at(id).values.at("type").contains("school"));
+    CHECK(designs.at("CWC_School1").values.at("source").contains("vanilla"));
+    CHECK(designs.at("DLC3_school_small").values.at("source").contains("dlc"));
+    for (const auto& owner : {std::string("schooljobs"), std::string("schoolwaste")}) {
+        const auto folder = roots.front() / (owner == "schooljobs" ? "9001" : "9002") / "mbf";
+        write(folder / "manifest.jsonc", manifest(owner, {}, both));
+        write(folder / "equipment.jsonc", equipment(owner + ":a"));
+        write(folder / "buildings.jsonc",
+              R"({"version":1,"profiles":[{"selector":{"type":"school","source":["vanilla","dlc"]},)"
+              R"("groups":[{"category":")" +
+                  owner + R"(:unit","label":"Test","capacity":1}],"modules":[)" + module_entry(owner + ":a") +
+                  "]}]}");
+    }
+    PackageLoader loader;
+    REQUIRE(loader.prepare(roots, {}).accepted == 2);
+    REQUIRE(loader.commit()->accepted.size() == 2);
+    for (const auto* id : {"school", "CWC_School1", "DLC3_school_small"}) {
+        const auto view = grid::view({id, 1, 1}, 6);
+        REQUIRE(view);
+        REQUIRE(view->groups.size() == 2);
+        for (const auto& group : view->groups)
+            CHECK(group.cells.size() == 1);
+    }
+    grid::clear();
 }
 
 TEST_CASE("Buildings and packages use the loader Workshop path") {
@@ -306,6 +345,111 @@ TEST_CASE("A commit applies the base production of accepted packages only") {
     CHECK_FALSE(grid::production({"base_bad_plant", 1, 2}, 17, "a"));
 }
 
+TEST_CASE("Factory recipe and emission changes follow one installation through reload and removal") {
+    const Folder f("factory_effects");
+    package(f.roots[0], "1", "abatement", "factory_filter");
+    write(
+        f.roots[0] / "1/mbf/equipment.jsonc",
+        equipment(
+            "abatement:a",
+            R"(,"effects":[{"id":"abatement:air","property":"mbf:pollution_production","group":"mbf:additive","value":-0.25},)"
+            R"({"id":"abatement:light","property":"mbf:electricity_consumption","component":"lighting","group":"mbf:additive","value":-0.25},)"
+            R"({"id":"abatement:bins","property":"mbf:waste_production","group":"mbf:additive","value":0.5},)"
+            R"({"id":"abatement:rate","property":"mbf:production","group":"mbf:additive","resource":"steel","value":0.25}])"));
+    PackageLoader loader;
+    const auto flags = loader.prepare(f.roots, {});
+    REQUIRE(flags.production);
+    REQUIRE(flags.pollution);
+    CHECK(flags.electricity.contains("lighting"));
+    REQUIRE(flags.waste);
+    REQUIRE(loader.commit()->accepted.size() == 1);
+    grid::enable_installation(false);
+    const grid::Site site{"factory_filter", 2, 2};
+    const grid::Anchors sites{{site, "filter:1"}};
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z));
+    const auto view = grid::view(site, 6, "filter:1");
+    REQUIRE(view);
+    const auto& preview = view->groups.at(0).cells.at(0).choices.at(0).effectSummary;
+    CHECK(std::ranges::find(preview, L"After installation") != preview.end());
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z));
+    CHECK_FALSE(grid::may_have_effects(queries::lighting));
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z, queries::production));
+    REQUIRE(grid::change(*view, 0, "abatement:a"));
+    const auto checkSite = [&] {
+        for (auto bit : {queries::lighting, queries::air, queries::waste, queries::production}) {
+            CHECK(grid::may_have_effects(bit));
+            CHECK(grid::may_have_effects(site.asset, 6, site.x, site.z, bit));
+            CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x + 1, site.z, bit));
+        }
+        for (auto bit : {queries::living, queries::powerLoad, queries::workers, queries::load})
+            CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z, bit));
+        const auto result = grid::production(site, 6, "filter:1");
+        REQUIRE(result);
+        CHECK(grid::may_have_effects(site.asset, 6, site.x, site.z));
+        CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x + 1, site.z));
+        CHECK_FALSE(grid::may_have_effects(site.asset, 7, site.x, site.z));
+        const auto snapshot = grid::site_effects(site, 6, "filter:1");
+        REQUIRE(snapshot);
+        grid::ReadyEffects ready;
+        REQUIRE(grid::may_have_effects(site.asset, 6, site.x, site.z, queries::air, &ready));
+        CHECK(ready.effects == snapshot);
+        REQUIRE(ready.anchor);
+        CHECK(*ready.anchor == "filter:1");
+        CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x + 1, site.z, queries::air, &ready));
+        CHECK_FALSE(ready.effects);
+        CHECK(snapshot->resolve_base("mbf:waste_production", 1) == 1.5);
+        CHECK(snapshot->resolve_base("mbf:pollution_production", 1) == .75);
+        CHECK(snapshot->electricity("lighting", 8) == 6);
+        CHECK(snapshot->electricity("loading", 8) == 8);
+        CHECK_FALSE(grid::site_effects(site, 6, "filter:2"));
+        CHECK_FALSE(grid::site_effects(site, 6, ""));
+        CHECK_FALSE(grid::site_effects(site, 7, "filter:1"));
+        CHECK(result->waste == 1.5);
+        CHECK(result->air == .75);
+        REQUIRE(result->recipe);
+        CHECK(result->recipe->factor(site.asset, "steel", false) == 1.25);
+        CHECK(result->recipe->factor(site.asset, "coal", false) == 1);
+        CHECK_FALSE(grid::production({"factory_filter", 3, 3}, 6, "filter:2"));
+    };
+    checkSite();
+    const auto saved = grid::capture(sites);
+    grid::clear();
+    CHECK_FALSE(grid::may_have_effects(queries::lighting));
+    REQUIRE(grid::restore(saved, sites) == 0);
+    checkSite();
+    const auto loaded = grid::view(site, 6, "filter:1");
+    REQUIRE(loaded);
+    const auto& removal = loaded->groups.at(0).cells.at(0).installed->effectSummary;
+    CHECK(std::ranges::find(removal, L"On removal") != removal.end());
+    REQUIRE(grid::change(*loaded, 0, {}));
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z));
+    CHECK_FALSE(grid::production(site, 6, "filter:1"));
+    CHECK_FALSE(grid::site_effects(site, 6, "filter:1"));
+    CHECK_FALSE(grid::may_have_effects(queries::lighting));
+    // Removing the last building with a module clears the global bit without an event listener.
+    const grid::Site other{site.asset, 3, 2};
+    REQUIRE(grid::change(*grid::view(site, 6, "filter:1"), 0, "abatement:a"));
+    REQUIRE(grid::change(*grid::view(other, 6, "other"), 0, "abatement:a"));
+    const auto shared = grid::site_effects(other, 6, "other");
+    REQUIRE(shared);
+    CHECK(grid::site_effects(site, 6, "filter:1") == shared);
+    grid::modifiers_changed();
+    const auto rebuilt = grid::site_effects(other, 6, "other");
+    REQUIRE(rebuilt);
+    CHECK(rebuilt != shared);
+    CHECK(grid::site_effects(site, 6, "filter:1") == rebuilt);
+    REQUIRE(grid::change(*grid::view(site, 6, "filter:1"), 0, {}));
+    CHECK(grid::may_have_effects(queries::lighting));
+    CHECK_FALSE(grid::may_have_effects(site.asset, 6, site.x, site.z, queries::lighting));
+    grid::set_anchor_check([](std::string_view key) { return key != "other"; });
+    grid::check_lifetimes();
+    grid::set_anchor_check(nullptr);
+    CHECK_FALSE(grid::may_have_effects(queries::lighting));
+    REQUIRE(grid::view(other, 6, "new"));
+    CHECK_FALSE(grid::may_have_effects(queries::lighting));
+    grid::clear();
+}
+
 TEST_CASE("A price change invalidates a quote but preserves the saved order") {
     const Folder f("site_cost");
     package(f.roots[0], "1", "priced", "priced");
@@ -388,6 +532,9 @@ TEST_CASE("A package can use the fitted slot count of each building") {
     CHECK(mentions(result->messages, "nocapacity", "Missing service"));
     grid::clear();
     const grid::Site site{"fitted", 1, 2};
+    CHECK(grid::may_have_effects(queries::production));
+    CHECK(grid::may_have_effects(site.asset, 17, 1, 2, queries::production));
+    CHECK_FALSE(grid::may_have_effects(site.asset, 17, 1, 2, queries::workers));
     const auto view = [&] { return grid::view(site, 17, "house"); };
     const auto slots = [&] { return view()->groups.at(0).cells.size(); };
     REQUIRE(slots() == 2);
@@ -408,7 +555,11 @@ TEST_CASE("A package can use the fitted slot count of each building") {
     grid::restore(saved, live);
     count = 5; // Invalid result above the profile maximum.
     CHECK(slots() == 0);
+    CHECK_FALSE(grid::site_effects(site, 17, "house"));
     count = 4;
+    // The effect read must restore the module even if the player never opens the panel.
+    REQUIRE(grid::may_have_effects(site.asset, 17, site.x, site.z));
+    REQUIRE(grid::site_effects(site, 17, "house"));
     REQUIRE(slots() == 4);
     CHECK(view()->groups[0].cells[1].installed);
     CHECK(grid::production(site, 17, "house")->amount == .25);
@@ -566,7 +717,7 @@ TEST_CASE("Saved modules survive the removal of a package") {
     loader.prepare(f.roots, {});
     REQUIRE(loader.commit()->accepted.size() == 1);
     // A record of a package that is gone, in a group of an installed profile.
-    const Installed gone{1, "gone:a", "kept:unit", 1, "Old module", 1, "0"};
+    const Installed gone{1, "gone:a", "kept:unit", 1, "Old module", 1, "slot1:0"};
     const auto saved = save::encode_equipment({{"kept:1", Inventory({gone}, 1)}});
     const grid::Site site{"kept_asset", 2, 2};
     grid::restore(saved, {{site, "kept:1"}});
@@ -577,7 +728,7 @@ TEST_CASE("Saved modules survive the removal of a package") {
     const auto again = grid::capture({{site, "kept:1"}});
     CHECK(save::decode_equipment(again).at("kept:1").records().at(0).id == "gone:a");
     // Without the profile the building keeps its records.
-    const Installed missing{1, "gone:b", "gone:unit", 1, "Gone"};
+    const Installed missing{1, "gone:b", "gone:unit", 1, "Gone", 1, "slot1:0"};
     const auto other = save::encode_equipment({{"gone:1", Inventory({missing}, 1)}});
     const grid::Others others{{"gone:1", {"gone_asset", 3, 3}}};
     grid::restore(other, {}, others);
@@ -602,6 +753,12 @@ TEST_CASE("The loader registers the replacement bills of a package") {
     loader.prepare(f.roots, {});
     REQUIRE(loader.commit()->accepted.size() == 1);
     grid::enable_installation(true, true);
+    CHECK(grid::may_have_effects(queries::initial));
+    CHECK(grid::has_initial_modules("MIRRORZ_swp_asset", 6));
+    CHECK_FALSE(grid::has_initial_modules("swp_missing", 6));
+    CHECK(grid::may_have_effects("swp_asset", 6, 1, 1));
+    CHECK(grid::may_have_effects("MIRRORZ_swp_asset", 6, 1, 1));
+    CHECK_FALSE(grid::may_have_effects("swp_missing", 6, 1, 1));
     const auto view = grid::view({"swp_asset", 1, 1}, 6);
     REQUIRE(view);
     const auto& choices = view->groups.at(0).cells.at(0).choices;
@@ -664,13 +821,14 @@ TEST_CASE("Conversion supplies names, limits, texts and bills") {
       {"id":"conv:billed","category":"conv:unit","slots":1,"name":"Billed","limit":2,
        "installation":[{"equipment":"conv:billed","max":1,"message":"One only"}]}]})");
     const auto plain = std::string("conv:plain_unit_with_a_very_long_identifier_text");
-    write(
-        folder / "buildings.jsonc",
-        buildings("conv_asset", "conv",
-                  module_entry(plain) + "," +
-                      module_entry("conv:billed",
-                                   R"(,"effects":["First"],"bill":{"workdays":4,"materials":{"steel":1.5}})"),
-                  R"(,"type":6)", R"(,"initial":{"equipment":"conv:billed","count":1})"));
+    write(folder / "buildings.jsonc",
+          buildings(
+              "conv_asset", "conv",
+              module_entry(plain) + "," +
+                  module_entry("conv:billed",
+                               R"(,"effects":["First"],"requirements":["Large bay.","Keep the vent clear."],
+                                      "bill":{"workdays":4,"materials":{"steel":1.5}})"),
+              R"(,"type":6)", R"(,"initial":{"equipment":"conv:billed","count":1})"));
     PackageLoader loader;
     loader.prepare(f.roots, {});
     const auto result = loader.commit();
@@ -691,7 +849,179 @@ TEST_CASE("Conversion supplies names, limits, texts and bills") {
     CHECK(choices[1].recipe == grid::parse_recipe("workdays:4,steel:1.5"));
     CHECK(choices[1].effects[0] == L"First");
     CHECK(choices[1].dependency == L"Has requirements");
+    const grid::RequirementNotes notes{L"Large bay.", L"Keep the vent clear."};
+    CHECK(choices[0].requirementNotes.empty());
+    CHECK(choices[1].requirementNotes == notes);
+    CHECK(choices[1].available);
+    CHECK(grid::library().at("conv:billed").buildings.at("conv_asset").part.requirementNotes == notes);
     grid::enable_installation(false);
+    const auto freeView = grid::view({"conv_asset", 1, 1}, 6);
+    REQUIRE(freeView);
+    const auto& freePart = freeView->groups.at(0).cells.at(1).choices.at(1);
+    CHECK(freePart.requirements.empty());
+    CHECK(freePart.requirementNotes == notes);
+    CHECK(freePart.available);
+    CHECK(grid::change(*freeView, 1, freePart.id));
+    grid::clear();
+}
+TEST_CASE("Four independent contributions combine and share a category on one design") {
+    const Folder f("selector-combined");
+    write(f.roots[0] / "91234/plant/building.ini",
+          "$TYPE_FACTORY\n$PRODUCTION steel 10\n$WORKERS_NEEDED 125\n");
+    write(f.roots[0] / "91234/unrelated/building.ini", "$TYPE_FACTORY\n$CONSUMPTION steel 10\n");
+    int n = 10;
+    for (const std::string id : {"extraunit", "motors", "controllers", "filters"}) {
+        const auto folder = f.roots[0] / std::to_string(n--) / "mbf";
+        const bool extra = id == "extraunit";
+        write(folder / "manifest.jsonc", manifest(id, extra ? needs("motors") : "", both));
+        write(folder / "equipment.jsonc",
+              extra ? R"({"version":1,"equipment":[{"id":"extraunit:a","category":"motors:unit","slots":1}]})"
+                    : equipment(id + ":a"));
+        const auto group =
+            extra
+                ? std::string{}
+                : R"("groups":[{"category":")" + id +
+                      R"(:unit","label":"Machines","shared":true,"capacity":{"basedOn":"workers","per":50}}],)";
+        write(folder / "buildings.jsonc",
+              R"({"version":1,"profiles":[{"selector":{"type":"factory","produces":"steel"},)" + group +
+                  R"("modules":[)" + module_entry(id + ":a") + "]}]}");
+    }
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 4);
+    const auto report = loader.commit();
+    REQUIRE(report->accepted.size() == 4);
+    CHECK_FALSE(grid::has_profile("91234/unrelated"));
+    grid::enable_installation(false);
+    const auto view = grid::view({"91234/plant", 1, 1}, 6);
+    REQUIRE(view);
+    REQUIRE(view->groups.size() == 3);
+    const auto library = grid::library();
+    CHECK(library.at("extraunit:a").buildings.at("91234/plant").capacity == 2);
+    bool installed = false;
+    unsigned cell = 0;
+    for (const auto& group : view->groups) {
+        for (const auto& choice : group.cells.front().choices)
+            if (choice.id == "extraunit:a")
+                installed = grid::change(*view, cell, choice.id);
+        cell += static_cast<unsigned>(group.cells.size());
+    }
+    CHECK(installed);
+    const auto other = grid::view({"91234/plant", 2, 2}, 6);
+    REQUIRE(other);
+    for (const auto& group : other->groups)
+        CHECK_FALSE(group.cells.front().installed);
+    grid::clear();
+}
+// Use independent namespaces because the library and plugin registries live for this process.
+TEST_CASE("Named category dependencies resolve before exclusions, regardless of package order") {
+    const Folder f("selector-chain");
+    const auto root = f.roots.front();
+    write(root / "95201/foundry/building.ini", "$TYPE_FACTORY\n$PRODUCTION steel 8\n");
+    write(root / "95201/consumer/building.ini", "$TYPE_FACTORY\n$CONSUMPTION steel 2\n");
+    auto add = [&](std::string item, std::string id, std::string target, std::string selectors = {}) {
+        const auto folder = root / item / "mbf";
+        write(folder / "manifest.jsonc", manifest(id, {}, both));
+        write(folder / "equipment.jsonc", equipment(id + ":a"));
+        write(folder / "buildings.jsonc", R"({"version":1,)" + selectors + R"("profiles":[{"selector":)" +
+                                              target + R"(,"groups":[{"category":")" + id +
+                                              R"(:unit","label":"Unit","capacity":1}],"modules":[)" +
+                                              module_entry(id + ":a") + "]}]}");
+    };
+    add("1", "achain", R"("achain:chosen")",
+        R"("selectors":{"achain:chosen":{"anyOf":["achain:inner",{"type":"school"}]},"achain:inner":{"hasCategory":"mchain:unit"}},)");
+    add("2", "bchain", R"({"type":"factory","exclude":{"hasCategory":"zchain:unit"}})");
+    add("3", "mchain", R"({"hasCategory":["zchain:unit","missing:unit"]})");
+    add("4", "zchain", R"({"produces":"steel"})");
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 4);
+    const auto report = loader.commit();
+    REQUIRE(report);
+    REQUIRE(report->accepted.size() == 4);
+    CHECK(report->messages.empty());
+    const auto library = grid::library();
+    CHECK(library.at("achain:a").buildings.contains("95201/foundry"));
+    CHECK(library.at("mchain:a").buildings.contains("95201/foundry"));
+    CHECK_FALSE(library.at("bchain:a").buildings.contains("95201/foundry"));
+    CHECK(library.at("bchain:a").buildings.contains("95201/consumer"));
+    CHECK(matches_provider("achain:chosen", "95201/foundry"));
+    CHECK_FALSE(matches_provider("achain:chosen", "95201/consumer"));
+    grid::clear();
+}
+
+TEST_CASE("Circular category dependencies leave unrelated rules available on the same asset") {
+    const Folder f("selector-cycles");
+    const auto root = f.roots.front();
+    write(root / "95202/plant/building.ini", "$TYPE_FACTORY\n");
+    write(root / "95202/shop/building.ini", "$TYPE_SHOP\n");
+    const auto folder = root / "1/mbf";
+    write(folder / "manifest.jsonc", manifest("loopcat", {}, both));
+    write(folder / "equipment.jsonc", R"({"version":1,"equipment":[
+        {"id":"loopcat:a","category":"loopcat:first","slots":1},
+        {"id":"loopcat:b","category":"loopcat:second","slots":1},
+        {"id":"loopcat:c","category":"loopcat:independent","slots":1},
+        {"id":"loopcat:d","category":"loopcat:negative","slots":1}
+    ]})");
+    write(folder / "buildings.jsonc", R"({"version":1,
+        "selectors":{"loopcat:gate":{"type":"factory","hasCategory":"loopcat:second"}},
+        "profiles":[
+          {"selector":"loopcat:gate","groups":[{"category":"loopcat:first","label":"A","capacity":1}],
+           "modules":[{"equipment":"loopcat:a","details":"A"}]},
+          {"selector":{"hasCategory":"loopcat:first"},"groups":[{"category":"loopcat:second","label":"B","capacity":1}],
+           "modules":[{"equipment":"loopcat:b","details":"B"}]},
+          {"selector":{"anyOf":[{"hasCategory":"loopcat:independent"},{"type":"factory"}]},
+           "groups":[{"category":"loopcat:independent","label":"C","capacity":1}],
+           "modules":[{"equipment":"loopcat:c","details":"C"}]},
+          {"selector":{"type":"factory","exclude":{"hasCategory":"loopcat:negative"}},
+           "groups":[{"category":"loopcat:negative","label":"D","capacity":1}],
+           "modules":[{"equipment":"loopcat:d","details":"D"}]}
+        ]})");
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 1);
+    const auto result = loader.commit();
+    REQUIRE(result);
+    REQUIRE(result->accepted.size() == 1);
+    CHECK(mentions(result->messages, "95202/plant", "circular category dependency"));
+    CHECK(mentions(result->messages, "loopcat:first", "loopcat:second"));
+    CHECK(mentions(result->messages, "95202/plant", "loopcat:negative"));
+    CHECK_FALSE(mentions(result->messages, "95202/shop", "loopcat:first"));
+    CHECK_FALSE(grid::has_profile("95202/shop"));
+    const auto view = grid::view({"95202/plant", 2, 3}, 6);
+    REQUIRE(view);
+    REQUIRE(view->groups.size() == 1);
+    CHECK(grid::library().at("loopcat:c").buildings.contains("95202/plant"));
+    CHECK_FALSE(matches_provider("loopcat:gate", "95202/plant"));
+    grid::clear();
+}
+
+TEST_CASE("An automatic profile can add a separate category to a fixed plugin grid") {
+    const auto asset = "95203/station";
+    const MbfEquipment part{sizeof(MbfEquipment), "extenddll:a", "extenddll:unit", 1};
+    REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
+    const MbfBuildingGroup group{"extenddll:unit", "Existing", 2, 0, nullptr};
+    const MbfGridPart choice{"extenddll:a", "Part", "Original part", nullptr, 1};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 6, asset, 1, &group};
+    REQUIRE(mbfGrid(&equipment_service())->configure(&spec, &choice, 1, nullptr) == MBF_OK);
+    const Folder f("plugin-addition");
+    write(f.roots.front() / asset / "building.ini", "$TYPE_FACTORY\n");
+    const auto folder = f.roots.front() / "1/mbf";
+    write(folder / "manifest.jsonc", manifest("addonjson", {}, both));
+    write(folder / "equipment.jsonc", equipment("addonjson:a"));
+    write(folder / "buildings.jsonc", R"({"version":1,"profiles":[
+       {"selector":{"hasCategory":"extenddll:unit"},"groups":[{"category":"addonjson:unit","label":"Addon","capacity":3}],
+        "modules":[{"equipment":"addonjson:a","details":"Addon"}]}]})");
+    PackageLoader loader;
+    REQUIRE(loader.prepare(f.roots, {}).accepted == 1);
+    const auto result = loader.commit();
+    REQUIRE(result);
+    CHECK(result->messages.empty());
+    const auto view = grid::view({asset, 2, 3}, 6);
+    REQUIRE(view);
+    REQUIRE(view->groups.size() == 2);
+    CHECK(view->groups[0].cells.size() == 2);
+    CHECK(view->groups[1].cells.size() == 3);
+    const auto library = grid::library();
+    CHECK(library.at("extenddll:a").buildings.contains(asset));
+    CHECK(library.at("addonjson:a").buildings.contains(asset));
     grid::clear();
 }
 } // namespace

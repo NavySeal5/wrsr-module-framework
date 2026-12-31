@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Modular Building Framework building profiles",
+  "title": "Module Framework building profiles",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "profiles"],
   "properties": {
     "$schema": {"type": "string", "minLength": 1},
     "version": {"const": 1},
+    "selectors": {"type":"object","propertyNames":{"$ref":"#/$defs/id"},"additionalProperties":{"$ref":"#/$defs/selector"}},
     "profiles": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/profile"}}
   },
   "$defs": {
@@ -26,11 +27,61 @@
         }
       }
     },
+    "choice": {"oneOf":[{"type":"string","minLength":1},{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}}]},
+    "range": {"type":"object","minProperties":1,"additionalProperties":false,"properties":{"min":{"type":"number","minimum":0},"max":{"type":"number","minimum":0}}},
+    "selector": {
+      "oneOf": [
+        {"$ref":"#/$defs/id"},
+        {"type":"object","minProperties":1,"additionalProperties":false,"properties":{
+          "type": {"$ref":"#/$defs/choice"},
+          "subtype": {"$ref":"#/$defs/choice"},
+          "asset": {"$ref":"#/$defs/choice"},
+          "workshop": {"$ref":"#/$defs/choice"},
+          "source": {"$ref":"#/$defs/choice"},
+          "produces": {"$ref":"#/$defs/choice"},
+          "consumes": {"$ref":"#/$defs/choice"},
+          "producesFamily": {"$ref":"#/$defs/choice"},
+          "consumesFamily": {"$ref":"#/$defs/choice"},
+          "stores": {"$ref":"#/$defs/choice"},
+          "storesFamily": {"$ref":"#/$defs/choice"},
+          "hasProperty": {"$ref":"#/$defs/choice"},
+          "hasConnection": {"$ref":"#/$defs/choice"},
+          "hasCategory": {"$ref":"#/$defs/choice"},
+          "hasStorage": {"$ref":"#/$defs/choice"},
+          "workers": {"$ref":"#/$defs/range"},
+          "educatedWorkers": {"$ref":"#/$defs/range"},
+          "productionCapacity": {"$ref":"#/$defs/range"},
+          "storageCapacity": {"$ref":"#/$defs/range"},
+          "residentCapacity": {"$ref":"#/$defs/range"},
+          "powerConsumption": {"$ref":"#/$defs/range"},
+          "footprint": {"$ref":"#/$defs/range"},
+          "usesElectricity": {"type":"boolean"},
+          "usesWater": {"type":"boolean"},
+          "usesHeating": {"type":"boolean"},
+          "anyOf": {"type":"array","minItems":1,"items":{"$ref":"#/$defs/selector"}},
+          "exclude": {"$ref":"#/$defs/selector"}
+        }}
+      ]
+    },
+    "slots": {"type":"integer","minimum":1,"maximum":128},
+    "formula": {
+      "type":"object","required":["basedOn","per"],"additionalProperties":false,
+      "properties":{
+        "basedOn":{"enum":["workers","educatedWorkers","productionCapacity","storageCapacity","residentCapacity","powerConsumption","footprint"]},
+        "per":{"type":"integer","minimum":1,"maximum":4294967295},
+        "min":{"$ref":"#/$defs/slots"},"max":{"$ref":"#/$defs/slots"}
+      }
+    },
     "profile": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["asset", "groups", "modules"],
+      "oneOf": [
+        {"required":["asset","groups","modules"],"not":{"anyOf":[{"required":["selector"]},{"required":["extraSlots"]}]}},
+        {"required":["selector"],"anyOf":[{"required":["modules"]},{"required":["extraSlots"]}],"not":{"anyOf":[{"required":["asset"]},{"required":["type"]},{"required":["baseProduction"]},{"required":["capacityProvider"]}]}}
+      ],
       "properties": {
+        "selector": {"$ref":"#/$defs/selector"},
+        "extraSlots": {"type":"object","minProperties":1,"propertyNames":{"$ref":"#/$defs/id"},"additionalProperties":{"$ref":"#/$defs/slots"}},
         "asset": {
           "type": "string",
           "maxLength": 63,
@@ -50,7 +101,9 @@
       "properties": {
         "category": {"$ref": "#/$defs/id"},
         "label": {"type": "string", "maxLength": 31, "pattern": "^[ -~]+$"},
-        "capacity": {"type": "integer", "minimum": 1, "maximum": 128},
+        "shared": {"type":"boolean"},
+        "allowExtensions": {"type":"array","items":{"type":"string","pattern":"^[a-z0-9._-]+$"}},
+        "capacity": {"oneOf":[{"$ref":"#/$defs/slots"},{"$ref":"#/$defs/formula"}]},
         "initial": {
           "type": "object",
           "additionalProperties": false,
@@ -69,6 +122,12 @@
       "properties": {
         "equipment": {"$ref": "#/$defs/id"},
         "details": {"type": "string", "maxLength": 59, "pattern": "^[ -~]+$"},
+        "requirements": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {"type": "string", "maxLength": 160, "pattern": "^[ -~]*[!-~][ -~]*$"}
+        },
         "effects": {
           "type": "array",
           "minItems": 1,

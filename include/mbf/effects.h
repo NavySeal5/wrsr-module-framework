@@ -95,4 +95,22 @@ static inline const MbfProductionEffectsApi* mbfProductionEffects(const MbfApi* 
     const MbfProductionEffectsApi* ext = (const MbfProductionEffectsApi*)e;
     return ext->productionVersion == MBF_PRODUCTION_EFFECTS_VERSION && ext->registerProduction ? ext : 0;
 }
+/* Optional linked simulation support. Register one set of properties at startup.
+ * createBound creates an inventory, claims all routes, then sends their first values.
+ * It closes the inventory on failure. Existing inventory functions still own the handle. */
+#define MBF_LINKED_EFFECTS_VERSION 1u
+typedef struct MbfLinkedEffectsApi {
+    MbfProductionEffectsApi previous;
+    uint32_t version;
+    uint32_t (*registerConsumer)(const char* consumer, uint32_t count, const char* const* properties,
+                                 MbfApplyEffect callback);
+    uint32_t (*createBound)(const char* consumer, const MbfInventorySpec* spec, uint64_t* handle);
+} MbfLinkedEffectsApi;
+static inline const MbfLinkedEffectsApi* mbfLinkedEffects(const MbfApi* api) {
+    const MbfEffectsApi* e = mbfEffects(api);
+    if (!e || e->structSize < sizeof(MbfLinkedEffectsApi))
+        return 0;
+    const MbfLinkedEffectsApi* ext = (const MbfLinkedEffectsApi*)e;
+    return ext->version == MBF_LINKED_EFFECTS_VERSION && ext->registerConsumer && ext->createBound ? ext : 0;
+}
 #endif

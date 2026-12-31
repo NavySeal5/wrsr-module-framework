@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace mbf {
@@ -57,10 +58,17 @@ enum class CheckMode { all, savedEquipment };
 [[nodiscard]] Predicate any_of(std::vector<Predicate> tests);
 [[nodiscard]] Predicate negate(Predicate test);
 
+struct EffectFilter {
+    std::string resource, family, component, category;
+    bool empty() const noexcept {
+        return resource.empty() && family.empty() && component.empty() && category.empty();
+    }
+};
 struct DataEffect {
     std::string id, property, group;
     double value = 0;
     bool scales_electricity = false;
+    EffectFilter filter;
 };
 enum class WearSource {
     exempt,
@@ -75,6 +83,10 @@ struct RepairRule {
     double share = .25; // Part of the installation cost that full wear adds to the native bill.
     bool operator==(const RepairRule&) const = default;
 };
+struct BehaviourBinding {
+    std::string id, binding;
+    std::map<std::string, std::variant<double, bool, std::string>, std::less<>> parameters;
+};
 struct Rules {
     std::uint32_t limit = std::numeric_limits<std::uint32_t>::max();
     std::string exclusive_group;
@@ -84,6 +96,9 @@ struct Rules {
     std::string display_name;
     std::vector<DataEffect> effects;
     RepairRule repair;
+    std::string subgroup;
+    std::string removal_waste;
+    std::vector<BehaviourBinding> behaviours;
 };
 
 struct Definition {
@@ -121,6 +136,7 @@ struct Installed {
     double condition = 1;
     std::string settings;
     std::string state;
+    std::uint32_t stateVersion = 1;
     bool operator==(const Installed&) const = default;
 };
 
@@ -151,7 +167,11 @@ struct Decision {
 };
 
 // Each inventory belongs to one building. The caller supplies a validated catalog for this session.
+namespace providers {
+class Runtime;
+}
 class Inventory {
+    friend class providers::Runtime;
     friend class WearBinding;
     friend class WearPlan;
 

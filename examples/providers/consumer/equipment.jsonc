@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "equipment": [{
+        "id": "meterkit:gauge",
+        "name": "Operating counter",
+        "category": "meterkit:instrument",
+        "slots": 1,
+        "effects": [
+            {"id":"meterkit:boost","property":"meter:rating","group":"meter:add","value":0.2}
+        ],
+        "behaviours": [
+            {"id":"meter:hours","binding":"elapsed"},
+            {"id":"meter:hours","binding":"double","parameters":{"rate":2}}
+        ]
+    }]
+}

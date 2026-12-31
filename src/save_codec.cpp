@@ -143,24 +143,90 @@ Record decode(std::string_view bytes) {
     return result;
 }
 
-std::string encode_image(const GridImage& image) {
+namespace {
+constexpr std::uint32_t image_magic = 0x3146574d; // MWF1
+constexpr std::uint32_t max_sections = 1024;
+struct Section {
+    std::string_view name;
+    std::uint32_t version;
+    bool required;
+    std::string GridImage::*field;
+    std::string_view prefix;
+};
+constexpr Section sections[] = {
+    {"instances", 1, true, &GridImage::instances, "MBFA1 "},
+    {"ports", 1, true, &GridImage::ports, "MBFP1\n"},
+    {"equipment", 1, true, &GridImage::equipment, "INV1"},
+    {"connections", 1, true, &GridImage::connections, "MBFL1 "},
+    {"maintenance", 1, true, &GridImage::maintenance, "MBFM1 "},
+    {"orders", 1, true, &GridImage::orders, "MBFO1 "},
+};
+const Section* find_section(std::string_view name) {
+    for (const auto& section : sections)
+        if (section.name == name)
+            return &section;
+    return nullptr;
+}
+void check_image(const GridImage& image) {
     require(!image.instances.empty() && !image.ports.empty() && !image.equipment.empty(),
             "Missing framework section");
+}
+} // namespace
+
+std::string encode_image(const GridImage& image) {
+    check_image(image);
+    require(image.extensions.size() <= max_sections - std::size(sections), "Too many sections");
     Writer writer;
-    writer.number(0x3246574d); // MWF2
-    writer.text(image.instances);
-    writer.text(image.ports);
-    writer.text(image.equipment);
+    writer.number(image_magic);
+    writer.number(static_cast<std::uint32_t>(std::size(sections) + image.extensions.size()));
+    const auto write = [&](std::string_view name, std::uint32_t version, bool required,
+                           std::string_view data) {
+        writer.key(name);
+        writer.number(version);
+        writer.number(required ? 1u : 0u);
+        writer.text(data);
+    };
+    for (const auto& section : sections)
+        write(section.name, section.version, section.required, image.*section.field);
+    for (const auto& [name, extension] : image.extensions) {
+        require(!find_section(name) && extension.version, "Invalid optional section");
+        write(name, extension.version, false, extension.payload);
+    }
     return writer.finish();
 }
 
 GridImage decode_image(std::string_view bytes) {
     Reader reader(bytes);
-    require(reader.number() == 0x3246574d, "Unsupported framework image");
-    GridImage image{reader.text(), reader.text(), reader.text()};
+    if (reader.number() != image_magic)
+        throw UnsupportedFormat{};
+    const auto count = reader.number();
+    require(count <= max_sections, "Too many sections");
+    GridImage image;
+    Names seen;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        auto name = reader.key();
+        const auto version = reader.number();
+        const auto flags = reader.number();
+        require(seen.insert(name).second && version && flags <= 1, "Invalid inventory section header");
+        const auto* section = find_section(name);
+        if (!section) {
+            if (flags)
+                throw UnsupportedFormat{};
+            image.extensions.emplace(std::move(name), OptionalSection{version, reader.text()});
+            continue;
+        }
+        if (version != section->version)
+            throw UnsupportedFormat{};
+        require(flags == static_cast<std::uint32_t>(section->required), "Incorrect section requirement");
+        auto& payload = image.*section->field;
+        payload = reader.text();
+        if (!payload.empty() && !payload.starts_with(section->prefix))
+            throw UnsupportedFormat{};
+    }
     reader.finish();
-    require(!image.instances.empty() && !image.ports.empty() && !image.equipment.empty(),
-            "Missing framework section");
+    for (const auto& section : sections)
+        require(!section.required || seen.contains(section.name), "Missing required inventory section");
+    check_image(image);
     return image;
 }
 
@@ -245,6 +311,9 @@ std::string encode_equipment(const Inventories& inventories) {
             writer.wide(std::bit_cast<std::uint64_t>(item.condition));
             writer.text(item.settings);
             writer.text(item.state);
+            if (item.stateVersion != 1)
+                throw UnsupportedFormat{};
+            writer.number(item.stateVersion);
         }
     }
     return writer.finish();
@@ -266,7 +335,10 @@ Inventories decode_equipment(std::string_view bytes) {
         std::vector<Installed> records;
         for (std::uint32_t j = 0; j < items; ++j) {
             records.push_back({reader.wide(), reader.key(), reader.key(), reader.number(), reader.text(),
-                               std::bit_cast<double>(reader.wide()), reader.text(), reader.text()});
+                               std::bit_cast<double>(reader.wide()), reader.text(), reader.text(),
+                               reader.number()});
+            if (records.back().stateVersion != 1)
+                throw UnsupportedFormat{};
         }
         const auto added = inventories.try_emplace(std::move(key), std::move(records), serial).second;
         require(added, "Duplicate building");

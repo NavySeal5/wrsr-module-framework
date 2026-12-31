@@ -115,6 +115,62 @@ const std::string instanceFixture = "MBFA1 a 2\n"
                                     "unit|70|10|1065353216|0|0|0|1128792064#a\n"
                                     "unit|70|9|1065353216|0|1120403456|0|1128792064#1\n";
 
+TEST_CASE("Recovery separates missing and ambiguous identities without reusing serials") {
+    InstanceTable instances;
+    InstanceTable::Unmatched missing;
+    InstanceTable::Live live{{secondNative, 42}};
+    SECTION("Ambiguous new indices") {
+        live.emplace(newIndex, 123);
+        live.emplace("unit|70|16|1065353216|0|1120403456|0|1128792064", 124);
+    }
+    SECTION("Missing building") {}
+    CHECK_THROWS(instances.restore(instanceFixture, live));
+    const auto remap = instances.restore(instanceFixture, live, &missing);
+    REQUIRE(missing == InstanceTable::Unmatched{firstNative + "#1"});
+    CHECK(remap.at(secondNative + "#a") == secondNative + "#a");
+    CHECK(instances.lifetime(firstNative, 456) == firstNative + "#b");
+    CHECK_THROWS(instances.restore(instanceFixture + "extra", live, &missing));
+    CHECK(instances.current(secondNative + "#a"));
+}
+
+TEST_CASE("Two previous owners cannot claim the same renumbered building") {
+    InstanceTable instances;
+    InstanceTable::Unmatched missing;
+    const auto owners = "MBFA1 a 3\n" + firstNative + "#1\n" + newIndex + "#2\n" + secondNative + "#a\n";
+    const auto remap = instances.restore(
+        owners, {{secondNative, 42}, {"unit|70|16|1065353216|0|1120403456|0|1128792064", 123}}, &missing);
+    CHECK(missing.size() == 2);
+    CHECK(remap.size() == 1);
+    CHECK(remap.at(secondNative + "#a") == secondNative + "#a");
+}
+
+TEST_CASE("A quick lifetime lookup requires an exact live building") {
+    InstanceTable instances;
+    InstanceTable::Placement pose{1065353216, 0, 1120403456, 0, 1128792064};
+    const auto key = instances.lifetime(firstNative, 42);
+    CHECK(instances.known_anchor(9, 42, "unit", 70, pose) == key);
+    CHECK(instances.matches_anchor(9, 42, "unit", 70, pose, key));
+    CHECK_FALSE(instances.matches_anchor(9, 42, "unit", 70, pose, "obsolete"));
+    CHECK_FALSE(instances.matches_anchor(9, 43, "unit", 70, pose, key));
+    CHECK(instances.known_anchor(9, 43, "unit", 70, pose).empty());
+    CHECK(instances.known_anchor(9, 42, "unit", 71, pose).empty());
+    CHECK(instances.known_anchor(9, 42, "uni", 70, pose).empty());
+    CHECK(instances.known_anchor(15, 42, "unit", 70, pose).empty());
+    for (auto& bits : pose) {
+        bits ^= 1;
+        CHECK(instances.known_anchor(9, 42, "unit", 70, pose).empty());
+        bits ^= 1;
+    }
+    REQUIRE(instances.forget(42));
+    CHECK(instances.known_anchor(9, 42, "unit", 70, pose).empty());
+    CHECK(instances.lifetime(firstNative, 42) != key);
+    instances.clear();
+    CHECK(instances.known_anchor(9, 42, "unit", 70, pose).empty());
+    instances.restore(instanceFixture, {{firstNative, 81}, {secondNative, 42}});
+    CHECK(instances.known_anchor(9, 81, "unit", 70, pose) == firstNative + "#1");
+    CHECK(instances.known_anchor(9, 42, "unit", 70, pose).empty());
+}
+
 TEST_CASE("A building keeps its instance serial through a restart and an index change") {
     InstanceTable instances;
     const InstanceTable::Live after{{firstNative, 42}, {secondNative, 47}};
@@ -135,20 +191,10 @@ TEST_CASE("A building keeps its instance serial through a restart and an index c
     CHECK(instances.capture(moved) == upgraded);
 }
 
-TEST_CASE("The legacy inventory can bind only to exact original keys") {
+TEST_CASE("A missing identity table cannot create new serials") {
     InstanceTable instances;
-    const InstanceTable::Live live{{newIndex, 7}, {secondNative, 8}};
-    const auto remap = instances.restore({}, live);
-    CHECK_FALSE(remap.contains(firstNative));
-    CHECK(remap.at(newIndex) == instances.anchor(newIndex, 7));
-    CHECK(remap.at(secondNative) == instances.anchor(secondNative, 8));
-    const auto migrated = instances.capture({{newIndex, 7}});
-    CHECK_FALSE(InstanceTable::empty_manifest(migrated));
-    CHECK(instances.anchor(secondNative, 8) == remap.at(secondNative));
-    const auto reloaded = instances.restore(migrated, live);
-    CHECK(reloaded.size() == 1);
-    CHECK(reloaded.at(remap.at(newIndex)) == remap.at(newIndex));
-    CHECK(instances.anchor(secondNative, 8) != remap.at(secondNative));
+    CHECK_THROWS(instances.restore({}, {{newIndex, 7}}));
+    CHECK_THROWS(InstanceTable::empty_manifest({}));
 }
 
 TEST_CASE("An observed replacement retires its instance serial even on the same day") {
@@ -162,7 +208,10 @@ TEST_CASE("An observed replacement retires its instance serial even on the same 
     CHECK(instances.anchor(firstNative, 20) == firstNative + "#3");
     instances.observe({});
     CHECK(instances.anchor(firstNative, 20) == firstNative + "#4");
+    CHECK(instances.take_retirements());
+    CHECK_FALSE(instances.take_retirements());
     instances.forget(20);
+    CHECK(instances.take_retirements());
     CHECK(instances.anchor(firstNative, 20) == firstNative + "#5");
     // Reuse of the same address for a different native index retires its previous key.
     CHECK(instances.anchor(secondNative, 20) == secondNative + "#6");

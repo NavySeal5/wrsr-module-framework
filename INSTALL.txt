@@ -1,0 +1,53 @@
+Module Framework 0.6.1
+Copyright (C) 2026 NavySeal5
+SPDX-License-Identifier: GPL-3.0-only
+
+This software comes without warranty. You can redistribute it and change
+it under version 3 of the GNU General Public License. See LICENSE.
+
+Install and update
+
+Use Workers & Resources: Soviet Republic 1.2.0.9, TesmioLoader API 4 and
+Vanilla UI Extender 1.21 or later. Enable a mod that supplies equipment.
+For a Workshop installation, subscribe to the items and restart the
+launcher. Enable the plugins. A manual DLL takes priority. Check the
+active path in tesmioloader/tesmioloader.log.
+
+For a private test, close the game. Copy the files in plugins into
+tesmioloader/plugins. Keep the existing INI when you update. The extender
+reads icons from the media_soviet folder in the local Workshop item.
+The loader does not load the DLL from workshop_wip.
+
+Keep a copy of your settings before an update. Use folder saves. Disable
+ZIP for saves and autosaves. Back up the entire save folder. Use a
+disposable republic for a candidate. See README.txt for operation and
+recovery. Before removal, finish open orders and save a copy. Close the
+game. Disable dependent mods first. Unsubscribe or remove the manual
+DLL and its INI. Keep the old save with its matching mods.
+
+Build from source.zip
+
+Extract the archive into an empty directory. Use an x64 Visual Studio
+2022 developer PowerShell with MSVC, ml64, the Windows SDK, CMake 3.25
+or later and Ninja. Set VCPKG_ROOT to a bootstrapped vcpkg checkout.
+Run these commands from the extracted directory.
+
+cmake --preset Release -DBUILD_INTEGRATION=ON -DTESMIO_SDK:PATH=./third_party/tesmio
+cmake --build --preset Release
+ctest --preset Release --output-on-failure
+
+The output is build/Release/ModularFramework.dll. The source includes
+the API headers, Dear ImGui, tests, build files and artwork. No other
+mod repository is required. The vcpkg manifest pins the registry baseline.
+The test tools can require a network connection on the first build.
+
+Dependencies
+
+Dear ImGui 1.92.8 including Direct3D 11 uses the MIT license. See
+Dear-ImGui-LICENSE.txt and the notices in third_party/imgui.
+TesmioLoader API 4 includes its license in third_party/tesmio/LICENSE.
+Vanilla UI Extender API 1 and Construction Resources API 1 use GPL-3.0-only.
+The Construction Resources copy has an origin comment dated 2026-12-26.
+The other bundled dependencies retain their upstream source and notices.
+Catch2 3.11.0 (BSL-1.0) is for tests. Google Benchmark 1.9.4 (Apache-2.0)
+is optional. Neither test library is part of the game DLL.

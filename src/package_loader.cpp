@@ -2,12 +2,15 @@
 #define NOMINMAX
 #include "package_loader.hpp"
 #include "building_modules.hpp"
+#include "builtin_properties.hpp"
 #include "definitions.hpp"
 #include "effects.hpp"
 #include "equipment.hpp"
 #include "grid.hpp"
 #include "local_input.hpp"
+#include "providers.hpp"
 #include "resource_requests.hpp"
+#include "transformer.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -60,6 +63,71 @@ std::pair<std::string, std::string> read_part(const fs::path& folder, const std:
     return {local::utf8(path), local::read_input(path)};
 }
 
+// The first root is the game's workshop_wip directory. Use the same item
+// precedence as package discovery and never traverse linked directories.
+Designs read_designs(std::span<const fs::path> roots, std::vector<PackageMessage>& messages) {
+    Designs out;
+    auto read = [&](const fs::path& file, const std::string& id, const std::string& source) {
+        try {
+            std::error_code ec;
+            if (id.empty() || id.size() > 63 || !fs::exists(file, ec) || out.contains(id))
+                return;
+            auto facts = design_facts(id, source, local::read_input(local::local_path(file)));
+            auto bounds = file;
+            bounds.replace_extension(".bbox");
+            if (fs::exists(bounds, ec)) {
+                try {
+                    const auto area = design_footprint(local::read_input(local::local_path(bounds)));
+                    if (area)
+                        facts.numbers["footprint"] = *area;
+                } catch (const std::exception& e) {
+                    messages.push_back({false, e.what()});
+                }
+            }
+            if (facts.values.contains("type"))
+                out.emplace(id, std::move(facts));
+        } catch (const std::exception& e) {
+            messages.push_back({false, e.what()});
+        }
+    };
+    auto each = [&](const fs::path& folder, auto visit) {
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            visit(it->path());
+    };
+    if (!roots.empty() && roots.front().filename() == "workshop_wip") {
+        const auto media = roots.front().parent_path();
+        each(media / "buildings_types", [&](const auto& file) {
+            if (file.extension() == ".ini")
+                read(file, local::utf8(file.stem()), "vanilla");
+        });
+        // Bundled community buildings use the original folder spelling in the game asset ID.
+        each(media / "cwc" / "buildings", [&](const auto& folder) {
+            read(folder / "building.ini", "CWC_" + local::utf8(folder.filename()), "vanilla");
+        });
+        each(media, [&](const auto& dlc) {
+            if (!dlc.filename().native().starts_with(L"dlc"))
+                return;
+            each(dlc / "buildings", [&](const auto& folder) {
+                read(folder / "building.ini",
+                     "DLC" + local::utf8(dlc.filename()).substr(3) + "_" + local::utf8(folder.filename()),
+                     "dlc");
+            });
+        });
+    }
+    for (const auto& entry : discover(roots, messages)) {
+        const auto& item = entry.second;
+        each(item, [&](const auto& folder) {
+            const auto asset = local::utf8(item.filename()) + "/" + local::utf8(folder.filename());
+            if (ports::workshop_asset(asset))
+                read(folder / "building.ini", asset, "workshop");
+        });
+    }
+    return out;
+}
+
+using Combined = std::map<std::string, BuildingProfile, std::less<>>;
+
 // Name for equipment without a display name. The module window accepts 35 bytes.
 std::string readable(std::string_view id) {
     auto name = std::string(id.substr(id.find_last_of(":.") + 1));
@@ -90,7 +158,7 @@ void request_materials(const BuildingProfile& item) {
 
 // A DLL and a JSONC file use the same configure functions.
 void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipmentFit accepts,
-               MbfCostPermille costPermille) {
+               MbfCostPermille costPermille, bool extend) {
     const auto registry = registered_catalog();
     std::vector<MbfBuildingGroup> groups;
     groups.reserve(item.groups.size());
@@ -104,6 +172,7 @@ void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipm
                                     [](const auto& m) { return m.bill.has_value(); });
     const auto count = item.modules.size();
     std::vector<std::string> names(count);
+    std::vector<grid::RequirementNotes> notes(count);
     std::vector<grid::Recipe> recipes(count);
     std::vector<std::vector<MbfConstructionMaterial>> materials(count);
     std::vector<MbfGridPart> parts;
@@ -116,6 +185,8 @@ void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipm
             throw std::logic_error("missing equipment " + m.equipment);
         const auto& rules = definition->rules;
         names[i] = rules.display_name.empty() ? readable(m.equipment) : rules.display_name;
+        for (const auto& line : m.requirements)
+            notes[i].emplace_back(line.begin(), line.end());
         parts.push_back({m.equipment.c_str(), names[i].c_str(), m.details.c_str(), nullptr,
                          std::clamp(rules.limit, 1U, maximum_limit)});
         info.push_back({m.equipment.c_str(),
@@ -133,11 +204,10 @@ void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipm
                          static_cast<std::uint32_t>(materials[i].size()), materials[i].data()});
     }
     const auto size = static_cast<std::uint32_t>(count);
-    const auto status =
-        grid::configure_package(&spec, parts.data(), size, info.data(), billed ? bills.data() : nullptr,
-                                item.baseProduction, capacity, accepts, costPermille);
-    if (status != MBF_OK)
-        throw std::runtime_error("cannot register the profile of " + item.asset);
+    std::map<std::string, Names> extensions;
+    for (const auto& group : item.groups)
+        extensions.emplace(group.category, group.extensions);
+
     // Separate bills of replacements. A package profile has no linked simulation.
     std::vector<std::vector<MbfConstructionMaterial>> swapMaterials;
     std::vector<MbfReplacementBill> swaps;
@@ -153,14 +223,17 @@ void configure(const BuildingProfile& item, MbfCapacityQuery capacity, MbfEquipm
             swaps.push_back({entry.equipment.c_str(), m.equipment.c_str(), recipe.days,
                              static_cast<std::uint32_t>(list.size()), list.data()});
         }
-    if (swaps.empty())
-        return;
-    const auto* replacement = mbfReplacement(&equipment_service());
-    if (replacement->configureReplacement(item.asset.c_str(), nullptr,
-                                          static_cast<std::uint32_t>(swaps.size()), swaps.data()) != MBF_OK)
-        throw std::runtime_error("cannot register the replacement bills of " + item.asset);
+    const auto status = grid::configure_package(
+        &spec, parts.data(), size, info.data(), billed ? bills.data() : nullptr, item.baseProduction,
+        capacity, accepts, costPermille, notes, extensions, extend, swaps);
+    if (status != MBF_OK)
+        throw std::runtime_error("cannot register the profile of " + item.asset);
 }
 } // namespace
+
+Designs scan_designs(std::span<const fs::path> roots, std::vector<PackageMessage>& messages) {
+    return read_designs(roots, messages);
+}
 
 bool package_name(std::string_view id) {
     return !id.empty() && id.size() <= 125 &&
@@ -242,13 +315,23 @@ PreparedResult PackageLoader::prepare(std::span<const fs::path> roots, const Nam
                                                 need);
             if (id == "mbf" && !package.declaration())
                 throw std::invalid_argument(manifest.id_location + ": the namespace mbf is reserved");
-            bool production = false;
+            bool production = false, waste = false, pollution = false;
+            Names properties, electricity;
             for (const auto& name : manifest.files) {
                 auto part = read_part(folders[index], name);
                 const auto catalog = read_definitions(part.first, part.second, id);
                 for (const auto& [equipment, definition] : catalog.definitions())
-                    for (const auto& effect : definition.rules.effects)
-                        production = production || effect.property == rate_property;
+                    for (const auto& effect : definition.rules.effects) {
+                        production = production || effect.property == rate_property ||
+                                     recipe_property(effect.property) ||
+                                     recipe_power(effect.property, effect.filter);
+                        properties.insert(effect.property);
+                        if (effect.property == electricity_property &&
+                            !recipe_power(effect.property, effect.filter))
+                            electricity.insert(effect.filter.component);
+                        waste = waste || effect.property == "mbf:waste_production";
+                        pollution = pollution || effect.property == "mbf:pollution_production";
+                    }
                 package.files.push_back(std::move(part));
             }
             for (const auto& name : manifest.buildings) {
@@ -261,6 +344,10 @@ PreparedResult PackageLoader::prepare(std::span<const fs::path> roots, const Nam
             }
             check_assets(package.profiles);
             result.production = result.production || production;
+            result.properties.merge(properties);
+            result.electricity.merge(electricity);
+            result.waste = result.waste || waste;
+            result.pollution = result.pollution || pollution;
             ready.insert(id);
             for (const auto& item : package.profiles)
                 request_materials(item);
@@ -269,11 +356,29 @@ PreparedResult PackageLoader::prepare(std::span<const fs::path> roots, const Nam
             reject(manifest.file + ": " + id + ": " + e.what());
         }
     }
+    designs_.clear();
+    if (!packages_.empty())
+        designs_ = read_designs(roots, result.messages);
     result.accepted = packages_.size();
     result.rejected = found - packages_.size() - skipped;
     return result;
 }
 
+namespace {
+ProfileRestrictions extension_rules(const std::string& asset, BuildingProfile& base) {
+    ProfileRestrictions rules;
+    const auto layout = grid::extension_base(asset);
+    if (!layout) {
+        rules.locked = true;
+        return rules;
+    }
+    base.type = layout->type;
+    for (const auto& category : layout->categories)
+        rules.categories.insert(category.first);
+    rules.equipment = layout->equipment;
+    return rules;
+}
+} // namespace
 std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
     if (committed_)
         return std::nullopt;
@@ -281,6 +386,9 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
     CommitResult result;
     std::map<std::string, const Package*, std::less<>> loaded;
     std::map<std::string, std::string, std::less<>> assets;
+    Combined combined;
+    NamedSelectors selectors;
+    std::vector<ProfileContribution> contributions;
     for (const auto& package : packages_) {
         const auto& manifest = package.manifest;
         const auto& id = manifest.id;
@@ -300,7 +408,7 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
             if (package.declaration()) {
                 const auto registry = registered_catalog();
                 const bool present =
-                    property_registered(id) ||
+                    property_registered(id) || selector_registered(id) || providers::registered(id) ||
                     std::any_of(registry.definitions().begin(), registry.definitions().end(),
                                 [&](const auto& entry) { return prefix(entry.first) == id; });
                 if (!present)
@@ -314,6 +422,11 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
                     if (registry.find(equipment))
                         continue;
                     ++output.equipment;
+                    for (const auto& behaviour : definition.rules.behaviours) {
+                        const auto owner = prefix(behaviour.id);
+                        if ((owner != id && !required.contains(owner)) || !providers::valid(behaviour))
+                            throw std::invalid_argument("missing or incompatible behaviour " + behaviour.id);
+                    }
                     for (const auto& effect : definition.rules.effects) {
                         const auto provider = prefix(effect.property);
                         if (provider != "mbf" && provider != id && !required.contains(provider))
@@ -326,7 +439,18 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
                 const auto unknown = check_profiles(package.profiles, catalog, id, required, external);
                 if (!unknown.empty())
                     throw std::invalid_argument(unknown.front());
+                auto next = selectors;
+                for (const auto& item : package.profiles)
+                    for (const auto& [key, selector] : item.selectors)
+                        if (!next.emplace(key, selector).second)
+                            throw std::invalid_argument("duplicate selector " + key);
                 for (const auto& item : package.profiles) {
+                    for (const auto& entry : item.selectors)
+                        validate_selector(entry.second, next, id, required);
+                    if (const auto* target = item.target()) {
+                        validate_selector(*target, next, id, required);
+                        continue;
+                    }
                     const auto earlier = assets.find(item.asset);
                     if (earlier != assets.end())
                         throw std::invalid_argument(item.location + ": asset " + item.asset +
@@ -336,39 +460,14 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
                                                     " already has a profile of a plugin");
                 }
                 publish_definitions(catalog);
+                selectors.swap(next);
                 for (const auto& item : package.profiles) {
-                    MbfCapacityQuery capacity{};
-                    MbfEquipmentFit accepts{};
-                    MbfCostPermille costPermille{};
-                    if (!item.capacityProvider.empty()) {
-                        const auto service = MBF_CAPACITY_PREFIX + item.capacityProvider;
-                        const auto* api = resolve ? resolve(service.c_str()) : nullptr;
-                        if (api && api->structSize >= sizeof(*api)) {
-                            if (api->apiVersion == MBF_CAPACITY_VERSION)
-                                capacity = api->capacity;
-                            else if (api->apiVersion == MBF_CAPACITY_COST_VERSION &&
-                                     api->structSize >= sizeof(MbfCapacityCostApi)) {
-                                const auto* priced = reinterpret_cast<const MbfCapacityCostApi*>(api);
-                                if (priced->fit.accepts && priced->costPermille) {
-                                    capacity = api->capacity;
-                                    accepts = priced->fit.accepts;
-                                    costPermille = priced->costPermille;
-                                }
-                            } else if (api->apiVersion == MBF_CAPACITY_FIT_VERSION &&
-                                       api->structSize >= sizeof(MbfCapacityFitApi)) {
-                                accepts = reinterpret_cast<const MbfCapacityFitApi*>(api)->accepts;
-                                if (accepts)
-                                    capacity = api->capacity;
-                            }
-                        }
-                        if (!capacity) {
-                            result.messages.push_back(
-                                {false, item.asset + ": no slots. Missing service " + service});
-                            capacity = [](const char*, float, float) -> uint32_t { return 0; };
-                        }
+                    if (item.target())
+                        contributions.push_back({id, &item});
+                    else {
+                        combined.emplace(item.asset, item);
+                        assets.emplace(item.asset, id);
                     }
-                    configure(item, capacity, accepts, costPermille);
-                    assets.emplace(item.asset, id);
                 }
             }
             loaded.emplace(id, &package);
@@ -381,6 +480,69 @@ std::optional<CommitResult> PackageLoader::commit(ResolveCapacity resolve) {
             result.messages.push_back({true, manifest.file + ": " + id + ": unknown error"});
         }
     }
+    const auto catalog = registered_catalog();
+    for (const auto& [asset, item] : combined) {
+        auto& facts = designs_[asset];
+        facts.asset = asset;
+        facts.values["asset"].insert(asset);
+    }
+    Names extending;
+    for (auto& [asset, facts] : designs_) {
+        auto existing = combined.find(asset);
+        BuildingProfile automatic;
+        ProfileRestrictions plugin;
+        if (existing == combined.end() && (grid::has_profile(asset) || has_building_profile(asset))) {
+            plugin = extension_rules(asset, automatic);
+            if (!plugin.locked)
+                extending.insert(asset);
+        }
+        auto& base = existing == combined.end() ? automatic : existing->second;
+        for (auto& message : resolve_contributions(base, facts, contributions, catalog, selectors, plugin))
+            result.messages.push_back({false, std::move(message)});
+        if (!automatic.asset.empty())
+            combined.emplace(asset, std::move(automatic));
+    }
+    for (const auto& entry : combined) {
+        const auto& item = entry.second;
+        try {
+            MbfCapacityQuery capacity{};
+            MbfEquipmentFit accepts{};
+            MbfCostPermille costPermille{};
+            if (!item.capacityProvider.empty()) {
+                const auto service = MBF_CAPACITY_PREFIX + item.capacityProvider;
+                const auto* api = resolve ? resolve(service.c_str()) : nullptr;
+                if (api && api->structSize >= sizeof(*api)) {
+                    if (api->apiVersion == MBF_CAPACITY_VERSION)
+                        capacity = api->capacity;
+                    else if (api->apiVersion == MBF_CAPACITY_COST_VERSION &&
+                             api->structSize >= sizeof(MbfCapacityCostApi)) {
+                        const auto* priced = reinterpret_cast<const MbfCapacityCostApi*>(api);
+                        if (priced->fit.accepts && priced->costPermille) {
+                            capacity = api->capacity;
+                            accepts = priced->fit.accepts;
+                            costPermille = priced->costPermille;
+                        }
+                    } else if (api->apiVersion == MBF_CAPACITY_FIT_VERSION &&
+                               api->structSize >= sizeof(MbfCapacityFitApi)) {
+                        accepts = reinterpret_cast<const MbfCapacityFitApi*>(api)->accepts;
+                        if (accepts)
+                            capacity = api->capacity;
+                    }
+                }
+                if (!capacity) {
+                    result.messages.push_back({false, item.asset + ": no slots. Missing service " + service});
+                    capacity = [](const char*, float, float) -> uint32_t { return 0; };
+                }
+            }
+            configure(item, capacity, accepts, costPermille, extending.contains(item.asset));
+        } catch (const std::exception& e) {
+            result.messages.push_back({true, item.location + ": " + e.what()});
+            auto& present = designs_.at(item.asset).values["hasCategory"];
+            for (const auto& group : item.groups)
+                present.erase(group.category);
+        }
+    }
+    publish_selectors(std::move(selectors), std::move(designs_));
     packages_.clear();
     return result;
 }

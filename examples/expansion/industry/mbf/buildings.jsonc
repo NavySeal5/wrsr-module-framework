@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "selectors": {
+    "industry:steel": {"type": "factory", "produces": "steel"}
+  },
+  "profiles": [{
+    "selector": "industry:steel",
+    "groups": [{
+      "category": "industry:motor",
+      "label": "Motors",
+      "capacity": {"basedOn": "workers", "per": 50, "min": 1, "max": 8},
+      "shared": true,
+      "allowExtensions": ["upgrade"]
+    }],
+    "modules": [{"equipment": "industry:drive", "details": "Steel plant drive."}]
+  }]
+}

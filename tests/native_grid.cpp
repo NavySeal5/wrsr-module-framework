@@ -6,6 +6,7 @@
 #include "native_transformer.hpp"
 #include "overlay_panel.hpp"
 #include "save_events.hpp"
+#include "save_file_io.hpp"
 #include "search_input.hpp"
 #include "snapshot_files.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -143,6 +144,11 @@ TEST_CASE("The library summarizes a module once across buildings and mirrored pr
           std::vector<std::wstring>{L"2 adjacent free slots", L"Needs electricity", L"Installed boiler"});
     CHECK_FALSE(summary.effectsVary);
     CHECK_FALSE(summary.requirementsVary);
+    mill.part.effectSummary = {L"Water use +4%", L"Power -1%", L"Service +2%"};
+    const auto automatic = summarize(module);
+    CHECK(automatic.effectsVary);
+    CHECK(automatic.effects.size() == 5);
+    mill.part.effectSummary.clear();
     mill.part.effects[0] = L"Fuel use -10%";
     mill.part.dependency = L"Heat exchanger";
     const auto changed = summarize(module);
@@ -151,6 +157,25 @@ TEST_CASE("The library summarizes a module once across buildings and mirrored pr
     CHECK(changed.effects.size() == 3);
     CHECK(changed.requirements.size() == 4);
 }
+TEST_CASE("The library combines identical requirement notes and marks different profiles") {
+    grid::LibraryModule module{"notes:unit", L"Units", L"Pump", 1};
+    module.conditions = {L"Install a motor."};
+    auto& first = module.buildings["notes_a"].part;
+    first.requirementNotes = {L"Use the lower deck.", L"Keep the inlet clear."};
+    auto& second = module.buildings["notes_b"].part;
+    second.requirementNotes = first.requirementNotes;
+    const auto same = summarize(module);
+    CHECK_FALSE(same.requirementsVary);
+    CHECK(same.requirements == grid::RequirementNotes{L"1 free slot", L"Install a motor.",
+                                                      L"Use the lower deck.", L"Keep the inlet clear."});
+    second.requirementNotes[0] = L"Use the upper deck.";
+    const auto varied = summarize(module);
+    CHECK(varied.requirementsVary);
+    CHECK(varied.requirements.size() == 5);
+    CHECK(varied.requirements.back() == L"Use the upper deck.");
+    CHECK_FALSE(varied.effectsVary);
+}
+
 TEST_CASE("The library hides unassigned modules and empty categories and restores them") {
     auto* gui = ImGui::CreateContext();
     auto& io = ImGui::GetIO();
@@ -272,21 +297,32 @@ TEST_CASE("The library can scroll to a category below the first page") {
     CHECK(window.matches().front() > "test:module17");
     ImGui::DestroyContext(gui);
 }
-TEST_CASE("The library groups enabled connections by family across buildings") {
+TEST_CASE("The library offers each connection type only where a spot accepts it") {
+    for (unsigned type = 0; type < ports::typeCount; ++type) {
+        CAPTURE(type);
+        grid::Library modules;
+        ports::Building building{};
+        building.moduleSlots = 1;
+        building.spots = {{"point", ports::only(type)}};
+        add_connections(modules, "12/plant", building);
+        REQUIRE(modules.size() == 1);
+        CHECK(modules.contains(ports::types[type].id));
+    }
+}
+TEST_CASE("The library groups compatible connections by family across buildings") {
     grid::Library modules;
-    transformer::Building building{};
+    ports::Building building{};
     building.moduleSlots = 3;
-    building.spots = {{"shared", transformer::Access::shared},
-                      {"out", transformer::Access::mv},
-                      {"heat", transformer::only(2)}};
-    add_connections(modules, "12/plant", building, 1);
+    building.spots = {{"shared", ports::Access::shared}, {"out", ports::Access::mv}};
+    add_connections(modules, "12/plant", building);
     REQUIRE(modules.size() == 2);
     const auto& mv = modules.at("mbf.test_mv").buildings.at("12/plant");
     CHECK(mv.limit == 2);
     CHECK(mv.capacity == 3);
     CHECK(mv.part.pixels.size() == 120);
     CHECK(modules.at("mbf.test_hv").buildings.at("12/plant").limit == 1);
-    add_connections(modules, "19/station", building, 3);
+    building.spots.push_back({"heat", ports::only(2)});
+    add_connections(modules, "19/station", building);
     REQUIRE(modules.size() == 3);
     CHECK(modules.at("mbf.test_mv").buildings.size() == 2);
     CHECK(modules.at("mbf.test_mv").categoryName == L"Connections");
@@ -345,7 +381,10 @@ void saved(Byte* world) {
     // An autosave can set the ZIP flag inside the native call.
     world[0x14dee] = zipSave ? 1 : 0;
     if (slotPath.filename() != "terrain_reload") {
-        CHECK(fs::exists(slotPath / "ModularFramework.saving"));
+        if (fs::exists(slotPath))
+            CHECK(fs::exists(slotPath / "ModularFramework.saving"));
+        else
+            REQUIRE(fs::create_directory(slotPath));
         if (skipFolder)
             return;
         if (!incompleteWrite)
@@ -431,6 +470,81 @@ bool shown(std::wstring_view value) {
     return std::find(labels.begin(), labels.end(), value) != labels.end();
 }
 } // namespace
+
+TEST_CASE("The library and installer display profile text under Requirements") {
+    grid::clear();
+    grid::enable_installation(false);
+    const MbfEquipment part{sizeof(MbfEquipment), "notes:pump", "notes:unit", 1};
+    REQUIRE(equipment_service().registerEquipment(&part) == MBF_OK);
+    const MbfBuildingGroup group{part.category, "Pumps", 1, 0, nullptr};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 70, "notes_plant", 1, &group};
+    const MbfGridPart option{part.id, "Pump", "Supplies water.", nullptr, 1};
+    const grid::RequirementNotes notes[]{{L"Use the lower deck.", L"Keep the inlet clear."}};
+    REQUIRE(grid::configure_package(&spec, &option, 1, nullptr, nullptr, 1, nullptr, nullptr, nullptr,
+                                    notes) == MBF_OK);
+    const auto view = grid::view({"notes_plant", 1, 1}, 70);
+    REQUIRE(view);
+    auto preview = *view;
+    auto& cell = preview.groups.at(0).cells.at(0);
+    REQUIRE_FALSE(open_installer(nullptr, preview, 0, true));
+    auto& proposal = cell.choices.at(0);
+    proposal.effectSummary = {L"Pump flow +2%", L"Power use -5%", L"Production 100% to 102%"};
+    proposal.effects = {L"Author note", L"See module details"};
+    REQUIRE(open_installer(nullptr, preview, 0));
+    auto* gui = ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = {1160, 680};
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefaultVector();
+    unsigned char* atlas{};
+    int width{}, height{};
+    io.Fonts->GetTexDataAsRGBA32(&atlas, &width, &height);
+    // Capture the rendered text in memory. Never use the system clipboard.
+    std::string rendered;
+    io.UserData = &rendered;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        *static_cast<std::string*>(ImGui::GetIO().UserData) = text;
+    };
+    const auto check = [&](auto draw, bool removal = false) {
+        rendered.clear();
+        ImGui::NewFrame();
+        ImGui::LogToClipboard();
+        draw();
+        ImGui::LogFinish();
+        ImGui::Render();
+        CHECK(rendered.find("Pump flow +2%") != std::string::npos);
+        CHECK(rendered.find("Power use -5%") != std::string::npos);
+        CHECK(rendered.find("Production 100% to 102%") != std::string::npos);
+        CHECK(rendered.find("Author note") != std::string::npos);
+        CHECK(rendered.find("See module details") == std::string::npos);
+        if (removal) {
+            CHECK(rendered.find("Remove this module?") != std::string::npos);
+            return;
+        }
+        const auto first = rendered.find("Use the lower deck.");
+        const auto last = rendered.find("Keep the inlet clear.");
+        CHECK(rendered.find("Requirements") < first);
+        CHECK(first < last);
+        CHECK(last != std::string::npos);
+    };
+    check([] { draw_installer(); });
+    close_installer();
+    cell.installed = std::make_shared<grid::Part>(proposal);
+    cell.keep = L"Another module";
+    REQUIRE_FALSE(open_installer(nullptr, preview, 0, true));
+    cell.keep.clear();
+    REQUIRE(open_installer(nullptr, preview, 0, true));
+    check([] { draw_installer(); }, true);
+    close_installer();
+    auto modules = grid::library();
+    modules.at(part.id).buildings.begin()->second.part = proposal;
+    grid::Library onlyPump;
+    onlyPump.emplace(part.id, std::move(modules.at(part.id)));
+    LibraryWindow library(std::move(onlyPump));
+    check([&] { CHECK(library.draw()); });
+    ImGui::DestroyContext(gui);
+    grid::clear();
+}
 
 TEST_CASE("The installer remembers accepted choices by category and resets the quantity") {
     grid::clear();
@@ -555,9 +669,12 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     REQUIRE(releaseCall);
     const auto& api = equipment_service();
     const MbfEquipment part{sizeof(MbfEquipment), "mock:boiler", "mock:heat", 1};
-    REQUIRE(api.registerEquipment(&part) == MBF_OK);
     const MbfEquipment extra{sizeof(MbfEquipment), "mock:boost", part.category, 1};
-    REQUIRE(api.registerEquipment(&extra) == MBF_OK);
+    register_definitions("mock.jsonc", R"({"version":1,"equipment":[
+        {"id":"mock:boiler","category":"mock:heat","slots":1,"removalWaste":{"waste_steel":0.375}},
+        {"id":"mock:boost","category":"mock:heat","slots":1,"removalWaste":{"waste_other":2}}
+    ]})",
+                         "mock");
     const MbfBuildingGroup groups[]{{part.category, "Boilers", 2, 1, part.id},
                                     {"mock:aux", "Auxiliary", 1, 0, nullptr}};
     const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 70, "mock_plant", 2, groups};
@@ -618,8 +735,13 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         Controls controls{print, nullptr, nullptr, base};
         float top = 0;
         const bool firstUse = unmarked_session() != 0;
+        const bool confirm = firstUse && state.confirmSession == unmarked_session();
         draw_grid(controls, context, window, {{model.get(), state}}, 0, top, 1);
-        CHECK(top == (firstUse ? 68 : model->blocked ? 54 : 196));
+        CHECK(top == (confirm                                          ? 112
+                      : firstUse                                       ? 68
+                      : model->blocked                                 ? 54
+                      : shown(L"Change failed. Check the loader log.") ? 222
+                                                                       : 196));
     };
     frame(0, 0, false);
     CHECK(shown(L"Auxiliary    1 of 1 slots free"));
@@ -720,9 +842,9 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(shown(L"No waste. Management off."));
     put(world + 0x5e0, 2);
     const auto model = grid::view(site, 70);
-    CHECK(removal_label(*model->groups[0].cells[0].installed) == L"Mixed waste  0.1 t");
+    CHECK(removal_label(*model->groups[0].cells[0].installed) == L"Mixed waste  0.375 t");
     REQUIRE(model->groups[0].cells[1].installed->id == part.id);
-    CHECK_FALSE(grid::change(*model, 0, {}));
+    CHECK_FALSE(grid::change(*model, 0, {})); // Missing native binding.
     CHECK(grid::current(*model));
     put(world + 0x5e0, 0);
     CHECK(shown(L"Remove"));
@@ -739,7 +861,36 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     REQUIRE_FALSE(installer_open());
     CHECK_FALSE(state.error);
     REQUIRE(grid::view(site, 70)->groups[0].cells[0].installed);
+
+    // Check both removal windows. Keep the module in place and let the player retry.
+    put(world + 0x5e0, 2);
+    grid::set_deposit(
+        [](const grid::Site&, uint32_t, std::string_view, const grid::Part&) noexcept { return false; });
     frame(118, 40);
+    frame(312, 119);
+    frame(0, 0, false);
+    CHECK(shown(L"Change failed. Check the loader log."));
+    REQUIRE(grid::current(*model));
+    REQUIRE(open_installer(nullptr, *model, 0, true));
+    render(0, 0, false);
+    click(840, 584);
+    REQUIRE(installer_open());
+    std::string rendered;
+    io.UserData = &rendered;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = [](ImGuiContext*, const char* text) {
+        *static_cast<std::string*>(ImGui::GetIO().UserData) = text;
+    };
+    ImGui::NewFrame();
+    ImGui::LogToClipboard();
+    draw_installer();
+    ImGui::LogFinish();
+    ImGui::Render();
+    CHECK(rendered.find("Removal unavailable. Check the building.") != std::string::npos);
+    close_installer();
+    REQUIRE(grid::current(*model));
+    start_removal(host);
+    put(world + 0x5e0, 0);
+    frame(118, 66);
     frame(312, 119);
     REQUIRE_FALSE(grid::view(site, 70)->groups[0].cells[0].installed);
     CHECK(messages.find("removal without waste module=mock:boiler management=off") != std::string::npos);
@@ -758,7 +909,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     saveCall(world);
     REQUIRE(saveCount == 1);
     CHECK(notifications == std::vector<std::string>{name});
-    CHECK_FALSE(ui::draw_zip_warning(100));
+    CHECK_FALSE(ui::draw_inventory_notices(100));
     CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
     REQUIRE(fs::exists(slotPath / "ModularFramework.inventory"));
     REQUIRE(fs::exists(slotPath / "ModularFramework.snapshot"));
@@ -807,6 +958,18 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     REQUIRE(grid::view(site, 70)->reason == grid::Block::waiting);
     CHECK_THROWS(grid::capture({}));
     CHECK(messages.find("waiting for building IDs") != std::string::npos);
+    retry_inventory(GetTickCount64() + 31000);
+    REQUIRE(grid::view(site, 70)->reason == grid::Block::timeout);
+    CHECK(inventory_notice_pending(InventoryNotice::timeout));
+    const auto expired = retry_session();
+    REQUIRE(expired);
+    request_inventory_retry(expired + 1);
+    CHECK(retry_session() == expired);
+    CHECK_THROWS(grid::capture({}));
+    request_inventory_retry(expired);
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::timeout));
+    CHECK_FALSE(retry_session());
+    REQUIRE(grid::view(site, 70)->reason == grid::Block::waiting);
     const auto now = GetTickCount64() + 200;
     retry_inventory(now);
     CHECK(grid::view(site, 70)->reason == grid::Block::waiting);
@@ -816,6 +979,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(grid::view(site, 70)->reason == grid::Block::waiting);
     retry_inventory(now + 101);
     REQUIRE(messages.find("inventory loaded") != std::string::npos);
+    CHECK(inventory_notice_pending(InventoryNotice::retryOK));
     const auto revision = grid::view(site, 70)->revision;
     retry_inventory(now + 301);
     CHECK(grid::view(site, 70)->revision == revision);
@@ -842,6 +1006,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     // A constructor alone also retires a stale address.
     const auto second = same;
     REQUIRE(constructCall(building) == building);
+    CHECK(messages.find("reused a tracked address") != std::string::npos);
     REQUIRE(ids.buildingId(133, &same) == MBF_OK);
     CHECK(same != second);
     const auto rebuilt = grid::view(site, 70, building_anchor(building, "mock_plant", 70));
@@ -852,10 +1017,12 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     const auto beforeZip = notifications.size();
     skipFolder = true;
     saveCall(world);
-    CHECK_FALSE(ui::draw_zip_warning(100));
+    CHECK(messages.find("No native folder change") != std::string::npos);
+    CHECK(inventory_notice_pending(InventoryNotice::saveFailed));
     zipSave = true;
     saveCall(world);
     CHECK(messages.find("ZIP saves do not include module data") != std::string::npos);
+    CHECK(inventory_notice_pending(InventoryNotice::zip));
     CHECK(notifications.size() == beforeZip);
     CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
     CHECK(save::read_inventory(slotPath, save::fingerprint(slotPath))->id == firstId);
@@ -866,12 +1033,35 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     noticeIO.Fonts->AddFontDefaultVector();
     noticeIO.Fonts->Build();
     ImGui::NewFrame();
-    CHECK(ui::draw_zip_warning(200));
+    CHECK(ui::draw_inventory_notices(200));
     CHECK_FALSE(noticeIO.WantCaptureMouse);
     CHECK_FALSE(noticeIO.WantCaptureKeyboard);
     ImGui::Render();
     CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
-    CHECK_FALSE(ui::draw_zip_warning(15200));
+    // A warning stays until acknowledged. Only the button consumes a click.
+    inventory_notice(InventoryNotice::subscriber);
+    inventory_notice(InventoryNotice::subscriber);
+    CHECK_FALSE(ui::acknowledge_inventory_notice(0, 0));
+    const auto acknowledge = [] {
+        for (int y = 0; y < 600; ++y)
+            if (ui::acknowledge_inventory_notice(0.7F, static_cast<float>(y) / 600.F))
+                return true;
+        return false;
+    };
+    ImGui::NewFrame();
+    CHECK(ui::draw_inventory_notices(15200));
+    CHECK(inventory_notice_pending(InventoryNotice::zip));
+    CHECK(acknowledge());
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::zip));
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::retryOK));
+    CHECK(ui::draw_inventory_notices(99999));
+    CHECK(acknowledge());
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::subscriber));
+    CHECK(inventory_notice_pending(InventoryNotice::saveFailed));
+    CHECK_FALSE(acknowledge());
+    ImGui::Render();
+    inventory_notice(InventoryNotice::none);
+    CHECK_FALSE(ui::draw_inventory_notices(100000));
     ImGui::DestroyContext(notice);
     saveCall(world);
     zipSave = false;
@@ -881,7 +1071,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     messages.clear();
     put(building, 0xffe8e8e8u);
     loadCall();
-    CHECK_FALSE(ui::draw_zip_warning(16000));
+    CHECK_FALSE(ui::draw_inventory_notices(16000));
     REQUIRE(grid::view(site, 70)->reason == grid::Block::waiting);
     releaseCall();
     put(building, 133u);
@@ -903,6 +1093,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(grid::view(site, 70)->reason == grid::Block::building);
     CHECK(messages.find("incomplete=1") != std::string::npos);
     CHECK(messages.find("match building instances") != std::string::npos);
+    CHECK(inventory_notice_pending(InventoryNotice::building));
     REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
     CHECK(snapshot.status == MBF_SAVE_REJECTED);
     CHECK(!snapshot.id[0]);
@@ -976,8 +1167,91 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     loadCall();
     REQUIRE_FALSE(grid::view(site, 70)->blocked);
     CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
-    // Simulate a return after the original four files and before the tail files.
+    // Two extra complete buildings at the same site cannot receive one another's inventory.
+    Byte duplicateA[0x610]{}, duplicateB[0x610]{};
+    std::memcpy(duplicateA, building, sizeof(duplicateA));
+    std::memcpy(duplicateB, building, sizeof(duplicateB));
+    put(duplicateA, 130u);
+    put(duplicateB, 131u);
+    put(duplicateA + 0x350, 10.F);
+    put(duplicateB + 0x350, 10.F);
+    list[130] = duplicateA;
+    list[131] = duplicateB;
+    loadCall();
+    REQUIRE(grid::view(site, 70)->reason == grid::Block::recovery);
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    CHECK(grid::view({"mock_plant", 10, 0}, 70)->groups.empty());
+    list[130] = nullptr;
+    list[131] = nullptr;
+    loadCall();
+    REQUIRE(grid::usable());
+    // A verified equipment section remains readable when a separate work or port check fails.
     const auto good = slotPath;
+    slotPath = good.parent_path() / (name + "_recovery");
+    fs::copy(good, slotPath, fs::copy_options::recursive);
+    const auto recoverPath = relative + "_recovery";
+    std::memcpy(world + 0xa20, recoverPath.c_str(), recoverPath.size() + 1);
+    // A missing unrelated owner has no inventory. The other building remains editable.
+    auto extended = shifted->image;
+    extended.extensions["statistics"] = {1, std::string("x\0y", 3)};
+    const auto headerEnd = extended.instances.find('\n');
+    REQUIRE(headerEnd != std::string::npos);
+    extended.instances =
+        "MBFA1 ffff 2\n" + extended.instances.substr(headerEnd + 1) + "unrelated|72|22|0|0|0|0|0#ffff\n";
+    (void)save::publish_inventory(slotPath, save::fingerprint(slotPath), save::encode_image(extended),
+                                  [] { return true; });
+    loadCall();
+    REQUIRE(grid::usable());
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
+    saveCall(world);
+    const auto resaved = save::read_inventory(slotPath, save::fingerprint(slotPath));
+    REQUIRE(resaved);
+    CHECK(resaved->image.extensions == extended.extensions);
+    for (unsigned fault = 0; fault < 5; ++fault) {
+        auto damagedImage = shifted->image;
+        if (!fault)
+            damagedImage.ports += "changed\n";
+        else if (fault == 1)
+            damagedImage.maintenance = "MBFM1 1\ninvalid\n";
+        else if (fault == 2)
+            damagedImage.connections = "MBFL1 1\ninvalid\n";
+        else if (fault == 3) {
+            damagedImage = extended;
+            auto equipment = save::decode_equipment(damagedImage.equipment);
+            equipment.emplace("unrelated|72|22|0|0|0|0|0#ffff", equipment.begin()->second);
+            damagedImage.equipment = save::encode_equipment(equipment);
+        } else
+            damagedImage.orders = "MBFO1 1\ninvalid\n";
+        const auto bad = save::encode_image(damagedImage);
+        const auto retained =
+            save::publish_inventory(slotPath, save::fingerprint(slotPath), bad, [] { return true; });
+        loadCall();
+        const auto recovered = grid::view(site, 70);
+        REQUIRE(recovered->reason == grid::Block::recovery);
+        CHECK(inventory_notice_pending(InventoryNotice::recovery));
+        REQUIRE(recovered->groups.at(0).cells.at(1).installed);
+        CHECK_FALSE(grid::change(*recovered, 1, {}));
+        CHECK_THROWS(grid::capture({}));
+        CHECK(ids.snapshot(&snapshot) == MBF_OK);
+        CHECK(snapshot.status == MBF_SAVE_REJECTED);
+        CHECK(save::read_inventory(slotPath, save::fingerprint(slotPath))->id == retained);
+    }
+    fs::remove_all(slotPath);
+    slotPath = good;
+    std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
+    loadCall();
+    REQUIRE(grid::usable());
+    // The game creates a new slot. An incomplete save must not look like first use.
+    slotPath = good.parent_path() / (name + "_new");
+    const auto fresh = relative + "_new";
+    std::memcpy(world + 0xa20, fresh.c_str(), fresh.size() + 1);
+    incompleteWrite = true;
+    saveCall(world);
+    incompleteWrite = false;
+    CHECK(fs::exists(slotPath / "ModularFramework.saving"));
+    CHECK_THROWS(save::has_inventory_files(slotPath));
+    fs::remove_all(slotPath);
+    // Simulate a return after the original four files and before the tail files.
     slotPath = good.parent_path() / (name + "_partial");
     fs::copy(good, slotPath, fs::copy_options::recursive);
     const auto partial = relative + "_partial";
@@ -986,15 +1260,114 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     saveCall(world);
     incompleteWrite = false;
     REQUIRE(fs::exists(slotPath / "ModularFramework.saving"));
+    const auto recoveryRoot = good.parent_path().parent_path() / "ModularFrameworkRecovery";
+    CHECK_FALSE(fs::exists(recoveryRoot / slotPath.filename()));
+    const auto interrupted = save::read_file(slotPath / "ModularFramework.saving");
     loadCall();
-    CHECK(grid::view(site, 70)->reason == grid::Block::file);
+    CHECK(grid::view(site, 70)->reason == grid::Block::interrupted);
+    CHECK(inventory_notice_pending(InventoryNotice::interrupted));
     CHECK_FALSE(unmarked_session());
+    // A rejected source cannot authorize replacing the interrupted destination.
+    saveCall(world);
+    CHECK(save::read_file(slotPath / "ModularFramework.saving") == interrupted);
+    CHECK_THROWS(save::read_inventory(slotPath, save::fingerprint(slotPath)));
+    const auto damagedSlot = slotPath;
+    slotPath = good;
+    std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
+    loadCall();
+    REQUIRE(grid::usable());
+    slotPath = damagedSlot;
+    std::memcpy(world + 0xa20, partial.c_str(), partial.size() + 1);
+    save::write_new(slotPath / "ModularFramework.inventory.tmp", "partial inventory");
+    save::write_new(slotPath / "ModularFramework.snapshot.tmp", "partial snapshot");
+    // No change, ZIP and another incomplete native write must leave the evidence intact.
+    skipFolder = true;
+    saveCall(world);
+    zipSave = true;
+    saveCall(world);
+    zipSave = false;
+    skipFolder = false;
+    incompleteWrite = true;
+    saveCall(world);
+    incompleteWrite = false;
+    CHECK(save::read_file(slotPath / "ModularFramework.saving") == interrupted);
+    CHECK(save::read_file(slotPath / "ModularFramework.snapshot.tmp") == "partial snapshot");
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::interruptedReplaced));
+    const auto noticesBeforeOverwrite = notifications.size();
+    saveCall(world);
+    REQUIRE(inventory_notice_pending(InventoryNotice::interruptedReplaced));
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::saveFailed));
+    CHECK(notifications.size() == noticesBeforeOverwrite + 1);
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.inventory.tmp"));
+    CHECK_FALSE(fs::exists(slotPath / "ModularFramework.snapshot.tmp"));
+    const auto overwritten = save::read_inventory(slotPath, save::fingerprint(slotPath));
+    REQUIRE(overwritten);
+    CHECK(overwritten->id != shifted->id);
+    CHECK_FALSE(fs::exists(recoveryRoot / slotPath.filename()));
+    loadCall();
+    REQUIRE(grid::usable());
+    CHECK(grid::view(site, 70)->groups[0].cells[1].installed);
     fs::remove_all(slotPath);
     slotPath = good;
     std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
+    const auto originalInventory = save::read_file(slotPath / "ModularFramework.inventory");
+    auto unsupported = save::decode(originalInventory);
+    unsupported.version = 2;
+    const auto numbered =
+        "autosave" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    // The slot name controls only the success notice. Log and notify subscribers in every case.
+    const auto overwriteTest = [&](const std::string& slotName, save::SaveIssue issue) {
+        inventory_notice(InventoryNotice::none);
+        messages.clear();
+        slotPath = good.parent_path() / slotName;
+        REQUIRE_FALSE(fs::exists(slotPath));
+        REQUIRE_FALSE(fs::exists(recoveryRoot / slotName));
+        fs::copy(good, slotPath, fs::copy_options::recursive);
+        const auto dest = "save/" + slotName;
+        std::memcpy(world + 0xa20, dest.c_str(), dest.size() + 1);
+        std::ofstream(slotPath / "ModularFramework.inventory", std::ios::binary)
+            << (issue == save::SaveIssue::damaged ? "corrupt" : save::encode(unsupported));
+        if (issue == save::SaveIssue::interrupted)
+            save::write_new(slotPath / "ModularFramework.saving", "stale");
+        if (slotName == numbered && issue == save::SaveIssue::incompatible) {
+            skipFolder = true;
+            saveCall(world);
+            skipFolder = false;
+            REQUIRE(inventory_notice_pending(InventoryNotice::saveFailed));
+        }
+        const auto subscribers = notifications.size();
+        saveCall(world);
+        REQUIRE(save::read_inventory(slotPath, save::fingerprint(slotPath)));
+        CHECK(notifications.size() == subscribers + 1);
+        CHECK_FALSE(inventory_notice_pending(InventoryNotice::saveFailed));
+        CHECK_FALSE(inventory_notice_pending(InventoryNotice::saveOK));
+        CHECK(inventory_notice_pending(InventoryNotice::incompatibleReplaced) ==
+              (issue == save::SaveIssue::incompatible && slotName != numbered));
+        CHECK(inventory_notice_pending(InventoryNotice::interruptedReplaced) ==
+              (issue == save::SaveIssue::interrupted));
+        CHECK(inventory_notice_pending(InventoryNotice::damagedReplaced) ==
+              (issue == save::SaveIssue::damaged));
+        if (issue == save::SaveIssue::incompatible)
+            CHECK(messages.find("replaced incompatible destination") != std::string::npos);
+        CHECK_FALSE(fs::exists(recoveryRoot / slotName));
+        fs::remove_all(slotPath);
+    };
+    overwriteTest(numbered, save::SaveIssue::incompatible);
+    overwriteTest(numbered + "_manual", save::SaveIssue::incompatible);
+    overwriteTest(numbered, save::SaveIssue::interrupted);
+    overwriteTest(numbered, save::SaveIssue::damaged);
+    slotPath = good;
+    std::memcpy(world + 0xa20, relative.c_str(), relative.size() + 1);
+    std::ofstream(slotPath / "ModularFramework.inventory", std::ios::binary) << save::encode(unsupported);
+    loadCall();
+    CHECK(inventory_notice_pending(InventoryNotice::format));
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::file));
+    std::ofstream(slotPath / "ModularFramework.inventory", std::ios::binary) << originalInventory;
     std::ofstream(slotPath / "header.bin") << "different";
     loadCall();
     CHECK(grid::view(site, 70)->reason == grid::Block::snapshot);
+    CHECK(inventory_notice_pending(InventoryNotice::snapshot));
     frame(0, 0, false);
     CHECK(shown(L"Inventory does not match this save."));
     CHECK_THROWS(grid::capture({}));
@@ -1010,6 +1383,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     loadCall();
     REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
     CHECK(snapshot.status == MBF_SAVE_UNMARKED);
+    CHECK(inventory_notice_pending(InventoryNotice::firstUse));
     REQUIRE(grid::view(site, 70)->blocked);
     const auto previous = unmarked_session();
     REQUIRE(previous);
@@ -1021,18 +1395,21 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     REQUIRE(grid::view(site, 70)->blocked);
     CHECK_FALSE(unmarked_session());
     fs::remove(slotPath / "ModularFramework.snapshot");
+    CHECK(inventory_notice_pending(InventoryNotice::file));
     loadCall();
     frame(90, 39);
     CHECK(shown(L"First use in this republic"));
     REQUIRE(grid::view(site, 70)->blocked);
     frame(480, 39);
     CHECK(shown(L"Cancel"));
+    CHECK(shown(L"Previous modules, wear and orders will be unavailable."));
     REQUIRE(grid::view(site, 70)->blocked);
     frame(90, 39);
     frame(370, 39);
     REQUIRE_FALSE(grid::view(site, 70)->blocked);
     REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
     CHECK(snapshot.status == MBF_SAVE_NEW);
+    CHECK(inventory_notice_pending(InventoryNotice::firstOK));
     REQUIRE(ids.buildingId(133, &original) == MBF_OK);
     put(building + 0x604, 0.F);
     retry_inventory(now + 10000);
@@ -1059,7 +1436,8 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     saveCall(world);
     zipSave = false;
     world[0x14dee] = 0;
-    CHECK_FALSE(ui::draw_zip_warning(17000));
+    CHECK(inventory_notice_pending(InventoryNotice::firstOK));
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::zip));
     CHECK(messages.find("inventory kept for reload") != std::string::npos);
     CHECK_FALSE(fs::exists(slotPath / "ModularFramework.inventory"));
     releaseCall();
@@ -1128,6 +1506,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
         fs::remove(slotPath / nameToRemove);
     fs::remove(slotPath);
     slotPath = saveFolder;
+    CHECK_FALSE(fs::exists(recoveryRoot / name));
     for (const auto* extraFile : save::additionalFiles)
         fs::remove(slotPath / extraFile);
     for (auto nameToRemove :
@@ -1259,7 +1638,7 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
     // Two four-slot groups share room for the tooltip and the popup.
     {
         grid::View turbines{}, transformers{};
-        transformers.power = true;
+        transformers.connection = true;
         turbines.groups.push_back({L"Turbines", std::vector<grid::Cell>(4)});
         transformers.groups.push_back({L"Transformers", std::vector<grid::Cell>(4)});
         for (unsigned i = 0; i < 4; ++i) {
@@ -1385,7 +1764,7 @@ TEST_CASE("The order overlay covers only the ordered cells and opens the window"
             REQUIRE(connections::installations().size() == 1);
             // A connection without a usable spot has its own cancel control.
             auto power = *current();
-            power.power = true;
+            power.connection = true;
             power.groups.clear();
             frame(0, power, overlayBuilding, false);
             const auto line = labelled(L"Queued 1    MV transformer    Slot unavailable");

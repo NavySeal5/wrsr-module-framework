@@ -1,6 +1,8 @@
 #include "connection_orders.hpp"
 #include "installation_bill.hpp"
+#include "inventory_events.hpp"
 #include "maintenance_turn.hpp"
+#include "native_effects.hpp"
 #include "native_hook.hpp"
 #include "native_priority.hpp"
 #include "native_section.hpp"
@@ -8,11 +10,14 @@
 #include "resource_requests.hpp"
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <intrin.h>
 #include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
+
+#include "native_status.hpp"
 
 namespace mbf::native {
 
@@ -34,6 +39,25 @@ bool ready{};
 bool requested{};
 // The native priority bindings are correct.
 bool nativePriority{};
+bool categorySearch{};
+void* previousAssignment{};
+unsigned service_days(const char* category) {
+    constexpr auto ini = "plugins\\ModularFramework.ini";
+    if (!host->configString)
+        return 3650;
+    char fallback[32]{}, value[32]{};
+    host->configString(ini, "ModuleMaintenance", "Default", fallback, sizeof(fallback), "3650");
+    host->configString(ini, "ModuleMaintenance", category, value, sizeof(value), fallback);
+    unsigned days{};
+    const auto end = value + strnlen(value, sizeof(value));
+    const auto result = std::from_chars(value, end, days);
+    if (result.ec != std::errc{} || result.ptr != end || days > 365000) {
+        host->log("MBF invalid maintenance lifetime %s. Using 3650 days", category);
+        return 3650;
+    }
+    host->log("MBF maintenance %s lifetime=%u days", category, days);
+    return days;
+}
 // The machine wear function is verified. This also applies without module construction.
 bool machineWearKnown{};
 // The question to Construction Resources. Null if it is not installed or is off.
@@ -55,7 +79,8 @@ std::string read_recipe(const char* id) {
     char fallback[512]{}, value[512]{};
     host->configString(ini, "ModuleInstallation", "Default", fallback, sizeof(fallback),
                        grid::defaultRecipe.data());
-    host->configString(ini, "ModuleInstallation", id, value, sizeof(value), fallback);
+    host->configString(ini, "ModuleInstallation", id, value, sizeof(value),
+                       grid::has_recipe_default(id) ? "" : fallback);
     return std::string(value, strnlen(value, sizeof(value)));
 }
 Byte* world() {
@@ -148,11 +173,14 @@ Status status(Byte* b, const grid::Recipe& recipe) {
 struct Request {
     Byte* building;
     Bill bill;
+#ifdef MBF_DEVELOPER_PROBES
     bool trace{};
+#endif
     bool applied{};
+    bool category{};
 };
 thread_local Request* request{};
-// Change only the local class-6 search result for this installation.
+// Category service uses machine replacement search. Installation keeps class 6.
 Byte classify(Byte* result, Byte* b) {
     const bool match =
         request && request->applied && request->building == b && _ReturnAddress() == host->exeBase + 0x1c209b;
@@ -161,10 +189,14 @@ Byte classify(Byte* result, Byte* b) {
         unsigned kind{};
         std::memcpy(&kind, result, sizeof(kind));
         if (kind == 6) {
-            constexpr float score = 1.0F;
-            std::memcpy(result + 4, &score, sizeof(score));
+            const auto search = priority::order_search(request->category);
+            std::memcpy(result, &search.kind, sizeof(search.kind));
+            std::memcpy(result + 4, &search.score, sizeof(search.score));
+#ifdef MBF_DEVELOPER_PROBES
             if (request->trace)
-                host->log("MBF installation requested office search class=6 score=1");
+                host->log("MBF installation requested office search class=%u score=%g", search.kind,
+                          search.score);
+#endif
         }
     }
     return value;
@@ -186,6 +218,7 @@ void write_bill(Byte* job, std::span<const Item> bill) {
     const auto end = range.first + bytes;
     std::memcpy(job + 16, &end, sizeof(end));
 }
+#ifdef MBF_DEVELOPER_PROBES
 // Log the callers of a native restart. The game caller is not known.
 void log_restart_callers() noexcept {
     static unsigned events{};
@@ -223,6 +256,7 @@ void log_restart_callers() noexcept {
     }
     host->log("MBF installation restart callers%s", line);
 }
+#endif
 std::unique_ptr<grid::Installation> active_order(Byte* b);
 // Log text for the old module of a replacement order. Empty for a usual order.
 std::string replaced(const grid::Installation& t) {
@@ -296,6 +330,12 @@ bool reconstruction_first(Byte* b) noexcept {
 // or machine replacement bill (kind 19, machine wear). The game preview calls the same builder each
 // frame, so only the real start writes a log line.
 int add_repair_cost(Byte* b, Byte* output, bool machines, int normal) noexcept {
+    // Keep the one-time warning for a missing machine binding on repairable buildings.
+    const auto property = !machines          ? queries::repair
+                          : machineWearKnown ? queries::machines
+                                             : queries::machines | queries::repair;
+    if (!grid::may_have_effects(property))
+        return normal;
     try {
         const auto stages = get<Range>(output, 0);
         if (!stages.valid(0x21b8))
@@ -314,14 +354,14 @@ int add_repair_cost(Byte* b, Byte* output, bool machines, int normal) noexcept {
         const auto name = get<std::array<char, 64>>(def, 0);
         const std::string asset(name.data(), strnlen(name.data(), name.size()));
         const auto type = get<unsigned>(def, 0x368);
-        if (!grid::supports(asset, type))
+        const auto m = get<std::array<float, 16>>(b, 0x320);
+        if (!grid::may_have_effects(asset, type, m[12], m[14], property))
             return normal;
         if (machines && !machineWearKnown)
             throw std::runtime_error("machine wear binding unavailable");
         const double wear = machines ? machine_wear(b) : get<double>(b, 0xec8);
         if (wear == 0)
             return normal;
-        const auto m = get<std::array<float, 16>>(b, 0x320);
         auto cost = grid::repair_cost({asset, m[12], m[14]}, type, building_anchor(b, asset, type), wear,
                                       machines ? WearSource::native : WearSource::building);
         if (!cost.modules)
@@ -412,6 +452,7 @@ int build(Byte* w, Byte* b, Byte machines, Byte* output) {
                 throw std::runtime_error("expected one reconstruction stage");
             write_bill(job, kept);
         } catch (...) {
+            inventory_notice(InventoryNotice::bill);
             host->log("MBF installation bill rejected. Inspect native job before continuing.");
             return normal;
         }
@@ -420,8 +461,10 @@ int build(Byte* w, Byte* b, Byte machines, Byte* output) {
                       "supplied work=%g",
                       ticket->module.c_str(), get<unsigned>(b, 0), unsigned(get<Byte>(b, 0x879)),
                       kept.front().supplied);
+#ifdef MBF_DEVELOPER_PROBES
             if (tracing_construction(ticket->site.asset))
                 log_restart_callers();
+#endif
         } catch (...) {
         }
         return static_cast<int>(std::ceil(kept.front().required));
@@ -440,6 +483,7 @@ int build(Byte* w, Byte* b, Byte machines, Byte* output) {
         pending->applied = true;
         return static_cast<int>(std::ceil(pending->bill.front().required));
     } catch (...) {
+        inventory_notice(InventoryNotice::bill);
         host->log("MBF installation bill rejected. Inspect native job before continuing.");
         return normal;
     }
@@ -477,6 +521,7 @@ void release_order(Byte* w, Byte* b) {
         } catch (...) {
             current = {};
             host->log("MBF installation funding unavailable. Require full bill.");
+            inventory_notice(InventoryNotice::bill);
         }
     }
     reinterpret_cast<Repair>(previousRelease)(w, b);
@@ -507,9 +552,11 @@ void repair(Byte* w, Byte* b) {
                     }
                     return;
                 }
+                inventory_notice(InventoryNotice::bill);
                 host->log("MBF installation bill mismatch module=%s", ticket->module.c_str());
             }
         } catch (...) {
+            inventory_notice(InventoryNotice::bill);
             host->log("MBF installation completion identity unavailable");
         }
     }
@@ -606,6 +653,73 @@ void search_offices() {
         offices.complete = true;
     }
 }
+// Only automatic calls for an active category order use the machine option.
+// The original function still checks structural wear and registers both links.
+using Assign = void (*)(Byte*, Byte*, Byte*, float, Byte, Byte);
+void assign_office(Byte* w, Byte* office, Byte* b, float distance, Byte automatic, Byte notify) {
+    if (automatic && categorySearch && b && office && w == world()) {
+        try {
+            if (get<Byte>(b, 0x879) && grid::servicing(site_of(b))) {
+                auto ticket = active_order(b);
+                if (ticket && !ticket->service.empty() && (!works(office) || get<Byte>(office, 0x11bc)))
+                    return;
+            }
+        } catch (...) {
+            host->log("MBF cannot check maintenance assignment");
+        }
+    }
+    reinterpret_cast<Assign>(previousAssignment)(w, office, b, distance, automatic, notify);
+}
+bool in_search(const grid::Site& site, Byte* office, float wear) {
+    if (!works(office) || !grid::service_due(wear, !get<Byte>(office, 0x11bc), get<float>(office, 0xe54)))
+        return false;
+    const auto m = get<std::array<float, 16>>(office, 0x320);
+    const auto range = get<int>(office, 0xfc8);
+    return std::hypot(site.x - m[12], site.z - m[14]) <= static_cast<float>(range);
+}
+// Sample a bounded part of the building list. No open window is required.
+void scan_categories() {
+    const auto year = get<int>(world(), 0x5bc), day = get<int>(world(), 0x5b8);
+    const auto time = get<float>(world(), 0x5c4);
+    if (year < 1000 || year > 3000 || day < 0 || day >= 365 || !(time >= 0 && time <= 60))
+        return;
+    const double date = year * 365. + day + time / 60.;
+    const auto first = get<Address>(world(), 0x11bb8), last = get<Address>(world(), 0x11bc0);
+    if (!first || last < first || (last - first) % 8 || (last - first) / 8 >= 1000000)
+        return;
+    static unsigned cursor{};
+    const auto count = (last - first) / 8;
+    if (cursor >= count)
+        cursor = 0;
+    for (unsigned n = 0; n < 512 && cursor < count; ++n) {
+        auto* b = building_at(cursor++);
+        if (!b || get<float>(b, 0x604) != 1 || !get<Byte>(b, 0xeb2) || get<Byte>(b, 0xea8))
+            continue;
+        auto* def = get<Byte*>(b, 0x318);
+        if (!def || !get<Byte>(def, 0xa00))
+            continue;
+        const auto site = site_of(b);
+        const auto type = get<unsigned>(def, 0x368);
+        if (!grid::supports_profile(site.asset))
+            continue;
+        const auto anchor = building_anchor(b, site.asset, type);
+        auto rows = grid::maintenance(site, type, anchor, date);
+        if (!offices.complete || get<int>(world(), 0x5cc) == 0 || get<Byte>(b, 0x879) ||
+            !(get<double>(b, 0xec8) > 0))
+            continue;
+        std::ranges::sort(rows, std::greater{}, &grid::ServiceRow::wear);
+        for (const auto& row : rows) {
+            if (row.busy || !(row.cost.days > 0))
+                continue;
+            const auto wants = [&](unsigned id) {
+                auto* office = building_at(id);
+                return office && office != b && in_search(site, office, static_cast<float>(row.wear));
+            };
+            if (std::ranges::any_of(offices.ids, wants) && grid::order_service(site, type, anchor, row))
+                break;
+        }
+    }
+}
 // The hold of one building with a queued head.
 struct Turns {
     maintenance::Hold hold;
@@ -667,11 +781,15 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
     // A mod of a saved order can be missing. The order waits. The player can cancel it.
     if (resources::has_unknown(ticket.recipe)) {
         turns.erase(ticket.site);
-        if (unknownOrders.insert(wait_key(ticket)).second)
+        if (unknownOrders.insert(wait_key(ticket)).second) {
+            signals::order(ticket, MBF_EVENT_ORDER_PAUSED);
             host->log("MBF installation waits, unknown material module=%s id=%u", ticket.module.c_str(),
                       get<unsigned>(b, 0));
+        }
         return;
     }
+    if (unknownOrders.erase(wait_key(ticket)))
+        signals::order(ticket, MBF_EVENT_ORDER_RESUMED);
     if (nativePriority && (!offices.complete || held(ticket, b, now)))
         return;
     // Wait a short time for wear. Never change wear for registration.
@@ -690,7 +808,11 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
             return;
     }
     auto work = get<Address>(world(), 0xc368);
-    Request pending{b, {{work, 0, ticket.recipe.days}}, tracing_construction(ticket.site.asset)};
+    Request pending{b, {{work, 0, ticket.recipe.days}}};
+    pending.category = !ticket.service.empty();
+#ifdef MBF_DEVELOPER_PROBES
+    pending.trace = tracing_construction(ticket.site.asset);
+#endif
     for (const auto& item : ticket.recipe.materials) {
         auto resource = reinterpret_cast<Lookup>(host->exeBase + 0x2c6380)(world(), item.name.c_str());
         pending.bill.push_back({resource, 0, item.tonnes});
@@ -713,6 +835,7 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
     active.phase = grid::InstallPhase::active;
     if (!pending.applied || status(b, ticket.recipe) != Status::working || !get<Byte>(b, 0x879)) {
         connections::abandon(active);
+        inventory_notice(InventoryNotice::installation);
         host->log("MBF installation start failed. Check native reconstruction state. No module installed.");
         return;
     }
@@ -721,6 +844,10 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
                   "or fund the order",
                   get<unsigned>(b, 0));
     auto assigned = get<Range>(b, 0x880);
+    if (pending.category)
+        host->log("MBF category service id=%u category=%s categoryWear=%g searchScore=%g",
+                  get<unsigned>(b, 0), ticket.service.c_str(), ticket.serviceWear,
+                  priority::order_search(true).score);
     host->log("MBF installation started id=%u slot=%u module=%s%s work=%g materials=%zu wear=%.17g "
               "offices=%zu",
               get<unsigned>(b, 0), ticket.slot, ticket.module.c_str(), replaced(ticket).c_str(),
@@ -752,6 +879,7 @@ bool hook_bill() {
          matches(0xc9690, grow) && matches(0x1c1afc, buildCall) &&
          install_chain(host, 0x1c0a30, builder, reinterpret_cast<void*>(&build), &previousBuild,
                        "MBF installation bill"));
+    report(Route::bill, hooked);
     machineWearKnown =
         hooked && priority::bindings([](size_t rva, const auto& bytes) { return matches(rva, bytes); });
     if (hooked)
@@ -793,6 +921,14 @@ void service_installation(uint64_t now) noexcept {
         grid::set_free(requested && off);
         if (!ready)
             return;
+        if (categorySearch && !off && grid::usable()) {
+            search_offices();
+            try {
+                scan_categories();
+            } catch (const std::exception& e) {
+                host->log("MBF category scan skipped. %s", e.what());
+            }
+        }
         const auto tickets = connections::installations();
         for (const auto& t : grid::take_dropped())
             host->log("MBF installation dropped from queue module=%s%s. No room or missing requirement",
@@ -802,12 +938,12 @@ void service_installation(uint64_t now) noexcept {
             return it != tickets.end() && it->site == site && it->phase == grid::InstallPhase::queued;
         };
         std::erase_if(turns, [&](const auto& entry) { return !waits(entry.first); });
-        if (nativePriority &&
+        if ((!categorySearch || off) && nativePriority &&
             std::any_of(tickets.begin(), tickets.end(), [](const grid::Installation& ticket) {
                 return ticket.phase == grid::InstallPhase::queued;
             }))
             search_offices();
-        else
+        else if (!categorySearch || off)
             offices = {};
         // The setting can be zero for a short time during a load. A gap in the samples, or no order,
         // starts the time again.
@@ -824,6 +960,11 @@ void service_installation(uint64_t now) noexcept {
                 auto* b = resolve(ticket);
                 if (!b || (ticket.phase != grid::InstallPhase::queued && get<float>(b, 0x604) != 1))
                     throw std::runtime_error("building unavailable");
+                if (!ticket.service.empty() && off && ticket.phase != grid::InstallPhase::complete) {
+                    if (settled && !get<Byte>(b, 0x879))
+                        connections::abandon(ticket);
+                    continue;
+                }
                 switch (ticket.phase) {
                 case grid::InstallPhase::queued:
                     if (!off)
@@ -861,6 +1002,7 @@ void service_installation(uint64_t now) noexcept {
             } catch (const std::exception& e) {
                 wearWaits.erase(wait_key(ticket));
                 connections::abandon(ticket);
+                inventory_notice(InventoryNotice::installation);
                 host->log("MBF installation stopped module=%s%s. %s", ticket.module.c_str(),
                           replaced(ticket).c_str(), e.what());
             }
@@ -877,6 +1019,7 @@ void service_installation(uint64_t now) noexcept {
             });
         }
     } catch (...) {
+        inventory_notice(InventoryNotice::installation);
         host->log("MBF installation unavailable");
     }
 }
@@ -977,6 +1120,8 @@ void start_installation(const TsmHost& loader, bool input) noexcept {
                           "MBF installation completion") &&
             install_chain(host, 0x1c0a30, builder, reinterpret_cast<void*>(&build), &previousBuild,
                           "MBF installation bill");
+    if (input)
+        report(Route::construction, ready);
     const bool funded = ready && matches(0x171dc3, funding) && matches(0x17475b, work) &&
                         matches(0x174792, done) && matches(0x9514fc, threshold) &&
                         matches(0x174a51, releaseCall) && matches(0x179f71, clear) &&
@@ -986,6 +1131,10 @@ void start_installation(const TsmHost& loader, bool input) noexcept {
     loader.log("MBF installation funding %s", funded ? "ready" : "unavailable. Require full bill.");
     nativePriority =
         ready && priority::bindings([](size_t rva, const auto& bytes) { return matches(rva, bytes); });
+    if (ready) {
+        report(Route::funding, funded);
+        report(Route::priority, nativePriority);
+    }
     loader.log("MBF native priority %s", nativePriority ? "ready" : "disabled. Binding unavailable");
     try {
         grid::set_recipe_reader(read_recipe);
@@ -993,6 +1142,17 @@ void start_installation(const TsmHost& loader, bool input) noexcept {
         ready = false;
         loader.log("MBF cannot load installation recipes");
     }
+    constexpr Byte assign[]{0x48, 0x8b, 0xc4, 0xf3, 0x0f, 0x11, 0x58, 0x20,
+                            0x4c, 0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10};
+    categorySearch = ready && nativePriority &&
+                     install_chain(host, 0x17a5e0, assign, reinterpret_cast<void*>(&assign_office),
+                                   &previousAssignment, "MBF category assignment");
+    if (ready && nativePriority)
+        report(Route::assignment, categorySearch);
+    if (categorySearch)
+        grid::set_service_days(service_days);
+    loader.log("MBF category maintenance %s",
+               categorySearch ? "ready" : "disabled. Check assignment and priority bindings");
     grid::enable_installation(true, ready);
     loader.log("MBF module construction %s", ready ? "ready" : "disabled. Binding or input unavailable");
     loader.log("MBF repair cost %s", hook_bill() ? "ready" : "disabled. Binding unavailable");

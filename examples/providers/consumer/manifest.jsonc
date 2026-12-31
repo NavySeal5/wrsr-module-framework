@@ -1,0 +1,8 @@
+{
+    "format": 1,
+    "id": "meterkit",
+    "version": "0.1.0",
+    "requires": [{"id":"meter"}],
+    "definitions": ["equipment.jsonc"],
+    "buildings": ["buildings.jsonc"]
+}

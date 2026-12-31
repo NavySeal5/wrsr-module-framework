@@ -1,10 +1,17 @@
 #include "inventory_service.hpp"
+#include "definitions.hpp"
+#include "effects.hpp"
 #include "equipment.hpp"
 #include "equipment_dialog.hpp"
 #include "grid.hpp"
+#include "providers.hpp"
+#include "save_codec.hpp"
+#include "selectors.hpp"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <string_view>
 
 namespace {
@@ -407,3 +414,528 @@ TEST_CASE("C groups preserve owner order and sorted custom inputs") {
         REQUIRE(inventory.close(h) == MBF_OK);
     }
 }
+
+namespace {
+struct StateProbe {
+    uint32_t installed{}, activated{}, deactivated{}, removed{}, loaded{}, updates{}, released{}, migrated{};
+    uint32_t nested{};
+    std::map<std::pair<uint64_t, std::string>, double> seen{};
+} probe;
+uint32_t onBehaviour(const MbfBehaviourContext* ctx, uint32_t event) {
+    MbfValue value{};
+    switch (event) {
+    case MBF_BEHAVIOUR_INSTALL: {
+        const MbfBehaviour again{
+            sizeof(MbfBehaviour), 1, "samplegen:charge", nullptr, onBehaviour, 0, nullptr};
+        probe.nested = mbf::providers::service().registerBehaviour(&again);
+        ++probe.installed;
+        if (ctx->read(ctx->state, 1, "level", &value) != MBF_OK)
+            return MBF_ERROR;
+        value.number += static_cast<double>(ctx->serial);
+        constexpr char bytes[] = {'a', 0, 'b'};
+        const MbfValue blob{MBF_VALUE_BYTES, 3, 0, 0, bytes};
+        if (ctx->write(ctx->state, "blob", &blob) != MBF_OK)
+            return MBF_ERROR;
+        return ctx->write(ctx->state, "level", &value);
+    }
+    case MBF_BEHAVIOUR_LOAD: {
+        ++probe.loaded;
+        if (ctx->read(ctx->state, 0, "blob", &value) != MBF_OK || value.type != MBF_VALUE_BYTES ||
+            value.bytes != 3 || std::memcmp(value.data, "a\0b", 3) != 0)
+            return MBF_ERROR;
+        if (ctx->read(ctx->state, 0, "level", &value) != MBF_OK)
+            return MBF_ERROR;
+        probe.seen[{ctx->serial, ctx->binding}] = value.number;
+        break;
+    }
+    case MBF_BEHAVIOUR_ACTIVATE:
+        ++probe.activated;
+        break;
+    case MBF_BEHAVIOUR_DEACTIVATE:
+        ++probe.deactivated;
+        break;
+    case MBF_BEHAVIOUR_REMOVE:
+        ++probe.removed;
+        break;
+    case MBF_BEHAVIOUR_RELEASE:
+        ++probe.released;
+        break;
+    case MBF_BEHAVIOUR_MIGRATE:
+        ++probe.migrated;
+        return MBF_ERROR;
+    case MBF_BEHAVIOUR_UPDATE:
+        ++probe.updates;
+        if (ctx->read(ctx->state, 0, "level", &value) != MBF_OK)
+            return MBF_ERROR;
+        value.number += ctx->elapsedDays;
+        return ctx->write(ctx->state, "level", &value);
+    default:
+        return MBF_ERROR;
+    }
+    return MBF_OK;
+}
+TEST_CASE("The provider service requires the complete current table") {
+    const auto& api = mbf::providers::service();
+    REQUIRE(mbfProvidersReady(&api));
+    CHECK_FALSE(mbfProvidersReady(nullptr));
+    auto table = api;
+    for (uint32_t size = 0; size < sizeof(table); ++size) {
+        table.structSize = size;
+        CHECK_FALSE(mbfProvidersReady(&table));
+    }
+    table.structSize = sizeof(table) + 1;
+    CHECK_FALSE(mbfProvidersReady(&table));
+    table = api;
+    table.version = 1;
+    CHECK_FALSE(mbfProvidersReady(&table));
+    table = api;
+    table.registerBehaviour = nullptr;
+    CHECK_FALSE(mbfProvidersReady(&table));
+    table = api;
+    table.registerProvider = nullptr;
+    CHECK_FALSE(mbfProvidersReady(&table));
+    table = api;
+    table.registerBoundedBehaviour = nullptr;
+    CHECK_FALSE(mbfProvidersReady(&table));
+    table = api;
+    table.registerFormatter = nullptr;
+    CHECK_FALSE(mbfProvidersReady(&table));
+}
+
+TEST_CASE("Behaviour limits validate registration and binding values") {
+    const auto& service = mbf::providers::service();
+    REQUIRE(mbfProvidersReady(&service));
+    const auto add = service.registerBoundedBehaviour;
+    MbfParameter params[]{{"enabled", {MBF_VALUE_BOOL}, 0},
+                          {"level", {MBF_VALUE_NUMBER, 0, 1.5}, 0},
+                          {"offset", {MBF_VALUE_NUMBER}, 1}};
+    MbfBehaviour spec{sizeof(MbfBehaviour), 1, "limits:charge", nullptr, onBehaviour, 3, params};
+    MbfParameterBounds rows[]{{"level", 0, 2}, {"offset", -4, 0}};
+    CHECK(add(nullptr, 2, rows) == MBF_INVALID);
+    CHECK(add(&spec, 2, nullptr) == MBF_INVALID);
+    CHECK(add(&spec, 4, rows) == MBF_INVALID);
+    const auto inf = std::numeric_limits<double>::infinity();
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const MbfParameterBounds bad[]{{nullptr, 0, 1},   {"", 0, 1},         {"unknown", 0, 2},
+                                   {"enabled", 0, 1}, {"level", 2, 1},    {"level", 0, 1},
+                                   {"level", 2, 3},   {"level", -inf, 2}, {"level", 0, inf},
+                                   {"level", nan, 2}, {"level", 0, nan}};
+    for (const auto& row : bad)
+        CHECK(add(&spec, 1, &row) == MBF_INVALID);
+    const MbfParameterBounds duplicate[]{rows[0], rows[0]};
+    CHECK(add(&spec, 2, duplicate) == MBF_INVALID);
+    CHECK_FALSE(mbf::providers::registered("limits"));
+    REQUIRE(add(&spec, 2, rows) == MBF_OK);
+    CHECK(service.registerBehaviour(&spec) == MBF_DUPLICATE);
+    CHECK(add(&spec, 2, rows) == MBF_DUPLICATE);
+    // Registration copies the declarations and limits.
+    rows[0].maximum = 100;
+    params[1].fallback.number = 30;
+    using mbf::providers::valid;
+    CHECK(valid({spec.id, "a", {{"offset", -4.}}}));
+    CHECK(valid({spec.id, "a", {{"offset", 0.}, {"level", 2.}}}));
+    CHECK(valid({spec.id, "a", {{"offset", -2.}, {"level", 0.}}}));
+    CHECK_FALSE(valid({spec.id, "a", {}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", -4.1}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.1}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.}, {"level", 2.1}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.}, {"level", -0.1}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.}, {"level", true}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.}, {"level", nan}}}));
+    CHECK_FALSE(valid({spec.id, "a", {{"offset", 0.}, {"extra", 1.}}}));
+    spec.id = "limits:old";
+    REQUIRE(service.registerBehaviour(&spec) == MBF_OK);
+    CHECK(valid({spec.id, "a", {{"offset", 1000.}, {"level", -300.}}}));
+}
+TEST_CASE("Managed behaviours isolate repeated bindings and preserve custom bytes across a save") {
+    const auto& service = mbf::providers::service();
+    probe = {};
+    const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 1};
+    const MbfBehaviour behaviour{
+        sizeof(MbfBehaviour), 1, "samplegen:charge", nullptr, onBehaviour, 1, &level};
+    REQUIRE(service.registerBehaviour(&behaviour) == MBF_OK);
+    CHECK(service.registerBehaviour(&behaviour) == MBF_DUPLICATE);
+    CHECK(mbf::providers::registered("samplegen"));
+    CHECK_FALSE(mbf::providers::valid({"samplegen:charge", "missing", {}}));
+    CHECK_FALSE(mbf::providers::valid({"samplegen:charge", "wrong", {{"level", false}}}));
+    const auto catalog = mbf::read_definitions("motor", R"({
+        "version":1,"equipment":[{"id":"samplegen:motor","category":"samplegen:machine","slots":1,
+        "operation":[{"property":"samplegen:on","min":1,"message":"Supply power."}],
+        "behaviours":[{"id":"samplegen:charge","binding":"fuel","parameters":{"level":10}},
+                      {"id":"samplegen:charge","binding":"filter","parameters":{"level":20}}]}]})",
+                                               "samplegen");
+    mbf::SlotProfile slots;
+    REQUIRE(slots.define("samplegen", "samplegen:machine", {2}));
+    mbf::Inventory inv;
+    REQUIRE(inv.install(slots, catalog, {}, "samplegen:motor").allowed());
+    REQUIRE(inv.install(slots, catalog, {}, "samplegen:motor").allowed());
+    mbf::providers::Runtime live;
+    CHECK_FALSE(live.active());
+    auto tick = [&](uint64_t revision, double date, bool power) {
+        live.update("plant", 1, 2, "A", revision, slots, catalog, inv, {{"samplegen:on", power ? 1. : 0.}},
+                    date);
+    };
+    tick(1, 1, true);
+    tick(1, 1, true);
+    CHECK(probe.installed == 4);
+    CHECK(probe.activated == 4);
+    CHECK(live.active());
+    CHECK(probe.nested == MBF_INVALID);
+    CHECK(probe.updates == 0);
+    tick(1, 1.5, true);
+    CHECK(probe.updates == 4);
+    tick(2, 2, false);
+    tick(2, 3, false);
+    CHECK(probe.deactivated == 4);
+    CHECK_FALSE(live.active());
+    CHECK(probe.updates == 4);
+    auto bytes = mbf::save::encode_equipment({{"plant", inv}});
+    live.reset();
+    CHECK(probe.released == 4);
+    inv = mbf::save::decode_equipment(bytes).at("plant");
+    tick(3, 10, true);
+    CHECK(probe.loaded == 4);
+    CHECK(probe.installed == 4);
+    CHECK(probe.seen.at({1, "fuel"}) == 11.5);
+    CHECK(probe.seen.at({2, "fuel"}) == 12.5);
+    CHECK(probe.seen.at({1, "filter"}) == 21.5);
+    CHECK(probe.seen.at({2, "filter"}) == 22.5);
+    REQUIRE(inv.remove(1));
+    tick(4, 10, true);
+    CHECK(probe.removed == 2);
+    CHECK(probe.deactivated == 6);
+    live.reset();
+    CHECK(probe.released == 6);
+    CHECK_FALSE(live.active());
+    CHECK(probe.deactivated == 8);
+    auto records = inv.records();
+    auto& encoded = records.front().state;
+    // The first entry in the private frame has a version after its two length-prefixed IDs.
+    const std::string firstKey = "filter";
+    const auto offset = encoded.find(firstKey);
+    REQUIRE(offset != std::string::npos);
+    encoded.at(offset + firstKey.size()) = 2;
+    inv = mbf::Inventory(records, 2);
+    tick(5, 11, true);
+    CHECK(probe.migrated == 1);
+    CHECK(probe.loaded == 5);
+    CHECK(inv.records().front().state == encoded);
+}
+TEST_CASE("Behaviour writes survive frame resizing and roll back failed updates") {
+    using namespace mbf;
+    static unsigned step;
+    static int64_t restored;
+    static std::string label;
+    step = 0;
+    restored = 0;
+    label.clear();
+    const auto callback = +[](const MbfBehaviourContext* ctx, uint32_t event) -> uint32_t {
+        const bool first = std::string_view(ctx->binding) == "a";
+        MbfValue value{};
+        auto get = [&] { return ctx->read(ctx->state, 0, "key", &value); };
+        if (event == MBF_BEHAVIOUR_LOAD) {
+            if (get() != MBF_OK)
+                return MBF_ERROR;
+            if (first && value.type == MBF_VALUE_STRING)
+                label.assign(static_cast<const char*>(value.data), value.bytes);
+            if (!first && value.type == MBF_VALUE_INTEGER)
+                restored = value.integer;
+            return MBF_OK;
+        }
+        if (event != MBF_BEHAVIOUR_INSTALL && event != MBF_BEHAVIOUR_UPDATE)
+            return MBF_OK;
+        const std::string text(step == 0 ? 1 : step == 3 ? 65536 : 20, step == 2 ? 'y' : 'x');
+        const MbfValue change =
+            first ? MbfValue{MBF_VALUE_STRING, static_cast<uint32_t>(text.size()), 0, 0, text.data()}
+                  : MbfValue{MBF_VALUE_INTEGER, 0, 0, static_cast<int64_t>(step)};
+        if (ctx->write(ctx->state, "key", &change) != MBF_OK || get() != MBF_OK ||
+            value.type != change.type || value.integer != change.integer || value.bytes != change.bytes)
+            return MBF_ERROR;
+        if (!first && step == 2) {
+            const MbfValue flag{MBF_VALUE_BOOL, 0, 0, 1};
+            if (ctx->write(ctx->state, "flag", &flag) != MBF_OK || get() != MBF_OK || value.integer != 2)
+                return MBF_ERROR;
+        }
+        return !first && step == 4 ? MBF_ERROR : MBF_OK;
+    };
+    const MbfBehaviour spec{sizeof(MbfBehaviour), 1, "speedtest:counter", nullptr, callback, 0, nullptr};
+    REQUIRE(providers::service().registerBehaviour(&spec) == MBF_OK);
+    const auto catalog = read_definitions("test", R"({
+        "version":1,"equipment":[{"id":"speedtest:meter","category":"speedtest:slot","slots":1,
+        "behaviours":[{"id":"speedtest:counter","binding":"a"},{"id":"speedtest:counter","binding":"b"}]}]})",
+                                          "speedtest");
+    SlotProfile slots;
+    REQUIRE(slots.define("speedtest", "speedtest:slot", {1}));
+    Inventory inv;
+    REQUIRE(inv.install(slots, catalog, {}, "speedtest:meter").allowed());
+    providers::Runtime runtime;
+    auto tick = [&] { runtime.update("plant", 0, 1, "site", 1, slots, catalog, inv, {}, step + 1.); };
+    tick();
+    ++step;
+    tick(); // The first field grows. The second field moves.
+    ++step;
+    tick(); // Same-size string and a second key in the other binding.
+    runtime.reset();
+    tick();
+    CHECK(label == std::string(20, 'y'));
+    CHECK(restored == 2);
+    ++step;
+    tick(); // The oversized write fails. The other binding can still commit.
+    REQUIRE(runtime.active());
+    const auto saved = inv.records().front().state;
+    ++step;
+    tick(); // The last active binding returns an error after its write.
+    CHECK_FALSE(runtime.active());
+    CHECK(inv.records().front().state == saved);
+    runtime.reset();
+    tick();
+    CHECK(label == std::string(20, 'y'));
+    CHECK(restored == 3);
+}
+std::vector<double> deliveries;
+uint32_t receiveValue(const MbfProviderSite*, const char*, const MbfEffectResult* result) {
+    deliveries.push_back(result ? result->value : -1);
+    return MBF_OK;
+}
+TEST_CASE("Process teardown drops callback pointers while ordinary destruction releases live effects") {
+    using namespace mbf;
+    const auto& service = providers::service();
+    const MbfGroup providerGroup{"finalprobe:bonus", MBF_ADDITIVE};
+    const MbfProperty property{"finalprobe", "finalprobe:capacity", "m3", 100, 0, 1000, 1, &providerGroup};
+    REQUIRE(effect_service().defineProperty(&property) == MBF_OK);
+    const MbfPropertyProvider delivery{
+        sizeof(MbfPropertyProvider), "finalprobe:receiver", property.id, nullptr, receiveValue, nullptr};
+    REQUIRE(service.registerProvider(&delivery) == MBF_OK);
+    const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 0};
+    const MbfBehaviour behaviour{
+        sizeof(MbfBehaviour), 1, "finalprobe:meter", nullptr, onBehaviour, 1, &level};
+    REQUIRE(service.registerBehaviour(&behaviour) == MBF_OK);
+    const auto catalog = read_definitions("end", R"({
+        "version":1,"equipment":[{"id":"finalprobe:tank","category":"finalprobe:slot","slots":1,
+        "effects":[{"id":"finalprobe:more","property":"finalprobe:capacity","group":"finalprobe:bonus","value":0.2}],
+        "behaviours":[{"id":"finalprobe:meter","binding":"monitor"}]}]})",
+                                          "finalprobe");
+    SlotProfile slots;
+    REQUIRE(slots.define("finalprobe", "finalprobe:slot", {1}));
+    Inventory inv;
+    REQUIRE(inv.install(slots, catalog, {}, "finalprobe:tank").allowed());
+    probe = {};
+    deliveries.clear();
+    {
+        providers::Runtime runtime;
+        runtime.update("plant", 1, 2, "A", 1, slots, catalog, inv, {}, 1);
+        REQUIRE(runtime.active());
+        REQUIRE(runtime.bound());
+        runtime.abandon();
+        CHECK_FALSE(runtime.active());
+        CHECK_FALSE(runtime.bound());
+        runtime.abandon();
+    }
+    CHECK(probe.deactivated == 0);
+    CHECK(probe.released == 0);
+    REQUIRE(deliveries == std::vector<double>{120.});
+    {
+        providers::Runtime ordinary;
+        ordinary.update("plant", 1, 2, "B", 1, slots, catalog, inv, {}, 1);
+        REQUIRE(ordinary.active());
+    }
+    CHECK(probe.deactivated == 1);
+    CHECK(probe.released == 1);
+    CHECK(deliveries == std::vector<double>{120., 120., -1.});
+}
+namespace preview_test {
+int mode{}, calls{}, writes{}, baseReads{};
+uint32_t nested{};
+const mbf::Catalog* current{};
+uint32_t apply(const MbfProviderSite*, const char*, const MbfEffectResult*) {
+    ++writes;
+    return MBF_OK;
+}
+uint32_t base(const MbfProviderSite*, const char*, double* result) {
+    ++baseReads;
+    *result = 200;
+    return MBF_OK;
+}
+uint32_t format(const char* property, const MbfEffectResult* before, const MbfEffectResult* after, char* text,
+                uint32_t capacity) {
+    ++calls;
+    nested = mbf::providers::service().registerFormatter("display:nested", format);
+    if (current && !mbf::providers::preview(*current, {}, {{"display:tank", 1}}, "test").empty())
+        return MBF_DENIED;
+    if (std::strcmp(property, "display:capacity") || std::strcmp(after->unit, "m3") || before->value != 100 ||
+        after->value != 125 || before->groupCount != 0 || after->groupCount != 1)
+        return MBF_INVALID;
+    if (mode == 1)
+        return MBF_DENIED;
+    if (mode == 2) {
+        std::memset(text, 'x', capacity);
+        return MBF_OK;
+    }
+    if (mode == 3)
+        throw std::runtime_error("Formatter failure");
+    const char* output = mode == 4   ? "\xc0\xaf"
+                         : mode == 5 ? "line\nbreak"
+                         : mode == 6 ? ""
+                                     : "Stored 125 m\xc2\xb3";
+    const auto count = std::strlen(output) + 1;
+    if (count > capacity)
+        return MBF_NO_SPACE;
+    std::memcpy(text, output, count);
+    return MBF_OK;
+}
+} // namespace preview_test
+TEST_CASE("Custom previews copy formatter output and never run site callbacks") {
+    using namespace mbf;
+    using namespace preview_test;
+    const auto& api = providers::service();
+    REQUIRE(mbfProvidersReady(&api));
+    const MbfGroup rule{"display:bonus", MBF_ADDITIVE};
+    const MbfProperty property{"display", "display:capacity", "m3", 100, 0, 1000, 1, &rule};
+    REQUIRE(effect_service().defineProperty(&property) == MBF_OK);
+    auto siteProperty = property;
+    siteProperty.id = "display:live";
+    REQUIRE(effect_service().defineProperty(&siteProperty) == MBF_OK);
+    MbfPropertyProvider delivery{sizeof(MbfPropertyProvider), "display:one", property.id, nullptr,
+                                 preview_test::apply,         nullptr};
+    REQUIRE(api.registerProvider(&delivery) == MBF_OK);
+    const auto catalog = read_definitions("display", R"({"version":1,"equipment":[
+        {"id":"display:tank","category":"display:rack","slots":1,
+         "effects":[{"id":"display:extra","property":"display:capacity","group":"display:bonus","value":0.25},
+                    {"id":"display:site","property":"display:live","group":"display:bonus","value":0.1}]}]})",
+                                          "display");
+    const Quantities one{{"display:tank", 1}};
+    const std::vector<std::wstring> fallback{L"display:capacity 100 to 125 m3"};
+    CHECK(providers::preview(catalog, {}, one, "test") == fallback);
+    CHECK(providers::preview(catalog, one, {}, "test") ==
+          std::vector<std::wstring>{L"display:capacity 125 to 100 m3"});
+    CHECK(providers::preview(catalog, one, one, "test").empty());
+    CHECK(api.registerFormatter(nullptr, format) == MBF_INVALID);
+    CHECK(api.registerFormatter("bad", format) == MBF_INVALID);
+    CHECK(api.registerFormatter(property.id, nullptr) == MBF_INVALID);
+    CHECK(api.registerFormatter("mbf:production", format) == MBF_DENIED);
+    REQUIRE(api.registerFormatter(property.id, format) == MBF_OK);
+    CHECK(api.registerFormatter(property.id, format) == MBF_DUPLICATE);
+    current = &catalog;
+    const auto row = providers::preview(catalog, {}, one, "test");
+    current = nullptr;
+    CHECK(row == std::vector<std::wstring>{L"Stored 125 m\u00b3"});
+    CHECK(nested == MBF_INVALID);
+    CHECK(calls == 1);
+    for (mode = 1; mode <= 6; ++mode)
+        CHECK(providers::preview(catalog, {}, one, "test") == fallback);
+    CHECK(row == std::vector<std::wstring>{L"Stored 125 m\u00b3"});
+    delivery.consumer = "display:two";
+    REQUIRE(api.registerProvider(&delivery) == MBF_OK);
+    CHECK(providers::preview(catalog, {}, one, "test").empty());
+    delivery.property = siteProperty.id;
+    delivery.selector = "display:missing";
+    REQUIRE(api.registerProvider(&delivery) == MBF_OK);
+    CHECK(providers::preview(catalog, {}, one, "test").empty());
+    delivery.consumer = "display:live_consumer";
+    delivery.selector = nullptr;
+    delivery.base = base;
+    REQUIRE(api.registerProvider(&delivery) == MBF_OK);
+    CHECK(providers::preview(catalog, {}, one, "test").empty());
+    CHECK(writes == 0);
+    CHECK(baseReads == 0);
+    SlotProfile slots;
+    REQUIRE(slots.define("display", "display:rack", {1}));
+    Inventory inventory;
+    REQUIRE(inventory.install(slots, catalog, {}, "display:tank").allowed());
+    providers::Runtime runtime;
+    runtime.update("test", 0, 0, "preview", 7, slots, catalog, inventory, {}, 1);
+    const auto* snapshot = runtime.delivery(7);
+    REQUIRE(snapshot);
+    CHECK_FALSE(runtime.delivery(8));
+    CHECK(snapshot->failed.contains("display:capacity"));
+    CHECK(snapshot->delivered.contains("display:live"));
+    CHECK(providers::preview(catalog, one, {}, "test", snapshot) ==
+          std::vector<std::wstring>{L"display:live 220 to 200 m3"});
+    CHECK(baseReads == 1);
+    CHECK(writes == 1);
+}
+TEST_CASE("Managed property providers send absolute results once and reject overlaps") {
+    const auto& service = mbf::providers::service();
+    const MbfGroup groupRule{"autop:bonus", MBF_ADDITIVE};
+    const MbfProperty property{"autop", "autop:capacity", "m3", 100, 0, 1000, 1, &groupRule};
+    REQUIRE(mbf::effect_service().defineProperty(&property) == MBF_OK);
+    MbfPropertyProvider provider{
+        sizeof(MbfPropertyProvider), "autop:first", property.id, nullptr, receiveValue, nullptr};
+    REQUIRE(service.registerProvider(&provider) == MBF_OK);
+    CHECK(service.registerProvider(&provider) == MBF_DUPLICATE);
+    mbf::SlotProfile slots;
+    REQUIRE(slots.define("autop", "autop:slot", {1}));
+    auto catalog = mbf::read_definitions(
+        "tank", R"({"version":1,"equipment":[{"id":"autop:tank","category":"autop:slot","slots":1,
+      "effects":[{"id":"autop:more","property":"autop:capacity","group":"autop:bonus","value":0.2}]}]})",
+        "autop");
+    mbf::Inventory inv;
+    REQUIRE(inv.install(slots, catalog, {}, "autop:tank").allowed());
+    mbf::providers::Runtime runtime;
+    auto tick = [&](uint64_t revision) {
+        runtime.update("plant", 0, 0, "test", revision, slots, catalog, inv, {}, 1);
+    };
+    deliveries.clear();
+    tick(1);
+    tick(1);
+    tick(2);
+    REQUIRE(deliveries == std::vector<double>{120., 120.});
+    REQUIRE(inv.remove(1));
+    tick(3);
+    CHECK(deliveries.back() == -1.);
+    provider.consumer = "autop:other";
+    REQUIRE(service.registerProvider(&provider) == MBF_OK);
+    REQUIRE(inv.install(slots, catalog, {}, "autop:tank").allowed());
+    tick(4);
+    CHECK(deliveries.size() == 3);
+}
+} // namespace
+
+namespace {
+TEST_CASE("Initial equipment honours DLL selectors before a building window opens and releases on reset") {
+    using namespace mbf;
+    probe = {};
+    const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 0};
+    const MbfBehaviour behaviour{
+        sizeof(MbfBehaviour), 1, "samplegrid:meter", "samplegrid:allowed", onBehaviour, 1, &level};
+    REQUIRE(providers::service().registerBehaviour(&behaviour) == MBF_OK);
+    REQUIRE(selector_service().registerSelector(
+                "samplegrid:allowed", [](const MbfBuildingFacts* design) -> uint32_t {
+                    return std::string_view(design->asset) == "grid_plant" ? 1U : 0U;
+                }) == MBF_OK);
+    publish_selectors(
+        {}, {{"grid_plant", BuildingFacts{"grid_plant"}}, {"grid_other", BuildingFacts{"grid_other"}}});
+    constexpr char json[] =
+        R"({"version":1,"equipment":[{"id":"samplegrid:display","category":"samplegrid:unit","slots":1,
+    "behaviours":[{"id":"samplegrid:meter","binding":"monitor"}]}]})";
+    REQUIRE(effect_service().loadEquipment("samplegrid", json, sizeof(json) - 1) == MBF_OK);
+    const MbfBuildingGroup slots{"samplegrid:unit", "Display", 1, 1, "samplegrid:display"};
+    const MbfGridPart part{"samplegrid:display", "Meter", "Meter details", nullptr, 1};
+    grid::clear();
+    for (const char* asset : {"grid_plant", "grid_other"}) {
+        const MbfBuildingProfile profile{sizeof(MbfBuildingProfile), 6, asset, 1, &slots};
+        REQUIRE(grid::service().configure(&profile, &part, 1, nullptr) == MBF_OK);
+        grid::init_provider_site({asset, 1, 1}, 6, asset);
+        grid::init_provider_site({asset, 1, 1}, 6, asset);
+    }
+    grid::update_providers(1);
+    grid::update_providers(2);
+    CHECK(probe.installed == 1);
+    CHECK(probe.activated == 1);
+    CHECK(probe.updates == 1);
+    grid::read_only();
+    CHECK(probe.released == 1);
+    CHECK(probe.deactivated == 1);
+    grid::read_only();
+    grid::clear();
+    CHECK(probe.released == 1);
+    CHECK(probe.deactivated == 1);
+    grid::init_provider_site({"grid_plant", 1, 1}, 6, "next");
+    grid::update_providers(3);
+    CHECK(probe.activated == 2);
+    grid::clear();
+    CHECK(probe.released == 2);
+    CHECK(probe.deactivated == 2);
+    publish_selectors({}, {});
+}
+} // namespace

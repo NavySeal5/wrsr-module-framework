@@ -115,6 +115,56 @@ std::string with_checksum(std::string body) {
     return body;
 }
 
+TEST_CASE("Section versions and required flags are independent of the container") {
+    GridImage image{"MBFA1 0 0", "MBFP1\n", encode_equipment({})};
+    image.extensions["statistics"] = {7, std::string("a\0b", 3)};
+    const auto encoded = encode_image(image);
+    CHECK(encode_image(decode_image(encoded)) == encoded);
+    auto body = encoded.substr(0, encoded.size() - 4);
+    const auto stats = body.find("statistics");
+    const auto orders = body.find("orders");
+    REQUIRE(stats != std::string::npos);
+    REQUIRE(orders != std::string::npos);
+    SECTION("Unknown required section") {
+        body[stats + 10 + 4] = 1;
+    }
+    SECTION("Unknown flag") {
+        body[stats + 10 + 4] = 2;
+    }
+    SECTION("Zero version") {
+        body[stats + 10] = 0;
+    }
+    SECTION("Unsupported version on an empty known section") {
+        body[orders + 6] = 2;
+    }
+    SECTION("Required section marked optional") {
+        body[orders + 6 + 4] = 0;
+    }
+    SECTION("Missing required section") {
+        body.erase(orders - 4, stats - orders);
+        body[4] = 6;
+    }
+    SECTION("Duplicate name") {
+        body.append(body.substr(stats - 4));
+        body[4] = 8;
+    }
+    SECTION("Excessive count") {
+        body[5] = 5;
+    }
+    CHECK_THROWS(decode_image(with_checksum(body)));
+}
+
+TEST_CASE("Module state has its own version") {
+    Installed item{1, "host:pump", "host:slot", 1, "Pump", 1, {}, "data"};
+    auto data = encode_equipment({{"key", Inventory({item}, 1)}});
+    CHECK(decode_equipment(data).at("key").records().front().stateVersion == 1);
+    data.resize(data.size() - 4);
+    data[data.size() - 4] = 2;
+    CHECK_THROWS_AS(decode_equipment(with_checksum(data)), UnsupportedFormat);
+    item.stateVersion = 2;
+    CHECK_THROWS_AS(encode_equipment({{"key", Inventory({item}, 1)}}), UnsupportedFormat);
+}
+
 TEST_CASE("A valid checksum cannot hide malformed lengths, repeated identities or a truncated payload") {
     const auto full = encode({original, "framework", 1, "sample"});
     const auto body = full.substr(0, full.size() - 4);

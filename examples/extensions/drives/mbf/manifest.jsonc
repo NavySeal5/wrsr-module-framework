@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "drives",
+  "version": "1.0.0",
+  "definitions": [
+    "equipment.jsonc"
+  ],
+  "buildings": [
+    "buildings.jsonc"
+  ],
+  "requires": [
+    {
+      "id": "motors"
+    }
+  ]
+}

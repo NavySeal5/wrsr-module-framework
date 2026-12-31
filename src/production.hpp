@@ -13,6 +13,9 @@ class Sources {
     [[nodiscard]] uint32_t add(const char* asset, MbfProductionQuery query) noexcept;
     // A mirrored asset without its own source uses the source of its base asset.
     [[nodiscard]] MbfProductionQuery find(const char* asset) const noexcept;
+    [[nodiscard]] bool empty() const noexcept {
+        return count_.load() == 0;
+    }
     // Refuse later registrations.
     void seal() noexcept;
     // False keeps the native behaviour. Values are unchanged on failure.

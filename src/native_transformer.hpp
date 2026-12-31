@@ -3,19 +3,17 @@
 #include "spot_pick.hpp"
 namespace mbf::native {
 inline constexpr char connectionCategory[] = "mbf.connections";
-void cache_buildings(std::map<std::string, transformer::Building>&& buildings);
+void cache_buildings(std::map<std::string, ports::Building>&& buildings);
 void append_connections(grid::Library&);
-void add_connections(grid::Library&, const std::string& asset, const transformer::Building&,
-                     uint32_t families);
-bool supports_transformers(std::string_view) noexcept;
-// 'families' has one bit for each connection family that permits installation.
-void start_transformers(const TsmHost&, bool, uint32_t families);
-void reset_transformers() noexcept;
+void add_connections(grid::Library&, const std::string& asset, const ports::Building&);
+bool supports_connections(std::string_view) noexcept;
+void start_connections(const TsmHost&, bool);
+void reset_connections() noexcept;
 // Restore the orders first. A mismatch blocks the inventory and keeps the native ports intact.
 std::string capture_ports(const grid::Anchors&, const grid::Others&);
 void restore_ports(std::string_view, const grid::Anchors&, const grid::Others&);
-void service_transformers() noexcept;
-std::shared_ptr<const grid::View> transformer_view(const grid::Site&, uint32_t, const Byte*);
+void service_connections() noexcept;
+std::shared_ptr<const grid::View> connection_view(const grid::Site&, uint32_t, const Byte*);
 bool module_current(const grid::View&);
 unsigned module_limit(const grid::View&, unsigned, const std::string&);
 // Removal uses the spot of the cell. Without selected spots, use the automatic order.
@@ -38,5 +36,5 @@ bool construction_available() noexcept;
 // Null if a construction office can work on this building.
 const wchar_t* construction_refusal(const Byte* building) noexcept;
 // Copied markers for the game view. 'type' is the chosen type in pick mode, or 'none' to show one cell.
-std::vector<transformer::Marker> spot_markers(const grid::View&, unsigned cell, unsigned type);
+std::vector<ports::Marker> spot_markers(const grid::View&, unsigned cell, unsigned type);
 } // namespace mbf::native

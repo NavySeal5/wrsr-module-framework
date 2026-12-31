@@ -7,7 +7,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-namespace mbf::transformer {
+namespace mbf::ports {
 enum class Family { power, heating, steam, water, sewage, bulk, conveyor, pipe };
 struct Type {
     std::string_view name; // Name in the building file.
@@ -396,4 +396,4 @@ inline Projection project(const Slots& slots, const Layout& layout, const std::v
     out.slots.toolBusy = slots.toolBusy;
     return out;
 }
-} // namespace mbf::transformer
+} // namespace mbf::ports

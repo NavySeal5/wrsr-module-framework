@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": {
+        "asset": "coal_processing"
+      },
+      "groups": [
+        {
+          "category": "controls:control",
+          "label": "control slots",
+          "shared": false,
+          "capacity": 2
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "controls:regulator",
+          "details": "Plant controller for the sample plant."
+        }
+      ]
+    }
+  ]
+}

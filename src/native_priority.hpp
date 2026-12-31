@@ -3,6 +3,15 @@
 
 // The vanilla bytes of the native priority. scripts/binding-check.ps1 compares them with the game file.
 namespace mbf::native::priority {
+// Only order creation compares category wear with the office threshold.
+// The native search still compares its score with that threshold for an existing order.
+struct OrderSearch {
+    unsigned kind;
+    float score;
+};
+constexpr OrderSearch order_search(bool category) {
+    return {category ? 7u : 6u, 1.F};
+}
 // RVA of the machine wear function: float(world, building).
 inline constexpr size_t machineWearRva = 0x1c31b0;
 // RVA of the function that moves deferred wear to wear: void(world, building, seconds).

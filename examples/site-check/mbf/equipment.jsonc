@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "sitecheck:worker_slots",
+      "name": "Workers",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:worker_slots.change",
+          "property": "mbf:worker_slots",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:educated_worker_slots",
+      "name": "Educated workers",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:educated_worker_slots.change",
+          "property": "mbf:educated_worker_slots",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:service_slots",
+      "name": "Customers per worker",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:service_slots.change",
+          "property": "mbf:service_slots",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:resident_capacity",
+      "name": "Residents",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:resident_capacity.change",
+          "property": "mbf:resident_capacity",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:passenger_capacity",
+      "name": "Passengers",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:passenger_capacity.change",
+          "property": "mbf:passenger_capacity",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:living_quality",
+      "name": "Living quality",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:living_quality.change",
+          "property": "mbf:living_quality",
+          "group": "mbf:additive",
+          "value": 0.1
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:loading_speed",
+      "name": "Loading speed",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:loading_speed.change",
+          "property": "mbf:loading_speed",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:unloading_speed",
+      "name": "Unloading speed",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:unloading_speed.change",
+          "property": "mbf:unloading_speed",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:heating_consumption",
+      "name": "Indoor heat demand",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:heating_consumption.change",
+          "property": "mbf:heating_consumption",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:sewage_production",
+      "name": "Sewage output",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:sewage_production.change",
+          "property": "mbf:sewage_production",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:water_consumption",
+      "name": "Water use",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:water_consumption.change",
+          "property": "mbf:water_consumption",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:lighting",
+      "name": "Lighting electricity",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:lighting.change",
+          "property": "mbf:electricity_consumption",
+          "component": "lighting",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:living",
+      "name": "Living electricity",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:living.change",
+          "property": "mbf:electricity_consumption",
+          "component": "living",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:loading",
+      "name": "Loading electricity",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:loading.change",
+          "property": "mbf:electricity_consumption",
+          "component": "loading",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:unloading",
+      "name": "Unloading electricity",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:unloading.change",
+          "property": "mbf:electricity_consumption",
+          "component": "unloading",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:factory_staff",
+      "name": "Factory jobs +50%",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:factory_staff.worker_slots",
+          "property": "mbf:worker_slots",
+          "group": "mbf:additive",
+          "value": 0.5
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:prison_places",
+      "name": "One more place per guard",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:prison_places.service_slots",
+          "property": "mbf:service_slots",
+          "group": "mbf:flat",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "sitecheck:objects",
+      "name": "Whole object transfer +25%",
+      "category": "sitecheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "sitecheck:objects.loading_speed",
+          "property": "mbf:loading_speed",
+          "family": "vehicles",
+          "group": "mbf:additive",
+          "value": 0.25
+        },
+        {
+          "id": "sitecheck:objects.unloading_speed",
+          "property": "mbf:unloading_speed",
+          "family": "vehicles",
+          "group": "mbf:additive",
+          "value": 0.25
+        }
+      ]
+    }
+  ]
+}

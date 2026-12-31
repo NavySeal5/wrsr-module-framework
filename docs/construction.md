@@ -1,5 +1,7 @@
 # Equipment work orders
 
+For category service and automatic search, see [Module maintenance](wear.md#module-maintenance).
+
 Set `ModuleConstruction=1` in the [framework INI](../config/ModularFramework.ini).
 Restart the game. Check for `MBF module construction ready` in the loader log.
 Use a disposable republic until the native tests below pass. Keep maintenance
@@ -40,6 +42,14 @@ greater than zero and at most 1000000. The construction offices deliver `steel`,
 `mcomponents` and `ecomponents`. See [other materials](#other-materials). An
 invalid recipe prevents installation of that module.
 The built-in default is 2 workdays and 0.2 t of steel.
+
+A DLL can register a default recipe with `mbfRecipeDefaults(api)->setDefault(id, recipe)`.
+Check that the optional interface exists. Register the equipment first and supply the
+default before configuring the grid. A numeric construction bill has first priority.
+Next the framework checks the player setting for this module, the registered default,
+the general player setting and the built-in default, in this order.
+Heating Rework now supplies its five boiler and auxiliary module defaults. Existing
+per-module settings still apply.
 
 For a new plugin, use the optional [construction API](../include/mbf/grid.h).
 Register the equipment first. Supply one bill per grid part in the same
@@ -263,11 +273,9 @@ and a construction office with materials and workers.
 
 ## Save and reload
 
-The `MBFI4` header records the building key, type, module ID, replacement,
+The `MBFO1` header records the building key, type, module ID, replacement,
 slot category, position in the category, width, phase and original bill.
-The reader also accepts `MBFI1`, `MBFI2` and `MBFI3`. If an old order has
-no known category, the framework keeps its original absolute cell. An
-unavailable paid target can wait until a compatible profile returns.
+An unavailable paid target can wait until a compatible profile returns.
 
 A change to a recipe affects only new orders. The game saves deliveries,
 worker progress and vehicle assignments. Keep the framework and module
@@ -338,9 +346,14 @@ order in the bill. Each line gives the supplied and required amounts.
 
 ## Construction office diagnostic
 
-Use a disposable republic. In the [ModularFramework] section of
-`tesmioloader/plugins/ModularFramework.ini`, set `ConstructionProbeAsset`.
-Restart the game after each change.
+Use the [Debug DLL](../BUILDING.md#developer-diagnostics) and a disposable republic.
+In the `[ModularFramework]` section of `tesmioloader/plugins/ModularFramework.ini`,
+set `ConstructionProbeAsset`. Restart the game after each change.
+
+The probe changes the shared construction start function for all buildings.
+The asset name filters the log only. Waterworks rejects that change and disables
+paid dam refits. Use the Release DLL or set `ConstructionProbeAsset=off` in Debug
+before you test refits. Check the log for `Waterworks refit orders ready.`
 
 | Value | Scope |
 |---|---|
@@ -437,10 +450,10 @@ Do not change the building type to start construction.
 
 ### Custom installation order and native offices
 
-MBF can own a separate installation order. Keep the module ID, reserved
+The framework can own a separate installation order. Keep the module ID, reserved
 slot, numeric bill, work requirement and completion status in that order.
 The game must see a compatible work target to dispatch trucks and workers.
-An MBF order alone does not register a target. Use a single source for
+A framework order alone does not register a target. Use a single source for
 delivered quantities and completed work. Never change real wear to qualify.
 
 Static inspection of the [checked executable](native-waste.md#evidence)
@@ -507,8 +520,8 @@ Addresses and field offsets are hexadecimal. Job numbers are decimal.
 
 Trace a normal type 18 job from assignment through release first. Record
 the caller, flags, paired float, links, bill, worker counts and cleanup.
-Then test one eligible office selected by MBF. Keep automatic search off
-for this test. Use a separate MBF order ID and a type 18 record with
+Then test one eligible office selected by the framework. Keep automatic search off
+for this test. Use a separate framework order ID and a type 18 record with
 the controller bill. Reject concurrent maintenance. Permit zero wear only
 for the exact pending order and office during registration. Preserve all
 other checks. Do not change +604, wear or global settings.
@@ -554,7 +567,7 @@ control. Start calls 1C0470 with zero elapsed time at 1C1B1F. That
 routine can consume positive deferred time at 1C0510 and change +EC8
 before the office sees the target.
 
-**Prototype boundary.** Use a separate MBF installation order. Test one
+**Prototype boundary.** Use a separate framework installation order. Test one
 ordinary construction office with maintenance enabled. Keep the public
 interface and player saves unchanged for the first disposable test.
 
@@ -572,10 +585,10 @@ interface and player saves unchanged for the first disposable test.
    destination before publishing anything. Never copy a live 8632-byte
    record as an owning object. Check +628 and the effects of 17FFA0.
 3. Use type 18 only as a candidate for vanilla work accounting. 1C2A40
-   recognizes active 18 and 19 without reading wear. A separate MBF
+   recognizes active 18 and 19 without reading wear. A separate framework
    identity must distinguish the order from maintenance. Reject existing
    maintenance, demolition, stale IDs, and any unverified office type.
-4. First request the verified office explicitly from MBF. This avoids
+4. First request the verified office explicitly from the framework. This avoids
    dependence on a wear-based candidate list. Keep the normal entry and
    the existing Earthworks office filter in the call chain. Test a scoped
    exception at the wear decision only for a matching request on the
@@ -596,7 +609,7 @@ interface and player saves unchanged for the first disposable test.
    and retain office options, range, access and routing checks. Changing
    only the final check cannot make a rejected candidate appear.
 
-   A second option is an MBF registration routine for an explicitly
+   A second option is a framework registration routine for an explicitly
    selected ordinary office. First test it on synthetic lists. Validate
    both list lengths and both link directions. Reject partial links.
    Plan capacity for all three lists before publishing any change.
@@ -635,17 +648,15 @@ after confirmation. Keep the module inactive throughout construction.
 
 For removal, use the [module waste recipe](native-waste.md#configure-module-removal) in tonnes per module.
 The current activation result contains recoverable materials. Do not also
-credit these materials. With waste enabled, check the original serial and
-require space for the full mass in the building bin. If the bin is absent,
-full or incompatible, keep the module and show the reason. With waste off,
-skip the deposit. Do not require a demolition office.
+credit these materials. Check the original serial. With waste off, skip
+the deposit. Do not require a demolition office.
 
-Prepare the inventory change before the deposit. Require a verified native
-operation that accepts the full amount or changes nothing. Commit the prepared
-change without allocation in the same simulation step. Exclude saves during
-this step. Stop on an uncertain result and never retry it automatically.
-Test exact capacity, insufficient capacity, duplicate clicks and reload before
-and after removal. Require one serial deletion and one matching bin increase.
+Prepare the inventory change before the deposit. With waste on, send the
+recipe once to the game's direct waste routine. The game selects the
+destination. Complete removal even if a bin is full or the game stores
+no waste. Commit the prepared change in the same simulation step.
+Test full bins, missing bins, duplicate clicks and reload before and after
+removal. Check that each removal deletes one serial and sends one request.
 
 ## Offline model
 

@@ -52,34 +52,25 @@ std::string bytes(std::string_view input) {
     }
     return data;
 }
-// Fixed vectors, independent of the current writer. One drive at cell 2 with serial 7.
-// The native file digest and time string are synthetic.
-std::string old_file() {
-    return bytes("4d4246310500000066697273740600000064696765737408000000312d322d332d342d080000006d62"
-                 "662e677269640100000080000000494e5631010000001c0000006d696c6c7c33317c347c3130363533"
-                 "35333231367c307c307c307c300c000000000000000100000007000000000000000900000074657374"
-                 "3a6d696c6c09000000746573743a6c696e6501000000050000004472697665000000000000e83f0100"
-                 "000032080000006f6c6420646174612b6f4ea31345c58a");
-}
-std::string upgraded_image() {
-    return bytes("4d574632290000004d42464131203120310a6d696c6c7c33317c347c313036353335333231367c307c"
-                 "307c307c3023310a060000004d424650310a88000000494e5631010000001e0000006d696c6c7c3331"
-                 "7c347c313036353335333231367c307c307c307c3023310c0000000000000001000000070000000000"
-                 "000009000000746573743a6d696c6c09000000746573743a6c696e6501000000050000004472697665"
-                 "000000000000e83f07000000736c6f74313a32080000006f6c642064617461d1407025d07b40eb");
+// Independent MWF1 fixture with three empty work sections.
+std::string development_image() {
+    return bytes("4d5746310600000009000000696e7374616e6365730100000001000000290000004d424641312031"
+                 "20310a6d696c6c7c33317c347c313036353335333231367c307c307c307c3023310a05000000706f"
+                 "7274730100000001000000060000004d424650310a0900000065717569706d656e74010000000100"
+                 "00008c000000494e5631010000001e0000006d696c6c7c33317c347c313036353335333231367c30"
+                 "7c307c307c3023310c0000000000000001000000070000000000000009000000746573743a6d696c"
+                 "6c09000000746573743a6c696e6501000000050000004472697665000000000000e83f0700000073"
+                 "6c6f74313a32080000006f6c64206461746101000000f446b1130b000000636f6e6e656374696f6e"
+                 "730100000001000000000000000b0000006d61696e74656e616e6365010000000100000000000000"
+                 "060000006f726465727301000000010000000000000084f9ab9c");
 }
 std::string publish(const Slot& slot) {
-    return publish_inventory(slot.dir, nativeSave, upgraded_image(), [] { return true; });
+    return publish_inventory(slot.dir, nativeSave, development_image(), [] { return true; });
 }
 
-TEST_CASE("A 0.4.1 inventory upgrades on the next save and follows a renumbered building") {
-    Slot old, next;
-    write_new(old.dir / inventoryFile, old_file());
-    const auto legacy = read_inventory(old.dir, nativeSave);
-    REQUIRE(legacy);
-    CHECK(legacy->id.empty());
-    CHECK(legacy->image.ports.empty());
-    CHECK(legacy->image.instances.empty());
+TEST_CASE("The development inventory matches the fixed image and follows a renumbered building") {
+    Slot next;
+    const auto data = decode_image(development_image());
     const auto& api = equipment_service();
     constexpr char package[] =
         R"({"version":1,"equipment":[{"id":"test:mill","category":"test:line","slots":1}]})";
@@ -93,13 +84,12 @@ TEST_CASE("A 0.4.1 inventory upgrades on the next save and follows a renumbered 
     const std::string key = "mill|31|4|1065353216|0|0|0|0", changed = "mill|31|9|1065353216|0|0|0|0";
     InstanceTable instances;
     const InstanceTable::Live before{{key, 100}};
-    const auto mapping = instances.restore(legacy->image.instances, before);
-    const grid::Anchors first{{site, mapping.at(key)}};
-    grid::restore(legacy->image.equipment, first, {}, mapping);
+    const auto mapping = instances.restore(data.instances, before);
+    const grid::Anchors first{{site, mapping.at(key + "#1")}};
+    grid::restore(data.equipment, first, {}, mapping);
     const auto image = encode_image({instances.capture(before), "MBFP1\n", grid::capture(first)});
-    REQUIRE(image == upgraded_image());
+    REQUIRE(image == development_image());
     const auto id = publish_inventory(next.dir, nativeSave, image, [] { return true; });
-    CHECK(read_file(old.dir / inventoryFile) == old_file());
     grid::clear();
     instances.clear();
     const auto restored = read_inventory(next.dir, nativeSave);
@@ -114,6 +104,143 @@ TEST_CASE("A 0.4.1 inventory upgrades on the next save and follows a renumbered 
     CHECK(inventory.records() ==
           std::vector<Installed>{{7, "test:mill", "test:line", 1, "Drive", .75, "slot1:2", "old data"}});
     grid::clear();
+}
+
+TEST_CASE("A healthy overwrite checks only framework files and can retry interrupted writes") {
+    Slot slot;
+    for (auto file : {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin", "other-mod.dat"})
+        write_new(slot.dir / file, "old");
+    CHECK_FALSE(inspect_overwrite(slot.dir));
+    const auto old =
+        publish_inventory(slot.dir, fingerprint(slot.dir), development_image(), [] { return true; });
+    CHECK_FALSE(inspect_overwrite(slot.dir));
+    auto expected = SaveIssue::damaged;
+    SECTION("Older development version") {
+        auto record = decode(read_file(slot.dir / inventoryFile));
+        record.version = 2;
+        fs::remove(slot.dir / inventoryFile);
+        write_new(slot.dir / inventoryFile, encode(record));
+        expected = SaveIssue::incompatible;
+    }
+    SECTION("Damaged inventory") {
+        fs::remove(slot.dir / inventoryFile);
+        write_new(slot.dir / inventoryFile, "bad");
+    }
+    SECTION("Empty native tail file can be replaced") {
+        const auto file = slot.dir / additionalFiles.front();
+        fs::remove(file);
+        write_new(file, "");
+        CHECK_THROWS(additional_times(slot.dir));
+        CHECK(additional_times(slot.dir, true).front() != 0);
+        const auto before = inspect_overwrite(slot.dir);
+        REQUIRE(before);
+        const auto started = begin_inventory(slot.dir);
+        fs::remove(file);
+        write_new(file, "filled");
+        const auto token = claim_overwrite(slot.dir, *before, started);
+        CHECK_THROWS(publish_inventory(
+            slot.dir, fingerprint(slot.dir), development_image(), [] { return false; }, token));
+        CHECK_THROWS(read_inventory(slot.dir, fingerprint(slot.dir)));
+        expected = SaveIssue::interrupted;
+    }
+    SECTION("Missing snapshot") {
+        fs::remove(slot.dir / marker);
+    }
+    SECTION("Mismatched native save") {
+        fs::remove(slot.dir / "header.bin");
+        write_new(slot.dir / "header.bin", "different");
+    }
+    SECTION("Interrupted before inventory replacement") {
+        expected = SaveIssue::interrupted;
+        write_new(slot.dir / "ModularFramework.snapshot.tmp", "unfinished");
+    }
+    SECTION("First save interrupted before either companion existed") {
+        expected = SaveIssue::interrupted;
+        fs::remove(slot.dir / inventoryFile);
+        fs::remove(slot.dir / marker);
+        write_new(slot.dir / "ModularFramework.saving", "stale");
+    }
+    SECTION("Changed evidence prevents takeover") {
+        const auto token = begin_inventory(slot.dir);
+        const auto before = inspect_overwrite(slot.dir);
+        REQUIRE(before);
+        fs::remove(slot.dir / "ModularFramework.saving");
+        write_new(slot.dir / "ModularFramework.saving", "different");
+        CHECK_THROWS(claim_overwrite(slot.dir, *before));
+        CHECK(before->files.at("ModularFramework.saving") == token);
+        CHECK(read_file(slot.dir / "ModularFramework.saving") == "different");
+        return;
+    }
+    SECTION("An unexpected staged file blocks replacement") {
+        const auto token = begin_inventory(slot.dir);
+        const auto before = inspect_overwrite(slot.dir);
+        REQUIRE(before);
+        write_new(slot.dir / "ModularFramework.snapshot.tmp", "changed");
+        CHECK_THROWS(claim_overwrite(slot.dir, *before));
+        CHECK(read_file(slot.dir / "ModularFramework.saving") == token);
+        CHECK(read_file(slot.dir / "ModularFramework.snapshot.tmp") == "changed");
+        return;
+    }
+    SECTION("A directory cannot be a temporary inventory") {
+        const auto token = begin_inventory(slot.dir);
+        fs::create_directory(slot.dir / "ModularFramework.inventory.tmp");
+        CHECK_THROWS(inspect_overwrite(slot.dir));
+        CHECK(read_file(slot.dir / "ModularFramework.saving") == token);
+        return;
+    }
+    SECTION("An interruption while changing the token is retryable") {
+        expected = SaveIssue::interrupted;
+        write_new(slot.dir / "ModularFramework.saving", "");
+        write_new(slot.dir / "ModularFramework.snapshot.tmp", "unfinished token");
+        write_new(slot.dir / "ModularFramework.inventory.tmp", "unfinished data");
+    }
+    CHECK_THROWS(read_inventory(slot.dir, fingerprint(slot.dir)));
+    const auto before = inspect_overwrite(slot.dir);
+    REQUIRE(before);
+    CHECK(before->issue == expected);
+    CHECK_FALSE(before->files.contains("other-mod.dat"));
+    CHECK_FALSE(before->files.contains("header.bin"));
+    const auto started = expected == SaveIssue::interrupted ? std::string{} : begin_inventory(slot.dir);
+    const auto token = claim_overwrite(slot.dir, *before, started);
+    CHECK(token != old);
+    CHECK_THROWS(read_inventory(slot.dir, fingerprint(slot.dir)));
+    CHECK(publish_inventory(
+              slot.dir, fingerprint(slot.dir), development_image(), [] { return true; }, token) == token);
+    CHECK(read_inventory(slot.dir, fingerprint(slot.dir))->id == token);
+    CHECK(read_file(slot.dir / "other-mod.dat") == "old");
+    CHECK_FALSE(fs::exists(slot.dir / "ModularFramework.saving"));
+    CHECK_FALSE(fs::exists(slot.dir / "ModularFramework.inventory.tmp"));
+    CHECK_FALSE(fs::exists(slot.dir / "ModularFramework.snapshot.tmp"));
+}
+
+TEST_CASE("Development saves keep maintenance separate from orders and reject unknown sections") {
+    Slot slot;
+    auto image = decode_image(development_image());
+    image.maintenance = "MBFM1 1\ntest:line 0.25 0 0 - mill|31|4|1065353216|0|0|0|0#1\n";
+    grid::validate_sections(image);
+    auto malformed = image;
+    malformed.maintenance += "trailing line\n";
+    CHECK_THROWS(grid::validate_sections(malformed));
+    malformed = image;
+    malformed.orders = "MBFO1 100001\n";
+    CHECK_THROWS(grid::validate_sections(malformed));
+    malformed = image;
+    malformed.connections = "MBFL1 100001\n";
+    CHECK_THROWS(grid::validate_sections(malformed));
+    const auto encoded = encode_image(image);
+    const auto id = publish_inventory(slot.dir, nativeSave, encoded, [] { return true; });
+    CHECK(decode(read_file(slot.dir / inventoryFile)).version == 1);
+    CHECK(read_inventory(slot.dir, nativeSave)->image == image);
+    image.maintenance[4] = '9';
+    CHECK_THROWS_AS(publish_inventory(slot.dir, nativeSave, encode_image(image), [] { return true; }),
+                    UnsupportedFormat);
+    CHECK(read_inventory(slot.dir, nativeSave)->id == id);
+    auto downgraded = decode(read_file(slot.dir / marker));
+    downgraded.version = 1;
+    downgraded.payload.resize(4);
+    fs::remove(slot.dir / marker);
+    write_new(slot.dir / marker, encode(downgraded));
+    CHECK_THROWS(read_inventory(slot.dir, nativeSave));
 }
 
 TEST_CASE("Only an unmarked folder permits an explicit first use") {
@@ -141,10 +268,6 @@ TEST_CASE("Only an unmarked folder permits an explicit first use") {
         fs::remove(slot.dir / inventoryFile);
         write_new(slot.dir / inventoryFile, changed);
     }
-    SECTION("Old inventory with current marker") {
-        fs::remove(slot.dir / inventoryFile);
-        write_new(slot.dir / inventoryFile, old_file());
-    }
     SECTION("Recomputed CRC with a different payload") {
         auto changed = decode(read_file(slot.dir / inventoryFile));
         auto image = decode_image(changed.payload);
@@ -169,20 +292,39 @@ TEST_CASE("One ID per save even at a paused clock, including copies and renamed 
     REQUIRE_THROWS(read_inventory(copy.dir, nativeSave));
 }
 
-TEST_CASE("Unknown versions, incomplete sections and altered legacy snapshots are refused") {
+TEST_CASE("Retired order sections cannot overwrite a current save") {
     Slot slot;
-    write_new(slot.dir / inventoryFile, old_file());
-    CHECK_THROWS_AS(read_inventory(slot.dir, {"copy", "digest", "1-2-3-4-"}), SnapshotMismatch);
-    CHECK_THROWS_AS(read_inventory(slot.dir, {"first", "digest", "2-2-3-4-"}), SnapshotMismatch);
-    auto record = decode(old_file());
-    record.version = 3;
+    const auto id = publish(slot);
+    for (const auto* tag : {"MBFI1 ", "MBFI2 ", "MBFI3 ", "MBFI4 ", "MBFC1 ", "MBFC2 "}) {
+        auto image = decode_image(development_image());
+        auto& section = std::string_view(tag).starts_with("MBFC") ? image.connections : image.orders;
+        section = tag;
+        CHECK_THROWS_AS(publish_inventory(slot.dir, nativeSave, encode_image(image), [] { return true; }),
+                        UnsupportedFormat);
+        REQUIRE(read_inventory(slot.dir, nativeSave)->id == id);
+    }
+}
+
+TEST_CASE("Previous development files cannot load as version 1") {
+    Slot slot;
+    publish(slot);
+    for (auto version : {2u, 3u, 99u}) {
+        auto record = decode(read_file(slot.dir / inventoryFile));
+        record.version = version;
+        fs::remove(slot.dir / inventoryFile);
+        write_new(slot.dir / inventoryFile, encode(record));
+        CHECK_THROWS_AS(read_inventory(slot.dir, nativeSave), UnsupportedFormat);
+    }
+    // The retired version 1 stored bare equipment without a matching snapshot.
+    fs::remove(slot.dir / marker);
     fs::remove(slot.dir / inventoryFile);
-    write_new(slot.dir / inventoryFile, encode(record));
-    CHECK_THROWS(read_inventory(slot.dir, nativeSave));
+    write_new(slot.dir / inventoryFile, encode({nativeSave, "mbf.grid", 1, encode_equipment({})}));
+    CHECK_THROWS_AS(read_inventory(slot.dir, nativeSave), UnsupportedFormat);
+    CHECK(has_inventory_files(slot.dir));
     CHECK_THROWS(encode_image({"", "MBFP1\n", "equipment"}));
     CHECK_THROWS(encode_image({"MBFA1 0 0\n", "", "equipment"}));
-    CHECK_THROWS(decode_image(record.payload));
-    auto damaged = upgraded_image();
+    CHECK_THROWS(decode_image(encode_equipment({})));
+    auto damaged = development_image();
     damaged.pop_back();
     CHECK_THROWS(decode_image(damaged));
 }
@@ -198,27 +340,11 @@ TEST_CASE("An interruption before either replacement prevents a mixed restore") 
     SECTION("Between replacements") {
         failAt = 2;
     }
-    const auto image = upgraded_image();
+    const auto image = development_image();
     CHECK_THROWS(publish_inventory(slot.dir, nativeSave, image, [&] { return ++reads != failAt; }));
     CHECK(previous == read_file(slot.dir / inventoryFile));
     CHECK_THROWS(read_inventory(slot.dir, nativeSave));
     CHECK_THROWS(publish(slot));
-}
-
-TEST_CASE("A 0.5.0 pair has a version 1 marker and needs no extended data") {
-    Slot slot;
-    const auto image = upgraded_image();
-    const Snapshot old{"first", "digest", "11111111111111111111111111111111"};
-    const auto bytes050 = encode({old, "mbf.grid", 2, image});
-    write_new(slot.dir / inventoryFile, bytes050);
-    write_new(slot.dir / marker, encode({old, "mbf.snapshot", 1, bytes050.substr(bytes050.size() - 4)}));
-    for (auto name : additionalFiles)
-        fs::remove(slot.dir / name);
-    const auto data = read_inventory(slot.dir, {"renamed", "digest", "changed"});
-    REQUIRE(data);
-    CHECK(data->id == old.generation);
-    CHECK(data->image == decode_image(image));
-    CHECK_THROWS_AS(read_inventory(slot.dir, {"renamed", "other", "changed"}), SnapshotMismatch);
 }
 
 TEST_CASE("Every recorded native file contributes to the marker independently of its date") {
@@ -245,7 +371,7 @@ TEST_CASE("An older complete pair cannot replace a newer save in the same folder
     const auto originalId = publish(slot);
     const auto bytes = read_file(slot.dir / inventoryFile), stamp = read_file(slot.dir / marker);
     const Snapshot next{"first", "digest", "5-6-7-8-"};
-    const auto nextId = publish_inventory(slot.dir, next, upgraded_image(), [] { return true; });
+    const auto nextId = publish_inventory(slot.dir, next, development_image(), [] { return true; });
     REQUIRE(nextId != originalId);
     REQUIRE(read_inventory(slot.dir, next)->id == nextId);
     fs::remove(slot.dir / marker);
@@ -291,7 +417,7 @@ TEST_CASE("A marker from an unknown version cannot downgrade to the old checks")
     Slot slot;
     publish(slot);
     auto unknown = decode(read_file(slot.dir / marker));
-    REQUIRE(unknown.version == 2);
+    REQUIRE(unknown.version == 1);
     unknown.version = 3;
     fs::remove(slot.dir / marker);
     write_new(slot.dir / marker, encode(unknown));
@@ -313,14 +439,14 @@ TEST_CASE("An interrupted native save blocks a still matching pair until commit"
     }
     SECTION("Same paused clock, new successful overwrite") {
         CHECK(publish_inventory(
-                  slot.dir, nativeSave, upgraded_image(), [] { return true; }, token) == token);
+                  slot.dir, nativeSave, development_image(), [] { return true; }, token) == token);
         REQUIRE(read_inventory(slot.dir, nativeSave)->id == token);
         CHECK_FALSE(fs::exists(slot.dir / "ModularFramework.saving"));
     }
     SECTION("A lost marker blocks publication") {
         fs::remove(slot.dir / "ModularFramework.saving");
         CHECK_THROWS(publish_inventory(
-            slot.dir, nativeSave, upgraded_image(), [] { return true; }, token));
+            slot.dir, nativeSave, development_image(), [] { return true; }, token));
         CHECK(read_inventory(slot.dir, nativeSave)->id == oldId);
     }
     SECTION("No old files are left after the interruption") {
@@ -332,7 +458,7 @@ TEST_CASE("An interrupted native save blocks a still matching pair until commit"
     SECTION("An interruption after the last replacement still blocks the load") {
         int calls{};
         CHECK_THROWS(publish_inventory(
-            slot.dir, nativeSave, upgraded_image(), [&] { return ++calls != 3; }, token));
+            slot.dir, nativeSave, development_image(), [&] { return ++calls != 3; }, token));
         CHECK_THROWS(read_inventory(slot.dir, nativeSave));
     }
 }

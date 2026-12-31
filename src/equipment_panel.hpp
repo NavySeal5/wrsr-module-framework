@@ -166,6 +166,7 @@ class EquipmentPanel {
     Properties properties_;
     std::optional<WorkStatus> work_;
     std::shared_ptr<const WorkOrder> order_;
+    uint64_t orderRevision_{};
     [[nodiscard]] const Installed* find(InstanceId serial) const;
     [[nodiscard]] Decision check(const EquipmentChange& change) const;
     [[nodiscard]] EquipmentPreview evaluate(const EquipmentChange& change, Inventory& proposal) const;

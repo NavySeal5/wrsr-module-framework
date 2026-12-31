@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "equipment": [
+    {
+      "id": "fieldextra:extra",
+      "name": "Mine dust filter -25%",
+      "category": "fieldcheck:parts",
+      "slots": 1,
+      "effects": [
+        {
+          "id": "fieldextra:extra.change",
+          "property": "mbf:pollution_production",
+          "group": "mbf:additive",
+          "value": -0.25
+        }
+      ]
+    }
+  ]
+}

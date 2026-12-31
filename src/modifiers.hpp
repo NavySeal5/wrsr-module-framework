@@ -46,6 +46,7 @@ struct Modifier {
     std::string group;
     double value;
     bool scales_electricity = false;
+    EffectFilter filter;
 };
 
 // Compile after all equipment and property registration. Preserve the property owner's group order.
@@ -67,6 +68,7 @@ class ModifierPlan {
     };
     std::map<std::string, Property, std::less<>> properties_;
     friend class PropertyCache;
+    friend class PreparedProperty;
 };
 
 struct GroupResult {
@@ -89,6 +91,22 @@ struct PropertyResult {
                                           const Catalog& catalog, const Properties& conditions);
 
 using Weights = std::map<std::string, std::vector<double>, std::less<>>;
+// The inventory and weights stay fixed for one snapshot. The game supplies a new base on each read.
+class PreparedProperty {
+  public:
+    PreparedProperty(ModifierPlan plan, std::string_view property, const Quantities& active,
+                     const Weights& weights);
+    [[nodiscard]] double resolve(double base) const;
+
+  private:
+    struct Step {
+        ModifierGroup rule;
+        std::vector<double> contributions;
+    };
+    std::vector<Step> steps_;
+    std::optional<double> minimum_, maximum_;
+};
+
 // Keep one cache per building. All buildings can use the same immutable plan.
 class PropertyCache {
   public:

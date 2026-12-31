@@ -1,0 +1,8 @@
+{
+    "version": 1,
+    "profiles": [{
+        "selector": "meter:factory",
+        "groups": [{"category":"meterkit:instrument","label":"Instruments","capacity":2}],
+        "modules": [{"equipment":"meterkit:gauge","details":"Counts operating days."}]
+    }]
+}

@@ -80,7 +80,7 @@ std::string recipes(const char* id) {
         return "workdays:8,steel:2";
     if (name == "wear:pump")
         return "workdays:4,steel:1,bricks:2";
-    if (name == "wear:press")
+    if (name == "wear:press" || name == "wear:service")
         return "workdays:8,steel:4";
     if (name == "wear:roof")
         return "workdays:4,bricks:2";
@@ -215,4 +215,98 @@ TEST_CASE("The repair cost merges into a copy of the native bill") {
         CHECK_FALSE(add_cost(native, 5, 10, Bill{{7, 0, 1}, item}));
     CHECK_FALSE(add_cost(Bill{{5, 0, huge}}, 5, huge, {}));
     CHECK_FALSE(add_cost(Bill{{5, 0, 1}, {7, 0, huge}}, 5, 1, Bill{{7, 0, huge}}));
+}
+
+TEST_CASE("A service order restores one category without an inventory change") {
+    profile(37, "service_plant", {"wear:service"}, 2);
+    grid::clear();
+    grid::enable_installation(true);
+    grid::set_free(false);
+    grid::set_recipe_reader(recipes);
+    grid::set_service_days([](const char*) { return 100u; });
+    const grid::Site site{"service_plant", 1, 2};
+    const grid::Anchors live{{site, "anchor"}};
+    const auto sample = [&](double date) {
+        auto rows = grid::maintenance(site, 37, "anchor", date);
+        REQUIRE(rows.size() == 1);
+        return rows.front();
+    };
+    CHECK(sample(100).wear == 0);
+    auto row = sample(150);
+    CHECK(row.wear == .5);
+    CHECK(row.cost == grid::Recipe{8, {{"steel", 4}}});
+    CHECK_FALSE(grid::service_due(.5F, false, .4F));
+    CHECK_FALSE(grid::service_due(.5F, true, .6F));
+    CHECK(grid::service_due(.5F, true, .5F));
+    CHECK_FALSE(grid::order_service(site, 37, "other", row));
+    REQUIRE(grid::order_service(site, 37, "anchor", row));
+    CHECK_FALSE(grid::order_service(site, 37, "anchor", row));
+    CHECK(grid::cancel(site, sample(151).cancel));
+    CHECK(sample(151).wear == .5);
+    REQUIRE(grid::order_service(site, 37, "anchor", row));
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::active));
+    const auto saved = grid::capture(live);
+    grid::clear();
+    grid::restore(saved, live);
+    REQUIRE(grid::installation(site));
+    CHECK(sample(200).ordered);
+    CHECK_FALSE(grid::activate(*grid::installation(site)));
+    REQUIRE(grid::transition(*grid::installation(site), grid::InstallPhase::complete));
+    REQUIRE(grid::activate(*grid::installation(site)));
+    CHECK(sample(200).wear == 0);
+    CHECK(sample(250).cost == row.cost);
+    grid::set_free(true);
+    CHECK(grid::maintenance(site, 37, "anchor", 300).empty());
+    grid::set_free(false);
+    CHECK(sample(350).wear == .5);
+    CHECK_THROWS(grid::restore("MBFM1 1\nbad", live));
+    CHECK(sample(350).wear == .5);
+    grid::set_service_days(nullptr);
+    grid::enable_installation(false);
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
+}
+
+TEST_CASE("Category wear stays with a building and the selected category") {
+    const MbfEquipment motor{sizeof(MbfEquipment), "maint:motor", "maint:motors", 1};
+    const MbfEquipment fan{sizeof(MbfEquipment), "maint:fan", "maint:fans", 1};
+    REQUIRE(equipment_service().registerEquipment(&motor) == MBF_OK);
+    REQUIRE(equipment_service().registerEquipment(&fan) == MBF_OK);
+    const MbfBuildingGroup groups[] = {{motor.category, "Motors", 3, 2, motor.id},
+                                       {fan.category, "Fans", 2, 1, fan.id}};
+    const MbfGridPart parts[] = {{motor.id, "Motor", "Motor", nullptr, 3},
+                                 {fan.id, "Fan", "Fan", nullptr, 2}};
+    const MbfBuildingProfile spec{sizeof(MbfBuildingProfile), 38, "maint_plant", 2, groups};
+    grid::clear();
+    grid::enable_installation(true);
+    grid::set_recipe_reader([](const char*) { return std::string("workdays:2,steel:1"); });
+    grid::set_service_days([](const char* id) { return std::string_view(id) == "maint:fans" ? 200u : 100u; });
+    REQUIRE(mbfGrid(&equipment_service())->configure(&spec, parts, 2, nullptr) == MBF_OK);
+    const grid::Site a{"maint_plant", 3, 4}, b{"maint_plant", 5, 6};
+    const auto sample = [&](double date) { return grid::maintenance(a, 38, "a", date); };
+    REQUIRE(sample(0).size() == 2);
+    auto rows = sample(50);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].wear == .5);
+    CHECK(rows[1].wear == .25);
+    CHECK(rows[0].cost.days == 2);
+    REQUIRE(grid::order_service(a, 38, "a", rows[0]));
+    REQUIRE(grid::transition(*grid::installation(a), grid::InstallPhase::active));
+    REQUIRE(grid::transition(*grid::installation(a), grid::InstallPhase::complete));
+    REQUIRE(grid::activate(*grid::installation(a)));
+    CHECK(sample(50)[0].wear == 0);
+    CHECK(sample(50)[1].wear == .25);
+    auto other = grid::maintenance(b, 38, "b", 50);
+    REQUIRE(other.size() == 2);
+    CHECK(other[1].wear == 0);
+    const grid::Anchors live{{a, "a"}, {b, "b"}};
+    const auto saved = grid::capture(live, {}, {{"a", "a1"}, {"b", "b1"}});
+    grid::restore(saved, live, {}, {{"a1", "a"}, {"b1", "b"}});
+    CHECK(sample(70)[1].wear == .25);
+    REQUIRE(grid::change(*grid::view(a, 38, "a"), 3, {}));
+    CHECK(sample(70).size() == 1);
+    grid::set_service_days(nullptr);
+    grid::enable_installation(false);
+    grid::set_recipe_reader(nullptr);
+    grid::clear();
 }

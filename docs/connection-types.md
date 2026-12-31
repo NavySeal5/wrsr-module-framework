@@ -7,6 +7,12 @@ use them. This is an owner requirement of 23 December 2026. The owner added
 output and sewage output are untested. Complete lines were read for fluid
 input, fluid output and bulk output only.
 
+All eight families use the same rules for port placement, construction orders,
+removal and save checks. The framework uses the type table in
+[`mbf::ports`](../src/connection_spots.hpp) for these checks. The game controls
+network flow. Keep existing module IDs and spot IDs when you update a building.
+The log prefix `MBF transformer test` applies to all eight families.
+
 ## Define connections
 
 Put a `connections` list in `mbf.building.jsonc` beside `building.ini`.
@@ -39,9 +45,8 @@ The `powerConnections` list stays valid. A file can have both lists. The rules f
   have storage or production for the resource.
 - **Cableway.** The framework does not add ports to a building with cableway ports.
 
-The `Connection...` keys in `ModularFramework.ini` control each family. The
-default is 1. With 0, players cannot install new connections of that family.
-They can still remove existing ones. Restart the game after a change.
+The framework offers compatible connection types automatically.
+Restart the game after you change the building definition.
 
 See the [example](../examples/buildings/mbf_connections/mbf.building.jsonc)
 and the [schema](../schema/building.schema.json).
@@ -129,13 +134,12 @@ A building file thus has priority over the player setting.
   complete order waits. If the spot is not free or is gone, the
   framework drops the order and writes a log line. There is no refund.
 - After a reload, the module cell of a new port can differ from the selected cell.
-- With `ModulesProbe=0` or `ModuleConstruction=0`, do not load a save with an
+- With `ModuleConstruction=0`, do not load a save with an
   open order. An active or complete order can wait and block the building. If a
   queued connection cannot be restored, the framework blocks inventory changes.
   Load the original save with the required settings and building files.
-- A save with an open connection order has a `MBFC2` part. Each row also has the number
-  of module orders of the building that are in front of it. The framework continues to
-  read `MBFC1`. The [connection manifest](transformer-ports.md#save-compatibility)
+- A save with an open connection order has a `MBFL1` part. Each row also has the number
+  of module orders of the building that are in front of it. The [connection manifest](transformer-ports.md#save-compatibility)
   checks the bindings of installed ports even when there are no orders.
 
 ### Owner test
@@ -306,7 +310,7 @@ Use a disposable republic. Keep a copy of the save. Install the private item
 with `./scripts/transformer-test.ps1 -Connections -Install` while the game is
 closed. The positions and heights are estimates.
 
-1. Place **MBF - Connections test** on flat ground and complete it. Pause.
+1. Place **Module Framework - Connections test** on flat ground and complete it. Pause.
    Close the build tool. Open **Modules**. Check for 15 free spots.
 2. Select the small heating connection. Check the marker positions from
    different camera angles. Click the bright marker. Check the port with the pipe tool.
@@ -334,9 +338,9 @@ permanent pipe ports. All flow must thus use a module port.
 
 | Building | Storage | Spots |
 |---|---|---|
-| MBF - Storage test | 500 t each for fluids, gravel goods and dry bulk | 5 fluid, 2 conveyor, 2 dry bulk |
-| MBF - Water test | 70 of water | 1 input, 1 output, 1 shared |
-| MBF - Sewage test | 20 of sewage | 1 input, 1 output, 1 shared |
+| Module Framework - Storage test | 500 t each for fluids, gravel goods and dry bulk | 5 fluid, 2 conveyor, 2 dry bulk |
+| Module Framework - Water test | 70 of water | 1 input, 1 output, 1 shared |
+| Module Framework - Sewage test | 20 of sewage | 1 input, 1 output, 1 shared |
 
 1. Place two storage test buildings. Install a fluid output on the first and a
    fluid input on the second. Connect them with a pipe.

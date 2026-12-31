@@ -1,6 +1,8 @@
 #include "wear.hpp"
 #include "construction.hpp"
 #include "identifier.hpp"
+#include "inventory_events.hpp"
+#include "inventory_service.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -247,11 +249,17 @@ std::size_t WearBinding::advance(EquipmentPanel& panel, const PanelKey& key, con
     }
     if (changed) {
         panel.invalidate();
+        const bool observed = signals::listening() && bound_panel(panel.key().session) == &panel;
         for (std::size_t i = 0; i < binding.units_.size(); ++i) {
             for (auto index : binding.units_[i].members) {
+                if (observed)
+                    signals::condition(signals::binding(panel.key().session), records[index],
+                                       records[index].condition, readings[i]);
                 records[index].condition = readings[i];
             }
         }
+        if (observed)
+            signals::changed(signals::binding(panel.key().session));
     }
     if (changed)
         notify_effects(panel);

@@ -10,7 +10,7 @@
 #include <limits>
 #include <set>
 #include <vector>
-using namespace mbf::transformer;
+using namespace mbf::ports;
 TEST_CASE("Saved native ports keep the building, spot, type, geometry, index and cable state") {
     Building definition;
     definition.moduleSlots = 3;
@@ -29,7 +29,7 @@ TEST_CASE("Saved native ports keep the building, spot, type, geometry, index and
     CHECK(saved.starts_with("MBFP1\n"));
     CHECK(saved.find("east port 4 wired mbf.test_mv") != saved.npos);
     CHECK(saved.find("west port 5 free mbf.test_hv") != saved.npos);
-    CHECK_NOTHROW(original.verify({})); // A legacy save has no manifest.
+    CHECK_THROWS(original.verify({}));
     CHECK_THROWS_AS(original.verify("MBFP2\n"), std::invalid_argument);
     CHECK_THROWS_AS(original.verify(saved + saved), std::invalid_argument);
     CHECK_THROWS_AS(original.verify(saved.substr(0, saved.size() - 1)), std::invalid_argument);
@@ -380,6 +380,14 @@ TEST_CASE("Kind and flags identify one connection type") {
     for (unsigned t = 0; t < typeCount; ++t) {
         const auto& type = types[t];
         REQUIRE(type.name == names[t]);
+        // The family mask in the settings has one bit for each pair of port types.
+        REQUIRE(static_cast<unsigned>(type.family) == t / 2);
+        if (t >= 2) {
+            std::string id = "mbf.connection.";
+            for (const char c : names[t])
+                id += static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+            REQUIRE(id == type.id);
+        }
         REQUIRE(type.kind == kind[t]);
         REQUIRE(type.input == (t < 4 || !(t % 2)));
         REQUIRE(type.output == (t < 4 || t % 2));
@@ -392,7 +400,6 @@ TEST_CASE("Kind and flags identify one connection type") {
     REQUIRE(find_type(1, true, true) == none);
     REQUIRE(std::string_view(types[0].id) == "mbf.test_mv");
     REQUIRE(std::string_view(types[1].id) == "mbf.test_hv");
-    REQUIRE(std::string_view(types[6].id) == "mbf.connection.waterpipe_input");
 }
 TEST_CASE("Height is part of the match only for ports that keep it") {
     const Matrix turned{0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 100, 20, 200, 1};

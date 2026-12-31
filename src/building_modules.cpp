@@ -89,11 +89,23 @@ std::shared_ptr<const ModuleRows> describe(const Profile& profile, const Equipme
     return result;
 }
 
-uint32_t register_profile(const MbfBuildingProfile* spec) noexcept {
-    if (!spec || spec->structSize < sizeof(*spec) || !spec->asset || !*spec->asset || !spec->groups ||
-        !spec->groupCount || spec->groupCount > 32 || strnlen(spec->asset, 64) == 64)
-        return MBF_INVALID;
+uint32_t publish_profile(const MbfBuildingProfile* spec, bool extend,
+                         const std::function<uint32_t()>& commit = {}) noexcept {
     try {
+        if (extend && spec && spec->structSize >= sizeof(*spec) && !spec->groupCount && spec->asset &&
+            strnlen(spec->asset, 64) < 64) {
+            std::lock_guard lock(guard);
+            const auto it = profiles.find(spec->asset);
+            if (it == profiles.end())
+                return MBF_NOT_FOUND;
+            return it->second.links.empty() && (it->second.type == grid::anyType ||
+                                                spec->type == grid::anyType || spec->type == it->second.type)
+                       ? (commit ? commit() : MBF_OK)
+                       : MBF_DENIED;
+        }
+        if (!spec || spec->structSize < sizeof(*spec) || !spec->asset || !*spec->asset || !spec->groups ||
+            !spec->groupCount || spec->groupCount > 32 || strnlen(spec->asset, 64) == 64)
+            return MBF_INVALID;
         Profile profile;
         profile.type = spec->type;
         auto layout = std::make_shared<EquipmentLayout>();
@@ -126,7 +138,34 @@ uint32_t register_profile(const MbfBuildingProfile* spec) noexcept {
         if (!profile.defaults)
             return MBF_INVALID;
         std::lock_guard lock(guard);
-        return profiles.emplace(spec->asset, std::move(profile)).second ? MBF_OK : MBF_DUPLICATE;
+        if (!extend) {
+            return profiles.emplace(spec->asset, std::move(profile)).second ? MBF_OK : MBF_DUPLICATE;
+        }
+        auto it = profiles.find(spec->asset);
+        if (it == profiles.end())
+            return MBF_NOT_FOUND;
+        auto& current = it->second;
+        if (!current.links.empty() ||
+            (current.type != grid::anyType && spec->type != grid::anyType && current.type != spec->type) ||
+            current.labels.size() + profile.labels.size() > 32)
+            return MBF_DENIED;
+        for (const auto& label : profile.labels)
+            if (std::any_of(current.labels.begin(), current.labels.end(),
+                            [&](const auto& old) { return old.first == label.first; }))
+                return MBF_DUPLICATE;
+        auto rows = std::make_shared<ModuleRows>(*current.defaults);
+        rows->lines.insert(rows->lines.end(), profile.defaults->lines.begin() + 1,
+                           profile.defaults->lines.end());
+        auto labels = current.labels;
+        labels.insert(labels.end(), profile.labels.begin(), profile.labels.end());
+        if (commit) {
+            const auto code = commit();
+            if (code != MBF_OK)
+                return code;
+        }
+        current.labels.swap(labels);
+        current.defaults = std::move(rows);
+        return MBF_OK;
     } catch (...) {
         return MBF_ERROR;
     }
@@ -190,6 +229,13 @@ uint32_t link_inventory(const char* asset, uint32_t generation, double x, double
 }
 } // namespace
 
+uint32_t register_profile(const MbfBuildingProfile* spec) noexcept {
+    return publish_profile(spec, false);
+}
+uint32_t extend_building_profile(const MbfBuildingProfile* spec,
+                                 const std::function<uint32_t()>& commit) noexcept {
+    return publish_profile(spec, true, commit);
+}
 const MbfBuildingApi& building_service() noexcept {
     static constexpr MbfBuildingApi table{sizeof(MbfBuildingApi), MBF_BUILDINGS_VERSION, register_profile,
                                           reset, link_inventory};

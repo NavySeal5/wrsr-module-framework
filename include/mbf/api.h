@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define MBF_SERVICE_NAME "mbf.framework"
+#define MBF_FRAMEWORK_VERSION "0.6.1"
 #define MBF_API_VERSION 2u
 
 #define MBF_OK 0u

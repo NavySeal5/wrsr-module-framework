@@ -8,11 +8,16 @@
 
 namespace mbf::native {
 namespace {
+constexpr wchar_t changeFailed[] = L"Change failed. Check the loader log.";
 void popup(Canvas& c, WindowState& state, const Controls& ui, const grid::View& model, const grid::Cell& cell,
            float x, float middle) {
     const float s = c.scale;
-    const auto act = [&](std::string_view id) {
-        state.error = !module_change(model, cell.index, id);
+    const auto remove = [&] {
+        // The native popup cannot scroll. Show the complete summary before removal.
+        const bool ok = !model.connection && !cell.installed->effectSummary.empty()
+                            ? open_installer(ui.host, model, cell.index, true)
+                            : module_change(model, cell.index, {});
+        state.error = ok ? nullptr : changeFailed;
         state.selected = -1;
     };
     const auto y = middle - 63 * s;
@@ -27,7 +32,6 @@ void popup(Canvas& c, WindowState& state, const Controls& ui, const grid::View& 
            : kept    ? L"Cannot remove " + name
                      : L"Remove " + name + L"?",
            0xff990000);
-    const bool test = model.power;
     // A long name goes on a second line, to stay in the panel.
     if (kept && cell.keep.size() > 22) {
         c.text(x + 102 * s, y + 30 * s, L"Required by");
@@ -36,7 +40,7 @@ void popup(Canvas& c, WindowState& state, const Controls& ui, const grid::View& 
         // A placeholder has no waste recipe.
         c.text(x + 102 * s, y + 40 * s,
                kept                          ? L"Required by " + cell.keep
-               : test                        ? cell.installed->reason
+               : model.connection            ? cell.installed->reason
                : cell.installed->placeholder ? L"No refund. It cannot return."
                                              : removal_label(*cell.installed));
     }
@@ -44,21 +48,21 @@ void popup(Canvas& c, WindowState& state, const Controls& ui, const grid::View& 
     // Approximate label widths in unscaled native font units.
     const std::wstring last = kept ? L"Close" : L"Cancel";
     const float lastWidth = kept ? 52.F : 62.F;
-    const bool removable = !kept && !ordered && (!test || cell.installed->available);
+    const bool removable = !kept && !ordered && (!model.connection || cell.installed->available);
     if (!swappable) {
         if (removable && c.button(x + 102 * s, y + 70 * s, 148, L"Remove", 74))
-            act({});
+            remove();
         if (c.button(x + 268 * s, y + 70 * s, 156, last, lastWidth))
             state.selected = -1;
         return;
     }
     // Three buttons of 108 units.
     if (c.button(x + 90 * s, y + 70 * s, 108, L"Replace", 76)) {
-        state.error = !open_installer(ui.host, model, cell.index);
+        state.error = open_installer(ui.host, model, cell.index) ? nullptr : changeFailed;
         state.selected = -1;
     }
     if (removable && c.button(x + 204 * s, y + 70 * s, 108, L"Remove", 74))
-        act({});
+        remove();
     if (c.button(x + 318 * s, y + 70 * s, 108, last, lastWidth))
         state.selected = -1;
 }
@@ -82,7 +86,7 @@ void cancel_popup(Canvas& c, WindowState& state, const Controls& ui, const grid:
                              order.name.c_str(), order.previous.empty() ? L"" : L" replaces=",
                              order.previous.c_str());
         } else
-            state.error = true;
+            state.error = changeFailed;
         state.cancel = 0;
     }
     if (c.button(x + 268 * s, y + 70 * s, 156, L"Keep", 44))
@@ -140,13 +144,13 @@ void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float&
     auto& state = pane.state;
     const auto s = c.scale;
     const bool modal = layout.modal != nullptr;
-    const bool interactive = !modal && !model.pending && !installer_open();
+    const bool interactive = !model.blocked && !modal && !model.pending && !installer_open();
     const auto cancel_icon = [&](const grid::Queued& order, float left, float top) {
         c.texture(0xb508);
         if (c.click(c.rect(left, top, 28 * s, 28 * s, {1, 1, 1, 0.9F}, interactive))) {
             state.cancel = order.generation;
             state.cancelConnection = order.connection;
-            state.error = false;
+            state.error = nullptr;
         }
     };
     std::vector<const grid::Queued*> visible;
@@ -178,7 +182,7 @@ void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float&
                 const bool clickable = interactive && (model.queue.empty() || !cell.choices.empty());
                 open = c.click(c.rect(left + 104 * s, y, 28 * s, 28 * s, {1, 1, 1, 0.9F}, clickable));
                 // The card of a module opens the same popup. The connection view has only the icon.
-                if (!model.power && clickable)
+                if (!model.connection && clickable)
                     open = c.click(over) || open;
                 if (over) {
                     layout.tip = cell.installed.get();
@@ -209,8 +213,7 @@ void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float&
                     visible.push_back(order);
                     cancel_icon(*order, left + 104 * s, y);
                 }
-            } else if (!model.power || !cell.choices.empty()) {
-                // All connection types of this building can be disabled. Then there is no add button.
+            } else if (!model.connection || !cell.choices.empty()) {
                 c.texture(0xb500);
                 open =
                     c.click(c.rect(left + 49 * s, y + 16 * s, 34 * s, 34 * s, {1, 1, 1, 0.85F}, interactive));
@@ -218,9 +221,9 @@ void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float&
             if (open) {
                 if (cell.installed) {
                     state.selected = static_cast<int>(cell.index);
-                    state.error = false;
+                    state.error = nullptr;
                 } else {
-                    state.error = !open_installer(ui.host, model, cell.index);
+                    state.error = open_installer(ui.host, model, cell.index) ? nullptr : changeFailed;
                 }
             }
             if (++col == 4) {
@@ -233,7 +236,7 @@ void draw_cells(Canvas& c, Layout& layout, const GridPane& pane, float x, float&
     }
     // A provider can hide every cell. Each pane draws only its own waiting orders.
     for (const auto& order : model.queue) {
-        if (!order.queued || order.connection != model.power ||
+        if (!order.queued || order.connection != model.connection ||
             std::find(visible.begin(), visible.end(), &order) != visible.end())
             continue;
         const auto slot = order.slot < 0 ? L"Slot" : L"Slot " + std::to_wstring(order.slot + 1);
@@ -263,12 +266,30 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
         y += 54 * s;
         return;
     }
+    if (model.reason == grid::Block::timeout) {
+        const auto session = retry_session();
+        c.text(x, y, L"Building IDs are unavailable.", 0xff990000);
+        if (session && c.button(x + 352 * s, y, 150, L"Retry load", 110))
+            request_inventory_retry(session);
+        y += 54 * s;
+        return;
+    }
+    if (model.reason == grid::Block::recovery) {
+        state.selected = -1;
+        state.cancel = 0;
+        c.text(x, y, L"Read-only recovery. Work and saves stopped.", 0xff990000);
+        c.text(x, y + 26 * s, L"Restore the complete save and check the loader log.");
+        y += 54 * s;
+        return;
+    }
     if (model.blocked) {
         if (const auto session = unmarked_session()) {
             const bool confirm = state.confirmSession == session;
             c.text(x, y, L"No inventory files. Restore a backup if you used modules.", 0xff990000);
             if (confirm) {
                 c.text(x, y + 26 * s, L"Use defaults for all buildings?");
+                c.text(x, y + 52 * s, L"Previous modules, wear and orders will be unavailable.");
+                c.text(x, y + 78 * s, L"Use Save As in a new folder.");
                 if (c.button(x + 316 * s, y + 26 * s, 112, L"Confirm", 76)) {
                     state.confirmSession = 0;
                     initialize_unmarked(session);
@@ -277,16 +298,18 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
                     state.confirmSession = 0;
             } else if (c.button(x, y + 26 * s, 248, L"First use in this republic", 210))
                 state.confirmSession = session;
-            y += 68 * s;
+            y += (confirm ? 112.F : 68.F) * s;
             return;
         }
         const auto message =
-            model.power ? (model.reason == grid::Block::unavailable ? L"Connections unavailable."
-                                                                    : L"Cannot verify the connections.")
-            : model.reason == grid::Block::snapshot ? L"Inventory does not match this save."
-            : model.reason == grid::Block::building ? L"Building or equipment check failed."
-            : model.reason == grid::Block::file     ? L"Cannot verify the inventory files."
-                                                    : L"Inventory unavailable.";
+            model.connection ? (model.reason == grid::Block::unavailable ? L"Connections unavailable."
+                                                                         : L"Cannot verify the connections.")
+            : model.reason == grid::Block::snapshot    ? L"Inventory does not match this save."
+            : model.reason == grid::Block::building    ? L"Building or equipment check failed."
+            : model.reason == grid::Block::format      ? L"Incompatible save format. Use the matching DLL."
+            : model.reason == grid::Block::interrupted ? L"Save interrupted. Restore a complete folder."
+            : model.reason == grid::Block::file        ? L"Inventory files damaged or unavailable."
+                                                       : L"Inventory unavailable.";
         c.text(x, y, message, 0xff990000);
         c.text(x, y + 26 * s,
                model.reason == grid::Block::snapshot ? L"Load a matching save or start a new republic."
@@ -298,7 +321,7 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
         state.selected = -1;
         state.cancel = 0;
         state.revision = model.revision;
-        state.error = false;
+        state.error = nullptr;
     }
     const grid::Cell* selection = nullptr;
     for (const auto& g : model.groups)
@@ -317,10 +340,9 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
         layout.selection = selection;
         layout.cancelled = cancelled;
     }
-    if (state.error || model.pending) {
-        c.text(x, y,
-               model.pending ? L"Waiting for the simulation" : L"Change failed. Check bin space and log.",
-               0xff990000);
+    const auto* message = model.pending ? L"Waiting for the simulation" : state.error;
+    if (message) {
+        c.text(x, y, message, 0xff990000);
         y += 26 * s;
     }
 }
@@ -352,7 +374,7 @@ void draw_grid(const Controls& ui, void* context, Byte* window, std::initializer
     // Reserve room for a tooltip once, across all rows. Hover and clicks must not move the slots.
     const float top = y;
     for (const auto& pane : panes)
-        if (ready(pane))
+        if (ready(pane) || (pane.model && pane.model->reason == grid::Block::recovery))
             draw_cells(c, layout, pane, x, y);
     if (y == top)
         return;

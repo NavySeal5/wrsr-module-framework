@@ -1,4 +1,5 @@
 #include "native_production.hpp"
+#include "selectors.hpp"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstring>
@@ -12,6 +13,7 @@
 #endif
 #include <windows.h>
 
+extern "C" float probe_mine_workday(void*, float, float);
 namespace {
 using namespace mbf::native::production;
 using Byte = unsigned char;
@@ -75,7 +77,7 @@ struct Result {
         std::memcpy(object.data() + 0x10, &last, sizeof(last));
     }
 };
-const int power{}, coal{};
+const char power[32] = "eletric", coal[32] = "coal";
 // Electricity input, coal input and electricity output.
 Result recipe_result(float amount) {
     return Result({{-10 * amount, 0, &power, {}}, {-5 * amount, 0, &coal, {}}, {3 * amount, 0, &power, {}}});
@@ -83,6 +85,14 @@ Result recipe_result(float amount) {
 Result* recipeTarget{};
 void* native_recipe(void*, void*, void*, float amount) {
     *recipeTarget = recipe_result(amount);
+    return recipeTarget;
+}
+const char chemicals[32] = "chemicals", usage[32] = "usagewater", clean[32] = "water";
+void* native_treatment(void* world, void* out, void* building, float amount) {
+    if (!world)
+        return native_recipe(world, out, building, amount);
+    *recipeTarget = Result(
+        {{-2.6F * amount, 0, usage, {}}, {-.05F * amount, 0, chemicals, {}}, {24.F * amount, 0, clean, {}}});
     return recipeTarget;
 }
 void* native_electricity(void*, void*, void*) {
@@ -99,7 +109,7 @@ int bind(void* entry, void* detour, void** previous, const unsigned char*, size_
     }
     if (entry == image + treatmentRva) {
         treatmentDetour = detour;
-        *previous = reinterpret_cast<void*>(&native_recipe);
+        *previous = reinterpret_cast<void*>(&native_treatment);
     }
     if (entry == image + mineElectricityRva) {
         electricityDetour = detour;
@@ -136,6 +146,9 @@ void fixture() {
     constexpr Byte electricity[]{0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C,
                                  0x24, 0x20, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x20};
     std::memcpy(image + mineElectricityRva, electricity, sizeof(electricity));
+    constexpr Byte workday[]{0x0F, 0x28, 0xC6, 0xF3, 0x41, 0x0F, 0x59, 0xC1,
+                             0xF3, 0x0F, 0x11, 0x86, 0xDC, 0x0D, 0x00, 0x00};
+    std::memcpy(image + mineWorkday, workday, sizeof(workday));
     call(mineElectricityCall, mineElectricityRva);
     call(mineCall, recipeRva);
     call(mineTickCall, mineTickRva);
@@ -180,9 +193,11 @@ void measured(Building& b, std::int32_t next) {
     for (int i = 0; i < 10; ++i)
         Building::put(b.object, 0x1354 + 4 * i, static_cast<float>(i + 1));
 }
+float divisor{};
 mbf::production::Sources* mineSources{};
 void native_mine(void*, void* building) {
     (void)tick_amount(*mineSources, building, 1, mineCall + 5);
+    divisor = probe_mine_workday(building, 4, .75F);
 }
 // Put a call of a detour at a reviewed site, which gives it the verified return address.
 template <class F> F stub(unsigned site, const void* detour) {
@@ -197,13 +212,16 @@ template <class F> F stub(unsigned site, const void* detour) {
 }
 double fallbackAmount = 2, fallbackElectricity = 1.5;
 const void* fallbackBuilding{};
+std::shared_ptr<const mbf::RecipeEffects> fallbackRecipe;
 int fallbacks{};
 bool fallback(const void* building, const mbf::native::Identity&, uint32_t type, uint32_t subtype,
               mbf::grid::Production& out) noexcept {
     ++fallbacks;
     out = {fallbackAmount, fallbackElectricity};
+    out.recipe = fallbackRecipe;
     return building == fallbackBuilding &&
-           (type == 6 || type == 7 || type == 0x11 || type == 0x61 || type == 0x62) && subtype == 2;
+           (type == 6 || type == 7 || type == 0x11 || type == 0x46 || type == 0x61 || type == 0x62) &&
+           subtype == 2;
 }
 struct Fallbacks {
     explicit Fallbacks(Building& building) {
@@ -216,17 +234,39 @@ struct Fallbacks {
         set_fallback(fallback);
     }
     ~Fallbacks() {
+        fallbackRecipe.reset();
         set_fallback(nullptr);
     }
 };
+TEST_CASE("Plant lists apply output rows to shared recipes and mines and preserve treatment quantities") {
+    mbf::production::Sources sources;
+    Building plant("plantrows");
+    Fallbacks scoped(plant);
+    auto recipe = std::make_shared<mbf::RecipeEffects>();
+    recipe->ratios[0]["heat"] = 1.25;
+    fallbackRecipe = recipe;
+    const char name[32] = "heat";
+    plant.output[0] = {name, 10, 0};
+    for (auto type : {6U, 0x11U, 0x46U, 7U, 0x61U, 0x62U}) {
+        Building::put(plant.definition, 0x368, type);
+        const auto* shown = shown_list(sources, plant.object.data(), plant.list(0x8c8));
+        REQUIRE(shown);
+        CHECK(shown->first->amount == ((type == 0x61 || type == 0x62) ? 20.F : 25.F));
+        CHECK(plant.output[0].amount == 10);
+    }
+}
 using RecipeStub = void* (*)(void*, void*, void*, float);
 using ElectricityStub = void* (*)(void*, void*, void*);
 RecipeStub mineRecipeStub{};
 ElectricityStub mineElectricityStub{};
 Result* mineResult{};
+const void* mineOutputResource{};
 void native_mine_calls(void*, void* building) {
     mineRecipeStub(nullptr, mineResult->object.data(), building, 1);
+    if (mineOutputResource)
+        mineResult->entries[2].resource = mineOutputResource;
     mineElectricityStub(nullptr, building, mineResult->object.data());
+    divisor = probe_mine_workday(building, 4, .75F);
 }
 } // namespace
 
@@ -263,7 +303,12 @@ TEST_CASE("Framework values give the electricity correction of each caller") {
     CHECK(ratio == .75F);
     CHECK(tick_amount(sources, object, 3, treatmentCall + 5, &ratio) == 6);
     CHECK(ratio == .75F);
+    // A factory shortfall must never reuse a treatment or mine recipe.
+    CHECK(tick_amount(sources, object, 1, shortfallCall + 5, &ratio) == 1);
+    CHECK(ratio == 1);
     CHECK(tick_amount(sources, object, 3, mineCall + 5, &ratio) == 6);
+    CHECK(ratio == 1);
+    CHECK(tick_amount(sources, object, 1, shortfallCall + 5, &ratio) == 1);
     CHECK(ratio == 1);
     fallbackAmount = 0;
     CHECK(tick_amount(sources, object, 3, tickCall + 5, &ratio) == 0);
@@ -369,6 +414,164 @@ TEST_CASE("The recipe and mine electricity detours scale framework electricity")
     minePrevious = nullptr;
 }
 
+TEST_CASE("A coal modifier scales the local coefficient once and leaves the history to the game") {
+    const auto host = test_host();
+    fixture();
+    minePrevious = native_mine_calls;
+    REQUIRE((install(host) & MBF_PRODUCTION_MINES) != 0);
+    const void* resource = &power;
+    std::memcpy(image + worldRva + electricityOffset, &resource, sizeof(resource));
+    Building mine("coal_mine");
+    const Fallbacks scope(mine);
+    Building::put(mine.definition, 0x368, 7U);
+    const char ore[32] = "rawcoal";
+    mine.output[0] = {ore, 4.2F, 0};
+    Result result;
+    recipeTarget = mineResult = &result;
+    mineRecipeStub = stub<RecipeStub>(mineCall, recipeDetour);
+    mineElectricityStub = stub<ElectricityStub>(mineElectricityCall, electricityDetour);
+    const auto run = reinterpret_cast<void (*)(void*, void*)>(mineDetour);
+    auto recipe = std::make_shared<mbf::RecipeEffects>();
+    recipe->ratios[0]["rawcoal"] = 1.5;
+    fallbackRecipe = recipe;
+    fallbackAmount = 1;
+    fallbackElectricity = 1;
+    const auto check = [&](float expected) {
+        measured(mine, 0);
+        run(nullptr, mine.object.data());
+        CHECK(get<float>(mine, 0xDDC) == 3 * expected);
+        CHECK(divisor == (expected == 0 ? 4 : 4 * expected));
+        CHECK(get<float>(mine, 0x1354 + 36) == 10);
+        CHECK(get<float>(mine, 0x1354) == 1);
+        CHECK(get<float>(mine, 0xDE4) == 5.5F);
+        CHECK(get<float>(mine, 0xDE0) == 7);
+        CHECK(mine.output[0].amount == 4.2F);
+    };
+    check(1); // No matching output in the synthetic tick.
+    mineOutputResource = ore;
+    check(1.5F);
+    CHECK(result.entries[2].amount == 4.5F);
+    CHECK(result.entries[0].amount == -8);
+    fallbackAmount = 2;
+    check(3);
+    CHECK(result.entries[2].amount == 9);
+    fallbackAmount = 0;
+    check(0);
+    CHECK(result.entries[2].amount == 0);
+    fallbackAmount = 1;
+    fallbackRecipe.reset();
+    check(1);
+    CHECK(result.entries[2].amount == 3);
+    mineOutputResource = nullptr;
+    minePrevious = nullptr;
+}
+
+TEST_CASE("Treatment panels use the same chemical modifier as the simulation on split input lists") {
+    const auto host = test_host();
+    fixture();
+    const auto installed = install(host);
+    REQUIRE((installed & MBF_PRODUCTION_TREATMENT));
+    REQUIRE((installed & MBF_PRODUCTION_SHOWN));
+    const auto run = stub<RecipeStub>(treatmentCall, treatmentDetour);
+    Building plant("treatment_test");
+    const Fallbacks scope(plant);
+    fallbackAmount = fallbackElectricity = 1;
+    mbf::publish_selectors(
+        {},
+        {{"treatment_test", mbf::design_facts("treatment_test", "vanilla",
+                                              "$TYPE_WATER_TREATMENT\n$CONSUMPTION usagewater "
+                                              "2.6\n$CONSUMPTION chemicals 0.05\n$PRODUCTION water 24\n")}});
+    auto recipe = std::make_shared<mbf::RecipeEffects>();
+    recipe->ratios[1]["chemicals"] = .5;
+    plant.input[0] = {usage, 2.6F, 0};
+    plant.input[1] = {chemicals, .05F, 0};
+    const Row water = plant.input[0], chemical = plant.input[1];
+    const List liquid{&water, &water + 1, &water + 1}, filtered{&chemical, &chemical + 1, &chemical + 1};
+    Result result;
+    recipeTarget = &result;
+    mbf::production::Sources sources;
+    const auto* building = plant.object.data();
+    for (auto type : {0x61U, 0x62U}) {
+        Building::put(plant.definition, 0x368, type);
+        for (bool enabled : {true, false}) {
+            fallbackRecipe = enabled ? recipe : nullptr;
+            const auto expected = enabled ? .025F : .05F;
+            run(&plant, result.object.data(), plant.object.data(), 1);
+            REQUIRE(result.entries.size() == 3);
+            CHECK(result.entries[0].amount == -2.6F);
+            CHECK(result.entries[1].amount == -expected);
+            CHECK(result.entries[2].amount == 24);
+            const auto* waterRows = shown_list(sources, building, &liquid, nullptr, PanelList::liquid);
+            const auto* chemicalRows =
+                shown_list(sources, building, &filtered, nullptr, PanelList::materials);
+            const Row foreign{chemicals, 42.F, 0};
+            const List rejected{&foreign, &foreign + 1, &foreign + 1};
+            CHECK(shown_list(sources, building, &rejected, nullptr, PanelList::materials) == &rejected);
+            CHECK(waterRows->first->amount == 2.6F);
+            CHECK(chemicalRows->first->amount == expected);
+            CHECK(shown_list(sources, building, &filtered) == &filtered);
+            CHECK(chemical.amount == .05F);
+            CHECK(plant.input[1].amount == .05F);
+        }
+    }
+    fallbackRecipe = recipe;
+    Building::put(plant.definition, 0x368, 6U);
+    CHECK(shown_list(sources, building, &filtered, nullptr, PanelList::materials) == &filtered);
+    mbf::publish_selectors({}, {});
+}
+
+TEST_CASE("Mine rows follow the power rewrite and treatment rows preserve water balance") {
+    const auto host = test_host();
+    fixture();
+    minePrevious = native_mine_calls;
+    const auto installed = install(host);
+    REQUIRE((installed & MBF_PRODUCTION_MINES) != 0);
+    REQUIRE((installed & MBF_PRODUCTION_TREATMENT) != 0);
+    const void* resource = &power;
+    std::memcpy(image + worldRva + electricityOffset, &resource, sizeof(resource));
+    Building plant("specialrows");
+    const Fallbacks scope(plant);
+    mbf::publish_selectors(
+        {}, {{"specialrows",
+              mbf::design_facts(
+                  "specialrows", "vanilla",
+                  "$CONSUMPTION coal 1\n$CONSUMPTION usagewater 1\n$CONSUMPTION_PER_SECOND eletric 1\n")}});
+    auto recipe = std::make_shared<mbf::RecipeEffects>();
+    recipe->ratios[0]["eletric"] = 3.;
+    recipe->ratios[1]["coal"] = .5;
+    recipe->ratios[1]["usagewater"] = .25;
+    recipe->ratios[2]["eletric"] = .5;
+    fallbackRecipe = recipe;
+    Result result;
+    recipeTarget = mineResult = &result;
+    mineRecipeStub = stub<RecipeStub>(mineCall, recipeDetour);
+    mineElectricityStub = stub<ElectricityStub>(mineElectricityCall, electricityDetour);
+    Building::put(plant.definition, 0x368, 7U);
+    measured(plant, 1);
+    reinterpret_cast<void (*)(void*, void*)>(mineDetour)(nullptr, plant.object.data());
+    CHECK(result.entries[0].amount == -6);
+    CHECK(result.entries[1].amount == -5);
+    CHECK(result.entries[2].amount == 18);
+    minePrevious = nullptr;
+    const auto treatment = stub<RecipeStub>(treatmentCall, treatmentDetour);
+    const char water[32] = "usagewater";
+    plant.input[0] = {water, 8, 0};
+    plant.input[1] = {coal, 8, 0};
+    mbf::production::Sources sources;
+    for (auto type : {0x61U, 0x62U}) {
+        Building::put(plant.definition, 0x368, type);
+        treatment(nullptr, result.object.data(), plant.object.data(), 1);
+        CHECK(result.entries[0].amount == -7.5F);
+        CHECK(result.entries[1].amount == -5);
+        CHECK(result.entries[2].amount == 6);
+        const auto* shown = shown_list(sources, plant.object.data(), plant.list(0x898));
+        REQUIRE(shown);
+        CHECK(shown->first[0].amount == 16);
+        CHECK(shown->first[1].amount == 8);
+    }
+    mbf::publish_selectors({}, {});
+}
+
 TEST_CASE("The window shows the framework electricity in its input row") {
     mbf::production::Sources sources;
     // The first window query seals the registry.
@@ -401,6 +604,21 @@ TEST_CASE("The window shows the framework electricity in its input row") {
     CHECK(own->first[0].amount == 4.2F);
 }
 
+TEST_CASE("An empty grid skips its fallback and keeps external production sources") {
+    Building plant("plant");
+    Fallbacks scoped(plant);
+    set_fallback(fallback, []() noexcept { return false; });
+    mbf::production::Sources empty, external;
+    accepted = plant.object.data();
+    CHECK(tick_amount(empty, accepted, 3, tickCall + 5) == 3);
+    CHECK(tick_amount(empty, accepted, 1, shortfallCall + 5) == 1);
+    CHECK(shown_list(empty, accepted, plant.list(0x8c8)) == plant.list(0x8c8));
+    CHECK(fallbacks == 0);
+    REQUIRE(external.add("plant", source) == MBF_OK);
+    factor = 2;
+    CHECK(tick_amount(external, accepted, 3, tickCall + 5) == 6);
+    CHECK(fallbacks == 0);
+}
 TEST_CASE("One factor for both recipe calls of one accepted tick") {
     mbf::production::Sources sources;
     REQUIRE(sources.add("plant", source) == MBF_OK);
@@ -444,36 +662,6 @@ TEST_CASE("Mine and treatment callers scale once for the accepted building only"
     CHECK(tick_amount(sources, accepted, 1, shortfallCall + 5) == 2);
 }
 
-TEST_CASE("Mine output correction changes the output, the last history slot and the average") {
-    Building mine("mine");
-    void* object = mine.object.data();
-    measured(mine, 0);
-    correct_output(object, 2);
-    CHECK(get<float>(mine, 0xDDC) == 6);
-    CHECK(get<float>(mine, 0x1354 + 36) == 20);
-    CHECK(get<float>(mine, 0x1354) == 1);
-    CHECK(get<float>(mine, 0xDE4) == 6.5F);
-    CHECK(get<float>(mine, 0xDE0) == 7);
-    CHECK(get<std::int32_t>(mine, 0x1350) == 0);
-    measured(mine, 4);
-    correct_output(object, 2);
-    CHECK(get<float>(mine, 0x1354 + 12) == 8);
-    CHECK(get<float>(mine, 0xDE4) == 5.9F);
-    for (const auto next : {-1, 10}) {
-        measured(mine, next);
-        const auto before = mine.object;
-        correct_output(object, 2);
-        CHECK(mine.object == before);
-    }
-    for (const auto bad : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::max()}) {
-        measured(mine, 0);
-        const auto before = mine.object;
-        correct_output(object, bad);
-        CHECK(mine.object == before);
-    }
-    correct_output(nullptr, 2);
-}
-
 TEST_CASE("The mine detour corrects only a scaled tick of this building") {
     mbf::production::Sources sources;
     REQUIRE(sources.add("mine", source) == MBF_OK);
@@ -489,7 +677,10 @@ TEST_CASE("The mine detour corrects only a scaled tick of this building") {
     measured(mine, 1);
     detour(nullptr, mine.object.data());
     CHECK(get<float>(mine, 0xDDC) == 6);
-    CHECK(get<float>(mine, 0x1354) == 2);
+    CHECK(divisor == 8);
+    CHECK(get<float>(mine, 0x1354) == 1);
+    CHECK(probe_mine_workday(mine.object.data(), 4, .75F) == 4);
+    CHECK(get<float>(mine, 0xDDC) == 3);
     accepted = nullptr;
     measured(mine, 1);
     const auto before = mine.object;
@@ -525,13 +716,15 @@ TEST_CASE("Window lists are scaled copies of the definition lists") {
     shownOutput = 1.5;
 }
 
-TEST_CASE("Each feature installs independently. The window needs all five calls") {
+TEST_CASE("Each feature installs independently. The window needs all standard and treatment calls") {
     auto host = test_host();
     constexpr uint32_t scaling = MBF_PRODUCTION_SCALING, shown = MBF_PRODUCTION_SHOWN,
                        treatment = MBF_PRODUCTION_TREATMENT, mines = MBF_PRODUCTION_MINES;
 
     fixture();
-    for (const auto site : {windowCall, rowCalls[0], rowCalls[1], rowCalls[2], rowCalls[3]}) {
+    std::vector<unsigned> sites{windowCall};
+    sites.insert(sites.end(), std::begin(rowCalls), std::end(rowCalls));
+    for (const auto site : sites) {
         fixture();
         image[site] = 0x90;
         const auto before = calls();
@@ -542,7 +735,7 @@ TEST_CASE("Each feature installs independently. The window needs all five calls"
         fixture();
         call(site, recipeRva + 16);
         CHECK(install(host) == (shown | treatment | mines));
-        CHECK(hooks == 4);
+        CHECK(hooks == 5);
     }
     for (const auto site : {mineCall, mineTickCall, mineElectricityCall}) {
         fixture();
@@ -555,17 +748,21 @@ TEST_CASE("Each feature installs independently. The window needs all five calls"
     CHECK(install(host) == (scaling | shown | treatment));
     CHECK(hooks == 3);
     fixture();
+    image[mineWorkday] = 0x90;
+    CHECK(install(host) == (scaling | shown | treatment));
+    CHECK(hooks == 2);
+    fixture();
     image[mineElectricityRva] = 0x90;
     CHECK(install(host) == (scaling | shown | treatment));
     CHECK(hooks == 2);
     fixture();
     call(treatmentCall, treatmentRva + 16);
     CHECK(install(host) == (scaling | shown | mines));
-    CHECK(hooks == 3);
+    CHECK(hooks == 4);
     fixture();
     image[treatmentRva] = 0x90;
     CHECK(install(host) == (scaling | shown | mines));
-    CHECK(hooks == 3);
+    CHECK(hooks == 4);
     // Factories and mines need the recipe hook. Treatment and the window do not.
     fixture();
     image[recipeRva] = 0x90;
@@ -579,7 +776,7 @@ TEST_CASE("Each feature installs independently. The window needs all five calls"
     fixture();
     const auto original = calls();
     CHECK(install(host) == (scaling | shown | treatment | mines));
-    CHECK(hooks == 4);
+    CHECK(hooks == 5);
     CHECK(calls() != original);
     host.exeSize = 0x1000;
     CHECK(install(host) == 0);

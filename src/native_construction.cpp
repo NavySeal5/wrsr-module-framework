@@ -6,6 +6,8 @@
 #include <intrin.h>
 #include <string_view>
 
+#include "native_status.hpp"
+
 namespace mbf::native {
 namespace {
 using A = uintptr_t;
@@ -266,6 +268,7 @@ void start_construction_probe(const TsmHost& loader, const char* asset) noexcept
                              "MBF construction assign");
     bool drop = install_chain(host, 0x17acb0, removeBytes, reinterpret_cast<void*>(&release), &priorRemove,
                               "MBF construction release");
+    report(Route::construction_probe, start && add && drop);
     host->log("MBF construction asset=%s start=%d assign=%d release=%d (0 means binding or hook failed)",
               filter, int(start), int(add), int(drop));
 }

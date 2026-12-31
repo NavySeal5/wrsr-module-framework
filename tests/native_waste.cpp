@@ -1,3 +1,5 @@
+#include "grid.hpp"
+#include "waste_bins.hpp"
 #include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
@@ -9,9 +11,60 @@
 #include <tesmio_api.h>
 #include <vector>
 
+TEST_CASE("Only new positive waste requests receive the building ratio") {
+    using mbf::native::waste::scale_request;
+    CHECK(scale_request(4, .75) == 3);
+    CHECK(scale_request(4, 1.5) == 6);
+    CHECK(scale_request(4, 0) == 0);
+    CHECK(scale_request(-4, 2) == -4);
+    CHECK(scale_request(4, -1) == 4);
+    CHECK(scale_request(4, std::numeric_limits<double>::max()) == 4);
+}
+
+extern "C" int mbf_test_air(int channel);
+TEST_CASE("Air deposits use the source register for each verified caller and preserve the other channel") {
+    using namespace mbf::native::waste;
+    CHECK(air_source(0x15dd53, 11, 22, 0x341) == 22);
+    CHECK(air_source(0x181829, 11, 22, 0x341) == 33);
+    CHECK(air_source(0x181829, 11, 22, 0x120) == 0);
+    for (auto caller : {0x1c9fa1, 0x1e9bca, 0x1e9d0c})
+        CHECK(air_source(caller, 11, 22, 0x341) == 11);
+    CHECK(air_source(0x4fc07c, 11, 22, 0x341) == 0);
+    CHECK(air_source(0x18182a, 11, 22, 0x341) == 0);
+    CHECK(mbf_test_air(0) == 88);
+    CHECK(mbf_test_air(1) == 66);
+}
+extern "C" float mbf_test_direct(float original, std::uint64_t request, int useHelper);
+TEST_CASE("Only fresh direct generation receives a factor before native distribution") {
+    using namespace mbf::native::waste;
+    const auto apply = [](Address caller, float original, double ratio) {
+        return mbf_test_direct(original, direct_request(caller, original, ratio), 0);
+    };
+    for (auto caller : directReturns) {
+        CAPTURE(caller);
+        const bool home = caller == 0x87cf7d;
+        const float input = home ? -1.f : 2.f;
+        CHECK(apply(caller, input, 1) == input);
+        CHECK(apply(caller, input, 1.5) == (home ? 1.5f : 3.f));
+        CHECK(apply(caller, input, .5) == (home ? .5f : 1.f));
+        // A return of -2 means that the assembly selected native cleanup.
+        CHECK(apply(caller, input, 0) == -2.f);
+        CHECK(apply(caller, input, -1) == input);
+        CHECK(apply(caller, input, std::numeric_limits<double>::infinity()) == input);
+        CHECK(apply(caller, input, std::numeric_limits<double>::max()) == input);
+        CHECK(apply(caller, 0, 2) == 0);
+        CHECK(apply(caller, -2, 2) == -2);
+        CHECK(apply(caller + 1, input, 0) == input);
+    }
+    CHECK(apply(0x196731, -1, 2) == -1);
+    CHECK(apply(0x87cf7d, 2, 2) == 2);
+    CHECK(mbf_test_direct(2.f, 0, 1) == 2.f);
+    CHECK(mbf_test_direct(-1.f, 0, 1) == -1.f);
+}
 namespace mbf::native {
 bool add_removal(std::uintptr_t, std::uintptr_t, std::string_view,
-                 bool (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, unsigned char));
+                 std::uintptr_t (*)(std::uintptr_t, std::uintptr_t),
+                 void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, float), bool commit = true);
 void start_waste_probe(const TsmHost&, int) noexcept;
 } // namespace mbf::native
 namespace {
@@ -67,6 +120,92 @@ void log_line(const char* fmt, ...) {
     logText += '\n';
 }
 } // namespace
+TEST_CASE("Removal submits one game-owned mixture even when the game stores nothing") {
+    using mbf::native::add_removal;
+    std::vector<Byte> worldData(0x12140);
+    const auto world = reinterpret_cast<Address>(worldData.data());
+    std::array<Byte, 0x11c0> plant{};
+    put(plant.data(), 39u);
+    const auto building = reinterpret_cast<Address>(plant.data());
+    std::array<std::array<char, 24>, 10> labels{};
+    Table reference{};
+    for (size_t i = 0; i < reference.size(); ++i) {
+        std::snprintf(labels[i].data(), labels[i].size(), "%s", mbf::waste_types::names[i]);
+        reference[i].resource = reinterpret_cast<Address>(labels[i].data());
+    }
+    range(worldData.data() + 0x12130, reference.data(), sizeof(reference));
+
+    static Table gameCopy;
+    static unsigned copies, deposits;
+    copies = deposits = 0;
+    const auto copy = +[](Address to, Address from) -> Address {
+        ++copies;
+        std::array<Address, 3> buffer{};
+        std::memcpy(&buffer, reinterpret_cast<void*>(from), sizeof(buffer));
+        REQUIRE(buffer[1] - buffer[0] == sizeof(gameCopy));
+        REQUIRE(buffer[2] == buffer[1]);
+        std::memcpy(&gameCopy, reinterpret_cast<void*>(buffer[0]), sizeof(gameCopy));
+        buffer[0] = reinterpret_cast<Address>(gameCopy.data());
+        buffer[1] = buffer[2] = buffer[0] + sizeof(gameCopy);
+        std::memcpy(reinterpret_cast<void*>(to), &buffer, sizeof(buffer));
+        return to;
+    };
+    static Address lastWorld, lastBuilding;
+    const auto deposit = +[](Address w, Address b, Address input, float factor) {
+        ++deposits;
+        lastWorld = w;
+        lastBuilding = b;
+        CHECK(factor == -1.F);
+        Address storage{};
+        std::memcpy(&storage, reinterpret_cast<void*>(input), sizeof(storage));
+        CHECK(storage == reinterpret_cast<Address>(gameCopy.data()));
+        // The game can release the input and leave every bin unchanged.
+        std::memset(reinterpret_cast<void*>(input), 0, 3 * sizeof(Address));
+    };
+    for (const auto* bad : {"", "waste_steel:0", "waste_steel:-2", "waste_steel:nan", "waste_other:inf",
+                            "iron:1", "waste_steel:1,", "waste_steel:1,waste_steel:2", "waste_other:1x"})
+        CHECK_FALSE(add_removal(world, building, bad, copy, deposit));
+    constexpr auto recipe = "waste_steel:0.075,waste_other:0.025";
+    CHECK_FALSE(add_removal(world, 0, recipe, copy, deposit));
+    CHECK_FALSE(add_removal(world, building, recipe, nullptr, deposit));
+    CHECK_FALSE(add_removal(world, building, recipe, copy, nullptr));
+    CHECK_FALSE(add_removal(
+        world, building, recipe, [](Address to, Address) { return to; }, deposit));
+    const auto resource = reference[0].resource;
+    reference[0].resource = reference[1].resource;
+    CHECK_FALSE(add_removal(world, building, recipe, copy, deposit));
+    reference[0].resource = resource;
+    CHECK(add_removal(world, building, recipe, copy, deposit, false));
+    CHECK(copies == 0);
+    CHECK(deposits == 0);
+
+    // No bin or stand. The game decides what to do with the load.
+    REQUIRE(add_removal(world, building, recipe, copy, deposit));
+    CHECK(copies == 1);
+    CHECK(deposits == 1);
+    CHECK(lastWorld == world);
+    CHECK(lastBuilding == building);
+    for (size_t i = 0; i < reference.size(); ++i) {
+        CHECK(gameCopy[i].resource == reference[i].resource);
+        CHECK(gameCopy[i].mass == (i == 1 ? 0.075F : i == 8 ? 0.025F : 0.F));
+    }
+
+    // A full internal bin does not block or repeat the request.
+    auto full = reference;
+    full[8].mass = 6.5F;
+    std::array<Byte, 0xe0> bin{};
+    range(plant.data() + 0x970, bin.data(), bin.size());
+    put(bin.data() + 0x88, 6u);
+    put(bin.data() + 0x8c, 6.5F);
+    put(bin.data() + 0x90, 17u);
+    range(bin.data(), full.data(), sizeof(full));
+    REQUIRE(add_removal(world, building, "waste_other:25", copy, deposit));
+    CHECK(copies == 2);
+    CHECK(deposits == 2);
+    CHECK(gameCopy[8].mass == 25.F);
+    CHECK(full[8].mass == 6.5F);
+}
+
 TEST_CASE("Waste observation chains once and compares both local and nearby bins") {
     std::vector<Byte> image(0xae9000);
     TsmHost host{};
@@ -117,7 +256,7 @@ TEST_CASE("Waste observation chains once and compares both local and nearby bins
         reference[i].resource = reinterpret_cast<Address>(names[i]);
     auto world = reinterpret_cast<Address>(image.data() + 0xa1ef20);
     range(image.data() + 0xa1ef20 + 0x12130, reference.data(), sizeof(reference));
-    std::array<Byte, 0x1150> plant{}, stand{};
+    std::array<Byte, 0x11c0> plant{}, stand{};
     std::array<Byte, 0xe0> bin{}, shared{};
     Table local = reference, remote = reference, parts = reference;
     auto setup = [](auto& site, unsigned id, auto& store, unsigned kind, Table& contents) {
@@ -131,36 +270,6 @@ TEST_CASE("Waste observation chains once and compares both local and nearby bins
     setup(plant, 39, bin, 6, local);
     setup(stand, 30, shared, 5, remote);
     auto source = reinterpret_cast<Address>(plant.data());
-    {
-        using mbf::native::add_removal;
-        const auto add = +[](Address, Address target, Address input, unsigned char mode) {
-            Entry *out{}, *in{};
-            std::memcpy(&out, reinterpret_cast<void*>(target), sizeof(out));
-            std::memcpy(&in, reinterpret_cast<void*>(input), sizeof(in));
-            if (mode != 1)
-                return false;
-            for (size_t i = 0; i < 10; ++i)
-                out[i].mass += in[i].mass;
-            return true;
-        };
-        for (const auto* bad :
-             {"", "waste_steel:0", "waste_steel:-2", "waste_steel:nan", "waste_other:inf", "iron:1",
-              "waste_steel:1,", "waste_steel:1,waste_steel:2", "waste_steel:25", "waste_other:1x"})
-            CHECK_FALSE(add_removal(world, source, bad, add));
-        CHECK(local[1].mass == 0);
-        REQUIRE(add_removal(world, source, "waste_other:0.100", add));
-        CHECK(local[8].mass == 0.1F);
-        local = reference;
-        REQUIRE(add_removal(world, source, "waste_other:0.75,waste_steel:0.25", add));
-        CHECK(local[1].mass == 0.25F);
-        CHECK(local[8].mass == 0.75F);
-        CHECK(remote[1].mass == 0);
-        CHECK_FALSE(add_removal(world, source, "waste_other:24", add));
-        REQUIRE(add_removal(world, source, "waste_other:23.5", add));
-        CHECK_FALSE(add_removal(world, source, "waste_other:1", add));
-        CHECK(local[8].mass == 24.25F);
-        local = reference;
-    }
     auto nearby = stand.data();
     range(plant.data() + 0x1140, &nearby, sizeof(nearby));
     std::array<Byte, 24> temporary{};

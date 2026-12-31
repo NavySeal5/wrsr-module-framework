@@ -2,19 +2,21 @@
 
 See [power connection definitions](docs/transformer-ports.md#define-power-connections) for the building file and the `mbf_validate --building` command.
 
-The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `../wrsr-vehicle-production-manager/third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
+The offline and SDK tests require the x64 Microsoft Macro Assembler (ml64.exe). Install the Visual Studio C++ tools to get this assembler.
 
-For a full build, put the Vanilla UI Extender 1.21 or later header vanilla_ui_extender_api.h in ../wrsr-vanilla-ui-extender. Set the CMake cache variable VUE_SDK to use a different header directory. Offline builds do not need this header.
+The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
+
+For a full build, use the Vanilla UI Extender 1.21 or later header `third_party/vanilla-ui-extender/vanilla_ui_extender_api.h`. Set the CMake cache variable `VUE_SDK` to use a different header directory. Offline builds do not need this header.
 
 The full build uses Windows Imaging Component for [module PNG icons](docs/building-modules.md#png-icons).
 The Windows SDK supplies `windowscodecs.lib` and `ole32.lib`.
 The icon test uses the Direct3D 11 software renderer (WARP).
 
-Run the commands from the Modular Building Framework checkout in PowerShell 7.2 or later. These targets build libraries, tests and optional benchmarks. They do not start WRSR or install a plugin.
+Run the commands from the Module Framework checkout in PowerShell 7.2 or later. These targets build libraries, tests and optional benchmarks. They do not start WRSR or install a plugin.
 
 ## Prepare the workstation once
 
-Clone [Modular Building Framework](https://github.com/NavySeal5/wrsr-module-framework) into `wrsr-module-framework` beside the other mod repositories. Heating Rework and Waterworks use this folder name by default.
+Clone [Module Framework](https://github.com/NavySeal5/wrsr-module-framework) into `wrsr-module-framework` beside the other mod repositories. Heating Rework and Waterworks use this folder name by default.
 
 Install Git and Visual Studio 2022 with the MSVC x64 C++ tools, a Windows SDK, CMake 3.25 or newer and Ninja. The scripts use vswhere. Use the optional Visual Studio LLVM tools for formatting and static analysis. The initial verification used MSVC 19.38, CMake 3.27.2, Ninja 1.11 and LLVM 16.
 
@@ -33,15 +35,20 @@ Set `VCPKG_ROOT` to use another bootstrapped checkout. The manifest pins baselin
 ./scripts/verify.ps1
 ./scripts/verify.ps1 -Preset RelWithDebInfo -Analyze
 ./scripts/verify.ps1 -Preset Release -Full
+./scripts/check-extension-examples.ps1 -Preset Release
+./scripts/field-test.ps1 -Action Check
+./scripts/binding-check.ps1
 ./scripts/stability.ps1 -Repeat 2
 ./scripts/benchmark.ps1 -Repetitions 5
 ```
 
-- Default verification builds Debug and runs offline CTest checks. No SDK, game or consumer repository is required. The three standard presets are Debug, RelWithDebInfo and Release.
+- Default verification builds Debug and runs offline CTest checks. No game or consumer repository is required. The three standard presets are Debug, RelWithDebInfo and Release.
 - Full verification builds `ModularFramework.dll` and copies `ModularFramework.ini` into the preset directory. It links the loader entry points into a mock host test. It checks formatting and runs clang-tidy on project sources when both tools are available. Add `-Analyze` to require both tools. See [private installation](README.md#test-a-private-build).
-- For the SDK, pass `-Sdk` or set `TESMIO_SDK` to the directory containing the reviewed `tesmio_api.h`. The local fallback is the sibling path `wrsr-vehicle-production-manager/third_party/tesmio`. The configure step checks the SHA-256 after normalizing line endings. Review SDK changes before updating the hash.
+- For the SDK, pass `-Sdk` or set `TESMIO_SDK` to the directory containing the reviewed `tesmio_api.h`. The default path is `third_party/tesmio`. The configure step checks the SHA-256 after normalizing line endings. Review SDK changes before updating the hash.
 - This project has no dependency on Heating Rework. Export the interface through [ModularFrameworkApi.cmake](cmake/ModularFrameworkApi.cmake).
-- The stability command repeats offline test processes. Long simulated runs require the future simulation core. The bench preset uses optimized code. Its measurements cover individual operations only.
+- After a Release build, check the example packages and field test data. Use `binding-check.ps1 -Exe <path>` to compare native hook signatures and production calls with the supported SOVIET64.exe. This check reads the file without starting the game.
+- The stability command repeats offline test processes. The bench preset uses optimized code. Its measurements cover individual operations only.
+- Run one verification at a time for each preset. The script locks the preset directory to protect test files. Full verification records the DLL SHA-256 in `verified.json`.
 - Each preset writes under `build/<preset>/`. Inspect `tests.xml` for JUnit results and `verified.json` for the checkout revision, working tree status and settings of the last successful verification. The benchmark writes `build/bench/results.json`. Do not use a dirty revision as a release baseline.
 
 For direct use from an x64 developer shell, set `VCPKG_ROOT`, then run `cmake --preset Debug`, `cmake --build --preset Debug` and `ctest --preset Debug`. The verification script sets the integration option explicitly on each run. After an integration build, pass `-DBUILD_INTEGRATION=OFF` to configure the same preset manually without SDK checks.
@@ -51,6 +58,22 @@ If Ninja stalls at compiler detection, check the execution environment. The init
 ## Offline package validator
 
 Each preset also builds `mbf_validate.exe`. See [the validator instructions](docs/packages.md) for examples, supported checks and exit codes. The example uses only local files.
+
+## Developer diagnostics
+
+Release and RelWithDebInfo omit the three developer options from the DLL.
+The test programs can still check the diagnostic code. The supplied INI has no
+diagnostic settings. The Modules panel and Module Library use Vanilla UI Extender.
+
+For a diagnostic, run `./scripts/verify.ps1 -Preset Debug -Full`. Use the Debug DLL
+in a disposable republic on the development machine. Add only the applicable
+setting under `[ModularFramework]` in the installed INI. Restart after a change.
+
+| Setting | Default | Use |
+|---|---|---|
+| `ConstructionProbeAsset` | `off` | [Trace construction](docs/construction.md#construction-office-diagnostic) for an asset name or `*`. |
+| `WasteProbeBuilding` | `-1` | [Trace waste](docs/native-waste.md#run-the-diagnostic) for a building ID from 0 to 999999. |
+| `ProductionTest` | `0` | Set to `1` to add [test modules](docs/effects.md#owner-test) to six building types. |
 
 ## Disposable save probe
 

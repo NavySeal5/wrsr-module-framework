@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": {
+        "asset": "coal_processing"
+      },
+      "modules": [
+        {
+          "equipment": "drives:alternative",
+          "details": "Alternative drive for the sample plant."
+        }
+      ]
+    }
+  ]
+}

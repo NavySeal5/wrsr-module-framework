@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "profiles": [{
+    "selector": "industry:steel",
+    "extraSlots": {"industry:motor": 1},
+    "modules": [{"equipment": "upgrade:variable", "details": "Variable drive."}]
+  }]
+}

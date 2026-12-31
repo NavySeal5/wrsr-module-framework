@@ -1,3 +1,4 @@
+#include <mbf/inventory_events.h>
 #include <mbf/save.h>
 #include <mbf/wear.h>
 

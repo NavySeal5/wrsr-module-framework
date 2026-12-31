@@ -57,9 +57,8 @@ its checks. Require the same ID before you apply the consumer data.
 | `MBF_SAVE_UNAVAILABLE` | There is no active verified world. |
 | `MBF_SAVE_WAITING` | Building checks are in progress. Try again later. |
 | `MBF_SAVE_UNMARKED` | No framework file exists in a player folder. Wait for the player. |
-| `MBF_SAVE_REJECTED` | The inventory failed a check. Stop the related work. |
+| `MBF_SAVE_REJECTED` | The inventory failed a check or the building scan timed out. Stop work even if verified modules appear in read-only recovery. |
 | `MBF_SAVE_NEW` | A new world, confirmed first use or internal reload has no committed folder ID. |
-| `MBF_SAVE_LEGACY` | A verified version 1 file has no durable ID. Use the original consumer checks. |
 | `MBF_SAVE_VERIFIED` | A folder save or load passed the checks. The output contains its ID. |
 
 Only the verified status includes an ID. The last successful ID does not signal a new

@@ -3,8 +3,7 @@
 ## Module Library
 
 Before you build, select the list icon with the **Module Library** label in the left sidebar.
-You can use the Library in an empty republic. Enable Vanilla UI Extender 1.21 or later
-and keep `ModulesProbe=1` in `ModularFramework.ini`.
+You can use the Library in an empty republic. Enable Vanilla UI Extender 1.21 or later.
 
 1. Select **All categories** to see each loaded module once, under its category heading.
    Select a category such as **Boilers** to see only its modules. Select **Connections** for all networks.
@@ -16,6 +15,8 @@ and keep `ModulesProbe=1` in `ModularFramework.ini`.
 4. Select a module. Read **Effects**, **Installation cost**, **Requirements** and **Compatible buildings**.
    Each building and its mirror count as one. A number in parentheses identifies the
    Workshop item. If the cost changes with the building, the summary shows each different cost once.
+   A mod can add [site and operating limits](profiles.md#custom-requirements)
+   under **Requirements**. The installer shows the limits for the selected building.
    Scroll each column with the mouse wheel or drag its scroll bar.
 5. To close the Library, select **Module Library** again, select **x** or press Escape.
    To install a module, open **Modules** in a completed building.
@@ -24,7 +25,7 @@ Drag the title bar to move either window. Select **Dark** to change the colours 
 The setting applies until you quit the game.
 
 The Library shows the equipment that plugins and accepted packages registered.
-An entry with **None** under **Buildings** has no installation profile. The Library also shows enabled connection
+An entry with **None** under **Buildings** has no installation profile. The Library also shows connection
 types for which the framework found a compatible point in a valid building file at startup.
 Restart the game after you change these files.
 
@@ -34,7 +35,7 @@ and conditions at the site. A profile can refer to a building that needs a DLC.
 ### Owner test in a disposable republic
 
 1. Open the Library before construction. Select **Boilers**, a package category and **Connections**.
-   Check that each enabled network with compatible points has one heading. Search for a network and clear the field.
+   Check that each network with compatible points has one heading. Search for a network and clear the field.
    Check that a module for two plants lists both plants once, including when both have mirrored profiles.
    Select **Hide empty**. Check that entries with no building disappear and that the counts change.
    Close the Library and open it again. Clear **Hide empty** and check that all entries return.
@@ -83,22 +84,22 @@ You can replace an installed module with another module of the same slot group. 
 - The new module starts at the first cell of the old module. A larger module needs free cells after the old module. It never moves to a different cell.
 - The rules for a new choice apply without the old module. You cannot replace a module if another installed or ordered module then loses a dependency. The window shows `Required by` and a name.
 - With `ModuleConstruction=1`, the replacement is a queued order. The old module stays installed and active until the order is complete. If you cancel the replacement, the old module stays. The framework removes unpaid orders that the cancellation makes invalid. While the order waits, its cells take no other order.
-- The old module goes to the bin with its removal recipe at the exchange. If the bin does not accept it, nothing changes. A completed order tries again.
+- With waste management on, the framework submits the old module's waste to the game once at the exchange. A full or missing bin does not stop replacement.
 - While the building has an order, you cannot remove a module. You can replace other modules.
 - A profile can give a separate bill for a pair of old and new module. Else the usual bill of the new module applies.
 
 A simulation with a linked inventory must register `MbfReplacementApi` in [grid.h](../include/mbf/grid.h). Get it with `mbfReplacement(api)` and call `configureReplacement` for each asset. The callback replaces one unit with one inventory change that has the serial of the old item. Without the callback, a linked inventory has no replacement. An inventory without a link needs no call. If the old module of a paid order is no longer there, the framework asks the simulation to install the new module with the usual request.
 
-All new module orders use `MBFI4`. The reader accepts `MBFI1`, `MBFI2` and `MBFI3`. See [save compatibility](save-compatibility.md).
+Module orders use `MBFO1`. See [save compatibility](save-compatibility.md).
 
 ### Owner test for replacement in a disposable republic
 
 1. Set `ModuleConstruction=0` and waste management on. Put a waste bin on a plant. Replace a module. Check the slot, the new module and the waste in the bin.
-2. Fill the bin. Replace a module. The old module must stay.
+2. Fill the bin. Replace a module. Check that the new module is active.
 3. Replace a one-slot module with a larger module, with and without free cells after it. Then replace a large module with a small module. Select the second cell of the large module.
 4. Set `ModuleConstruction=1`. Order a replacement. Check the overlay, the line `Replacing` and the old module in operation. Cancel the order. Nothing must change.
-5. Order a replacement again. Save and reload while it waits and while it is in progress. Complete it. Check that the bin gets the old module one time.
-6. Keep the bin full at the completion. Check that the order waits. Empty the bin. The exchange must occur.
+5. Order a replacement again. Save and reload while it waits and while it is in progress. Complete it. Check the log for one waste submission.
+6. Keep the bin full at completion. Check that the exchange occurs once.
 7. With Heating Rework, start the trial and replace a boiler. Check that the simulation continues and uses the new boiler. Repeat with a full bin.
 8. Check the popup and the window at two UI scales.
 
@@ -153,7 +154,7 @@ can still show the PNG.
 ## Consumer interface
 
 Pass the original v2 service pointer to [mbfGrid](../include/mbf/grid.h).
-An older provider can return no grid. Use the [building profile](../include/mbf/buildings.h) for a text display in that case.
+Use a [building profile](../include/mbf/buildings.h) for a text display without a grid.
 
 1. Register each equipment definition. Use `mbfConstruction(api)` for numeric
    [material and work requirements](construction.md). Pass the bills as the last
@@ -201,7 +202,7 @@ The current asset profile cannot distinguish DLC generations that use the same n
 The framework saves every completed building with a registered grid profile, including unopened buildings.
 After the native save, the framework writes a versioned inventory and a save ID file.
 Keep the complete folder. See [save compatibility](save-compatibility.md) for first use,
-older saves, recovery and checks for a disposable republic.
+recovery and checks for a disposable republic.
 
 The framework waits for world initialization and for each occupied entry to have its final
 building index. The panel shows **Waiting for building IDs.** Input refresh, the building
@@ -219,7 +220,7 @@ at the same address. Check the log for `building lifetime hooks create=1 destroy
 The building constructor, destructor, save, import, world initialization and release
 hooks accept the original game entries and recognized Tesmio jumps.
 Other plugins are optional. An unknown entry disables inventory editing.
-ModulesProbe controls the panel. Storage runs independently when the framework is enabled.
+Inventory storage works even when Vanilla UI Extender is unavailable.
 
 ## Missing modules
 

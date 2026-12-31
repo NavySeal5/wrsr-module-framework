@@ -7,7 +7,7 @@
 namespace mbf {
 struct BuildingScan {
     std::size_t files{}, rejected{};
-    std::map<std::string, transformer::Building> buildings;
+    std::map<std::string, ports::Building> buildings;
 };
 // Request materials and keep the validated definitions for the library and the installer.
 // Only read <root>/<item>/<building>. The first root with a building has priority.

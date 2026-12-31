@@ -1,8 +1,8 @@
-# Modular Building Framework design
+# Module Framework design
 
 These confirmed requirements come from the joint Heating Rework design review, points 16.3.1.1 to 16.3.1.17. Keep the decision numbers for cross-project reviews. Use this file for framework development. The [progress log](progress.md) identifies implemented and pending work. References to heating mechanics and recovery rules apply to the consumer.
 
-## Modular Building Framework (point 16.3.1.1)
+## Module Framework (point 16.3.1.1)
 
 Use option E if feasible. Develop the framework as a separate plugin with its own version and saved data. Heating Rework depends on the framework. The framework must work without Heating Rework.
 
@@ -167,6 +167,6 @@ Allow breaking changes during development. Avoid unnecessary breaks during beta.
 
 ## Plugin distribution and dependencies (point 16.3.1.17)
 
-Publish Modular Building Framework and Heating Rework as separate TesmioLoader plugins on Steam Workshop. List the framework as a required item for Heating Rework. Put each DLL and its matching INI file in the plugins folder of its Workshop item. Steam downloads subscribed items. Use TesmioLoader for automatic discovery and loading. Document the separate TesmioLoader setup. Do not require manual plugin copying or a project installer.
+Publish Module Framework and Heating Rework as separate TesmioLoader plugins on Steam Workshop. List the framework as a required item for Heating Rework. Put each DLL and its matching INI file in the plugins folder of its Workshop item. Steam downloads subscribed items. Use TesmioLoader for automatic discovery and loading. Document the separate TesmioLoader setup. Do not require manual plugin copying or a project installer.
 
 Verify discovery with both subscriptions on a clean TesmioLoader installation. Test a missing or incompatible framework and report the required action before heating activation.

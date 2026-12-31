@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": {
+        "type": "school",
+        "source": ["vanilla", "dlc"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 2
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:worker_slots",
+          "details": "Workers test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:educated_worker_slots",
+          "details": "Educated workers test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:service_slots",
+          "details": "Customers per worker test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:heating_consumption",
+          "details": "Indoor heat demand test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:sewage_production",
+          "details": "Sewage output test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:water_consumption",
+          "details": "Water use test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:lighting",
+          "details": "Lighting electricity test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:living",
+          "details": "Living electricity test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "type": "living", "source": ["vanilla", "dlc"], "hasProperty": "mbf:living_quality", "residentCapacity": {"min": 1}
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:resident_capacity",
+          "details": "Residents test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:living_quality",
+          "details": "Living quality test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:heating_consumption",
+          "details": "Indoor heat demand test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:sewage_production",
+          "details": "Sewage output test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:water_consumption",
+          "details": "Water use test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["busstop","busstop_t","muddy_busstop"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:passenger_capacity",
+          "details": "Passengers test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["muddy_openstorage", "DLC3_open_storage_basic"]
+      },
+      "groups": [
+        {"category": "sitecheck:parts", "label": "Native test", "capacity": 1}
+      ],
+      "modules": [
+        {"equipment": "sitecheck:loading_speed", "details": "Loading speed test. Use one part at a time."},
+        {"equipment": "sitecheck:unloading_speed", "details": "Unloading speed test. Use one part at a time."}
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["warehouse_open", "warehouse_open_combined", "warehouse_open_combined_big"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:loading_speed",
+          "details": "Loading speed test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:unloading_speed",
+          "details": "Unloading speed test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:loading",
+          "details": "Loading electricity test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:unloading",
+          "details": "Unloading electricity test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["road_cargostation","road_cargo_station_big","road_cargo_station_small","road_cargostation_deadend_1","road_cargostation_deadend_2","road_cargostation_oneway","road_cargostation_v2"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:loading_speed",
+          "details": "Loading speed test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:unloading_speed",
+          "details": "Unloading speed test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:loading",
+          "details": "Loading electricity test. Use one part at a time."
+        },
+        {
+          "equipment": "sitecheck:unloading",
+          "details": "Unloading electricity test. Use one part at a time."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "source": ["vanilla", "dlc"],
+        "type": "factory", "produces": "alcohol", "consumes": "plants"
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:factory_staff",
+          "details": "Check 100 and 150 jobs with the same supply."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "source": ["vanilla", "dlc"],
+        "type": "prison"
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:prison_places",
+          "details": "Check 280 places with 70 guards."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["containerstorage_big","containerstorage_small"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:objects",
+          "details": "Check loading and unloading of whole objects."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["cableway_gravel_loading_big","cableway_gravel_loading_small"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:loading_speed",
+          "details": "Measure the amount per loading step."
+        }
+      ]
+    },
+    {
+      "selector": {
+        "asset": ["cableway_gravel_unloading_big","cableway_gravel_unloading_small"]
+      },
+      "groups": [
+        {
+          "category": "sitecheck:parts",
+          "label": "Native test",
+          "capacity": 1
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "sitecheck:unloading_speed",
+          "details": "Measure the amount per unloading step."
+        }
+      ]
+    }
+  ]
+}

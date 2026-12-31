@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "selector": {
+        "asset": "coal_processing"
+      },
+      "groups": [
+        {
+          "category": "motors:motor",
+          "label": "motor slots",
+          "shared": true,
+          "capacity": 2
+        }
+      ],
+      "modules": [
+        {
+          "equipment": "motors:drive",
+          "details": "Factory drive for the sample plant."
+        }
+      ]
+    }
+  ]
+}

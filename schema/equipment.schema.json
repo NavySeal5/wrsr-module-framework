@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Modular Building Framework equipment",
+  "title": "Module Framework equipment",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -45,6 +45,17 @@
         "id": {
           "$ref": "#/$defs/id"
         },
+        "behaviours": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id","binding"],
+            "properties": {
+              "id": {"type":"string","maxLength":127,"pattern":"^[a-z0-9._-]+:[a-z0-9._-]+$"},
+              "binding": {"type":"string","pattern":"^[a-z0-9._-]{1,63}$"},
+              "parameters": {"type":"object","propertyNames":{"minLength":1,"maxLength":127},"additionalProperties":{"type":["number","boolean","string"]}}
+            }
+          }
+        },
         "effects": {
           "type": "array", "minItems": 1, "uniqueItems": true,
           "items": {
@@ -52,11 +63,23 @@
             "required": ["id","property","group","value"],
             "properties": {
               "id": {"$ref":"#/$defs/id"},
-              "property": {"$ref":"#/$defs/id"},
+              "property": {"$ref":"#/$defs/id","not":{"const":"mbf:storage_capacity"}},
               "group": {"$ref":"#/$defs/id"},
               "value": {"type":"number"},
+              "resource": {"description":"Resource ID. A mixed water, sewage or waste transfer cannot match a single-resource filter.","type":"string","pattern":"^[a-z0-9._-]{1,127}$"},
+              "family": {"description":"Recipe rows use design facts. Cargo speed uses the vehicle class. A family with no matching class has no native effect.","enum":["aggregate","open","covered","cooler","oil","cement","concrete","crops","livestock","water","sewage","waste","nuclear1","nuclear2","cryo","hypergolic","vehicles","general"]},
+              "component": {"description":"The default is recipe. The framework activates lighting, living, loading and unloading effects automatically when a package requests them. Heating is for calculations only. Use mbf:heating_consumption for indoor heat demand.","enum":["recipe","lighting","living","heating","loading","unloading"]},
+              "category": {"$ref":"#/$defs/id"},
               "electricity": {"enum":["scale","keep"]}
             },
+            "allOf": [
+              {"if":{"properties":{"property":{"const":"mbf:module_slots"}}},
+               "then":{"required":["category"],"properties":{"group":{"const":"mbf:flat"},"value":{"type":"integer","minimum":1,"maximum":4096}}},
+               "else":{"not":{"required":["category"]}}},
+              {"if":{"required":["component"]},"then":{"properties":{"property":{"const":"mbf:electricity_consumption"}}}},
+              {"if":{"anyOf":[{"required":["resource"]},{"required":["family"]}]},
+               "then":{"properties":{"property":{"enum":["mbf:production","mbf:consumption","mbf:consumption_per_second","mbf:loading_speed","mbf:unloading_speed"]}}}}
+            ],
             "if": {"properties":{"property":{"const":"mbf:production_rate"}},"required":["property"]},
             "then": {"required":["electricity"]},
             "else": {"not":{"required":["electricity"]}}
@@ -72,6 +95,15 @@
             "input": {"enum":["machine","building"]},
             "repairShare": {"type":"number","minimum":0,"maximum":1}
           }
+        },
+        "removalWaste": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"enum": ["waste_gravel", "waste_steel", "waste_aluminium", "waste_plastic", "waste_bio", "fertiliser", "waste_burnable", "waste_toxic", "waste_other", "waste_ash"]},
+          "additionalProperties": {"type": "number", "exclusiveMinimum": 0}
+        },
+        "subgroup": {
+          "$ref": "#/$defs/text"
         },
         "name": {
           "$ref": "#/$defs/text"

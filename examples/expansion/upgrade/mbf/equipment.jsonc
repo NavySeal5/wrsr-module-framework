@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "equipment": [{
+    "id": "upgrade:variable",
+    "category": "industry:motor",
+    "slots": 1,
+    "name": "Variable drive"
+  }]
+}

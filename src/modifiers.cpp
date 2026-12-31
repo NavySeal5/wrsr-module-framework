@@ -47,12 +47,34 @@ void validate(const ModifierGroup& group) {
     }
 }
 
-double combine(const ModifierGroup& group, double base, std::vector<double>& inputs) {
+bool strongest(double a, double b) {
+    return std::abs(a) > std::abs(b);
+}
+
+void collect(const ModifierGroup& rule, std::span<const Modifier> effects, const Quantities& inputs,
+             const Weights& weights, std::vector<double>& contributions) {
+    contributions.clear();
+    for (const auto& effect : effects) {
+        const auto quantity = inputs.find(effect.equipment);
+        if (quantity == inputs.end() || !quantity->second)
+            continue;
+        if (auto it = weights.find(effect.equipment); it != weights.end()) {
+            if (it->second.size() != quantity->second)
+                throw std::invalid_argument("Invalid wear samples");
+            for (double factor : it->second)
+                contributions.push_back(finite_value(factor * effect.value));
+        } else
+            contributions.insert(contributions.end(), quantity->second, effect.value);
+    }
+    // Preserve modifier ID order for equal magnitudes.
+    if (rule.method == Stacking::diminishing)
+        std::stable_sort(contributions.begin(), contributions.end(), strongest);
+}
+
+double combine(const ModifierGroup& group, double base, std::span<const double> inputs) {
     if (inputs.empty()) {
         return base;
     }
-    // Values are in modifier ID order. A stable sort preserves this order for equal magnitudes.
-    const auto strongest = [](double a, double b) { return std::abs(a) > std::abs(b); };
     switch (group.method) {
     case Stacking::flat:
     case Stacking::additive_percentage: {
@@ -70,7 +92,6 @@ double combine(const ModifierGroup& group, double base, std::vector<double>& inp
     case Stacking::strongest:
         return base + *std::min_element(inputs.begin(), inputs.end(), strongest);
     case Stacking::diminishing: {
-        std::stable_sort(inputs.begin(), inputs.end(), strongest);
         double weight = 1;
         for (const double value : inputs) {
             base = finite_value(base + value * weight);
@@ -158,6 +179,35 @@ Quantities active_equipment(const Inventory& inventory, const SlotProfile& profi
     return counts;
 }
 
+PreparedProperty::PreparedProperty(ModifierPlan plan, std::string_view property, const Quantities& active,
+                                   const Weights& weights) {
+    auto found = plan.properties_.find(property);
+    if (found == plan.properties_.end())
+        throw std::invalid_argument("Unknown building property");
+    auto& compiled = found->second;
+    minimum_ = compiled.minimum;
+    maximum_ = compiled.maximum;
+    for (auto& group : compiled.groups) {
+        if (group.effects.empty())
+            continue;
+        std::vector<double> values;
+        collect(group.rule, group.effects, active, weights, values);
+        if (!values.empty())
+            steps_.push_back({std::move(group.rule), std::move(values)});
+    }
+}
+
+double PreparedProperty::resolve(double base) const {
+    double value = finite_value(base);
+    for (const auto& step : steps_)
+        value = finite_value(combine(step.rule, value, step.contributions));
+    if (minimum_)
+        value = std::max(value, *minimum_);
+    if (maximum_)
+        value = std::min(value, *maximum_);
+    return value;
+}
+
 PropertyCache::PropertyCache(std::shared_ptr<const ModifierPlan> plan) : plan_(std::move(plan)) {
     if (!plan_) {
         throw std::invalid_argument("Missing modifier plan");
@@ -197,19 +247,7 @@ const PropertyResult& PropertyCache::resolve(std::string_view property, double b
     PropertyResult output{base, {}, false};
     std::vector<double> contributions;
     for (const auto& group : compiled.groups) {
-        contributions.clear();
-        for (const auto& effect : group.effects) {
-            const auto quantity = inputs.find(effect.equipment);
-            if (quantity != inputs.end()) {
-                if (auto it = weights.find(effect.equipment); it != weights.end()) {
-                    if (it->second.size() != quantity->second)
-                        throw std::invalid_argument("Invalid wear samples");
-                    for (double factor : it->second)
-                        contributions.push_back(finite_value(factor * effect.value));
-                } else
-                    contributions.insert(contributions.end(), quantity->second, effect.value);
-            }
-        }
+        collect(group.rule, group.effects, inputs, weights, contributions);
         if (!contributions.empty()) {
             const double before = output.value;
             output.value = finite_value(combine(group.rule, before, contributions));

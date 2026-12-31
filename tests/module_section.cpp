@@ -5,6 +5,23 @@
 
 using namespace mbf;
 
+TEST_CASE("A rejected layout extension leaves all default rows unchanged") {
+    const MbfBuildingGroup group{"atomic:base", "Base", 1, 0, nullptr};
+    const MbfBuildingGroup newGroup{"other:slots", "Extra", 2, 0, nullptr};
+    const MbfBuildingProfile base{sizeof(MbfBuildingProfile), 77, "atomic_site", 1, &group};
+    const MbfBuildingProfile addition{sizeof(MbfBuildingProfile), 77, base.asset, 1, &newGroup};
+    REQUIRE(building_service().registerProfile(&base) == MBF_OK);
+    const auto old = building_rows(base.asset, 77, 0, 0);
+    REQUIRE(old);
+    CHECK(extend_building_profile(&addition, [] { return MBF_DENIED; }) == MBF_DENIED);
+    CHECK(building_rows(base.asset, 77, 0, 0) == old);
+    CHECK(extend_building_profile(&addition, [] { return MBF_OK; }) == MBF_OK);
+    CHECK(extend_building_profile(&addition) == MBF_DUPLICATE);
+    const auto rows = building_rows(base.asset, 77, 0, 0);
+    REQUIRE(rows);
+    CHECK(rows->lines.size() == old->lines.size() + 1);
+    CHECK(rows->lines.back() == L"Extra    2 of 2 slots free");
+}
 TEST_CASE("Modules follow the window and count units separately from slots") {
     EquipmentView view{{1, 2, 1}, {}, {}};
     ModuleSection left, right;
@@ -96,6 +113,7 @@ TEST_CASE("Framework profiles display the linked inventory only at its active lo
     buildings->reset(spec.asset, 2);
     CHECK(buildings->link(spec.asset, 1, 10, 20, handle) == MBF_STALE);
     REQUIRE(buildings->link(spec.asset, 2, 10, 20, handle) == MBF_OK);
+    CHECK(extend_building_profile(&spec) == MBF_DENIED);
     auto current = building_rows(spec.asset, 81, 10, 20);
     REQUIRE(current);
     CHECK(current->live);

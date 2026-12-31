@@ -1,6 +1,6 @@
 {
   "name": "wrsr-module-framework",
-  "version-semver": "0.2.0",
+  "version-semver": "0.6.1",
   "builtin-baseline": "84bab45d415d22042bd0b9081aea57f362da3f35",
   "dependencies": ["catch2"],
   "features": {

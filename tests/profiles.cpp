@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -128,6 +129,25 @@ TEST_CASE("Each profile limit accepts its boundary and rejects the next value") 
                                 R"({"equipment":"demo:drive","count":0})", R"({"equipment":"demo:drive"})",
                                 R"({"count":1})", R"({"equipment":"demo:drive","count":1,"x":1})", "[]"})
         bad(with_initial(initial));
+}
+
+TEST_CASE("Custom requirements are optional bounded lines of printable text") {
+    const auto with = [](const std::string& list) {
+        return file(group_text, change(module_text, "}", R"(,"requirements":)" + list + "}"));
+    };
+    CHECK(parse(file())[0].modules[0].requirements.empty());
+    const std::string lines = R"("A","B","C","D","E","F","G",")" + repeat(160) + "\"";
+    const auto profile = parse(with("[" + lines + "]"));
+    const auto& notes = profile[0].modules[0].requirements;
+    REQUIRE(notes.size() == 8);
+    CHECK(notes.front() == "A");
+    CHECK(notes.back() == repeat(160));
+    bad(with("[" + lines + R"(,"I"])"));
+    bad(with("[\"" + repeat(161) + "\"]"));
+    for (const auto* invalid : {"[]", "true", "null", R"("note")", "[1]", R"([""])", R"(["   "])",
+                                R"(["a\nb"])", R"(["\u007f"])", R"(["\u00e9"])"})
+        bad(with(invalid));
+    bad(with(R"(["A"],"requirements":["B"])"));
 }
 
 TEST_CASE("The base production is a number from 0 to 1 with the default 1") {
@@ -387,5 +407,70 @@ TEST_CASE("The validator gives exit codes for packages and profile files") {
     CHECK(validate(uses + " " + plugin + " " + more) == 1);
     write(root / "more/b.json", file(group_text, module_text, "gravel_processing"));
     CHECK(validate(uses + " " + plugin + " " + more) == 0);
+}
+TEST_CASE("Selectors use original facts, nested logic, qualified references and a bounded capacity") {
+    const auto profiles = parse(R"({
+        "version":1,"selectors":{"test:metal":{"type":["factory","mine"],"produces":"steel","workers":{"min":100}}},
+        "profiles":[{"selector":{"anyOf":["test:metal",{"asset":"other"}],"exclude":{"asset":"excluded"}},
+        "groups":[{"category":"test:motor","label":"Motors","shared":true,
+        "capacity":{"basedOn":"workers","per":50,"min":1,"max":8}}],
+        "modules":[{"equipment":"test:drive","details":"Drive"}]}]})");
+    const auto& p = profiles.front();
+    validate_selector(*p.selector, p.selectors, "test", {});
+    const auto steel =
+        design_facts("plant", "vanilla", "$TYPE_FACTORY\n$WORKERS_NEEDED 175\n$PRODUCTION steel 5\n");
+    CHECK(matches(*p.selector, steel, p.selectors));
+    CHECK(p.groups.front().formula->evaluate(steel) == 3);
+    auto excluded = steel;
+    excluded.values["asset"] = {"excluded"};
+    CHECK_FALSE(matches(*p.selector, excluded, p.selectors));
+    CHECK_FALSE(matches(
+        *p.selector,
+        design_facts("plant", "vanilla", "$TYPE_FACTORY\n$WORKERS_NEEDED 175\n$CONSUMPTION steel 5\n"),
+        p.selectors));
+    Selector ref;
+    ref.ref = "test:cycle";
+    CHECK_THROWS(validate_selector(ref, {{ref.ref, ref}}, "test", {}));
+    CHECK_THROWS(validate_selector(ref, {}, "test", {}));
+    CHECK_THROWS(validate_selector(*p.selector, p.selectors, "other", {}));
+    CHECK(selector_service().registerSelector("dll:factory", [](const MbfBuildingFacts* f) -> uint32_t {
+        return f->workers == 175 && std::string_view(f->type) == "factory" ? 1u : 0u;
+    }) == MBF_OK);
+    ref.ref = "dll:factory";
+    validate_selector(ref, {}, "test", {"dll"});
+    CHECK(matches(ref, steel, {}));
+}
+TEST_CASE("Late startup selector registration updates provider eligibility") {
+    publish_selectors({}, {{"late", design_facts("late", "vanilla", "$TYPE_FACTORY\n")}});
+    CHECK_FALSE(matches_provider("late:match", "late"));
+    REQUIRE(selector_service().registerSelector("late:match", [](const MbfBuildingFacts* f) -> uint32_t {
+        return std::string_view(f->type) == "factory";
+    }) == MBF_OK);
+    CHECK(matches_provider("late:match", "late"));
+    publish_selectors({}, {});
+}
+TEST_CASE("Behaviour bindings keep typed parameters separate") {
+    const auto data = read_definitions("motor",
+                                       "{\"version\":1,\"equipment\":["
+                                       R"({"id":"test:a","category":"test:motor","slots":1,"behaviours":[
+        {"id":"test:charge","binding":"left","parameters":{"rate":2,"enabled":true,"unit":"kWh"}},
+        {"id":"test:charge","binding":"right"}]}]})",
+                                       "test");
+    const auto& rules = data.find("test:a")->rules;
+    REQUIRE(rules.behaviours.size() == 2);
+    CHECK(std::get<double>(rules.behaviours.front().parameters.at("rate")) == 2);
+    CHECK(std::get<bool>(rules.behaviours.front().parameters.at("enabled")));
+    CHECK(std::get<std::string>(rules.behaviours.front().parameters.at("unit")) == "kWh");
+    CHECK(rules.behaviours.back().parameters.empty());
+}
+TEST_CASE("Footprint uses the horizontal rectangle of all model nodes") {
+    std::string bounds(4 + 540, '\0');
+    bounds[0] = 1;
+    const float box[]{-4, -3, 1, 6, 12, 8};
+    std::memcpy(bounds.data() + 4 + 516, box, sizeof(box));
+    REQUIRE(design_footprint(bounds).has_value());
+    CHECK(*design_footprint(bounds) == 70);
+    bounds.pop_back();
+    CHECK_FALSE(design_footprint(bounds));
 }
 } // namespace

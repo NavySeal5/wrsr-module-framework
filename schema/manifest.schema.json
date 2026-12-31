@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Modular Building Framework package manifest",
+  "title": "Module Framework package manifest",
   "type": "object",
   "additionalProperties": false,
   "required": [

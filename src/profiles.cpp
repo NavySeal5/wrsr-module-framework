@@ -1,5 +1,6 @@
 #include "profiles.hpp"
 #include "bill_reader.hpp"
+#include "identifier.hpp"
 #include "transformer.hpp"
 #include <algorithm>
 #include <cmath>
@@ -41,7 +42,7 @@ std::string asset_name(Reader& reader) {
     const bool vanilla =
         name.size() <= 63 && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
                                                     "0123456789._-") == std::string::npos;
-    if (!vanilla && !transformer::workshop_asset(name))
+    if (!vanilla && !ports::workshop_asset(name))
         reader.error_at(at, "Expected a game asset name or <item>/<folder> of at most 63 bytes");
     return name;
 }
@@ -73,10 +74,18 @@ ProfileGroup group(Reader& reader) {
         else if (field == "label")
             result.label = text(reader, 31);
         else if (field == "capacity") {
-            result.capacity = reader.count();
+            if (reader.at('{')) {
+                result.formula = read_formula(reader);
+                result.capacity = result.formula->maximum;
+            } else
+                result.capacity = reader.count();
             if (result.capacity > 128)
                 reader.error_at(key, "Capacity exceeds 128");
-        } else if (field == "initial")
+        } else if (field == "shared")
+            result.shared = reader.boolean();
+        else if (field == "allowExtensions")
+            reader.array([&] { result.extensions.insert(reader.label()); });
+        else if (field == "initial")
             result.initial = initial_modules(reader);
         else
             reader.error_at(key, "Unknown group property");
@@ -123,6 +132,17 @@ ProfileModule module_entry(Reader& reader) {
             });
             if (result.effects.empty())
                 reader.error_at(key, "Empty effects");
+        } else if (field == "requirements") {
+            reader.array([&] {
+                if (result.requirements.size() == 8)
+                    reader.fail("More than eight requirement texts");
+                auto line = text(reader, 160);
+                if (line.find_first_not_of(' ') == std::string::npos)
+                    reader.error_at(key, "Blank requirement text");
+                result.requirements.push_back(std::move(line));
+            });
+            if (result.requirements.empty())
+                reader.error_at(key, "Empty requirements");
         } else if (field == "bill")
             result.bill = bill(reader);
         else if (field == "replacements") {
@@ -156,6 +176,17 @@ BuildingProfile profile(Reader& reader) {
     reader.object([&](const std::string& field, std::size_t key) {
         if (field == "asset")
             result.asset = asset_name(reader);
+        else if (field == "selector")
+            result.selector = read_selector(reader);
+        else if (field == "extraSlots")
+            reader.object([&](const std::string& category, std::size_t pos) {
+                if (identifier(category.c_str()) != category)
+                    reader.error_at(pos, "Invalid slot category");
+                const auto count = reader.count();
+                if (count > 128)
+                    reader.error_at(pos, "Extra capacity exceeds 128");
+                result.extraSlots.emplace(category, count);
+            });
         else if (field == "type")
             result.type = unsigned_value(reader);
         else if (field == "capacityProvider") {
@@ -191,8 +222,18 @@ BuildingProfile profile(Reader& reader) {
         } else
             reader.error_at(key, "Unknown profile property");
     });
-    if (result.asset.empty() || result.groups.empty() || result.modules.empty())
-        reader.error_at(start, "A profile requires asset, groups and modules");
+    if (result.selector) {
+        if (!result.asset.empty() || result.type || !result.capacityProvider.empty() ||
+            result.baseProduction != 1 || (result.modules.empty() && result.extraSlots.empty()))
+            reader.error_at(start, "A contribution requires a selector and modules or extra slots. Keep base "
+                                   "settings on explicit profiles");
+    } else {
+        if (result.asset.empty() || result.groups.empty() || result.modules.empty())
+            reader.error_at(start, "A profile requires asset, groups and modules");
+        if (!result.extraSlots.empty() || std::any_of(result.groups.begin(), result.groups.end(),
+                                                      [](const auto& g) { return g.formula.has_value(); }))
+            reader.error_at(start, "Use a selector for calculated or extra slots");
+    }
     if (!result.capacityProvider.empty() && (result.groups.size() != 1 || result.groups[0].initial))
         reader.error_at(start, "A capacity provider requires one empty group");
     for (const auto& m : result.modules)
@@ -229,7 +270,7 @@ std::string explain(const Decision& decision) {
 void check_initial(const BuildingProfile& item, const Catalog& catalog) {
     SlotProfile slots;
     for (const auto& g : item.groups)
-        if (!slots.define(prefix(g.category), g.category, {g.capacity}))
+        if (!slots.define(prefix(g.category), g.category, {g.capacity, g.shared, {}, {}}))
             reject(g.location, "invalid category " + g.category);
     Inventory inventory;
     for (const auto& g : item.groups) {
@@ -243,7 +284,182 @@ void check_initial(const BuildingProfile& item, const Catalog& catalog) {
         }
     }
 }
+void contribute(BuildingProfile& base, const BuildingProfile& part, BuildingFacts& facts,
+                const Catalog& catalog, const std::string& owner, const ProfileRestrictions& plugin) {
+    auto group = [&](const std::string& id) {
+        return std::find_if(base.groups.begin(), base.groups.end(),
+                            [&](const auto& g) { return g.category == id; });
+    };
+    if (plugin.locked)
+        throw std::invalid_argument("asset has a plugin profile that owns the layout");
+    if (!base.capacityProvider.empty())
+        throw std::invalid_argument("site capacity provider owns the layout");
+    for (auto g : part.groups) {
+        if (plugin.categories.contains(g.category))
+            throw std::invalid_argument("category " + g.category + " belongs to a plugin profile");
+        if (g.formula) {
+            g.capacity = g.formula->evaluate(facts);
+            if (!g.capacity)
+                throw std::invalid_argument("no design value for " + g.formula->basedOn);
+        }
+        if (g.initial && g.initial->count > g.capacity)
+            throw std::invalid_argument("initial modules exceed calculated capacity");
+        auto old = group(g.category);
+        if (old != base.groups.end()) {
+            if (old->capacity != g.capacity || old->shared != g.shared || old->label != g.label ||
+                old->extensions != g.extensions || old->initial || g.initial)
+                throw std::invalid_argument("conflicting category " + g.category + " in " + old->location);
+            continue;
+        }
+        base.groups.push_back(std::move(g));
+    }
+    for (const auto& [id, count] : part.extraSlots) {
+        const auto g = group(id);
+        if (g == base.groups.end() || (!g->extensions.contains(owner) && prefix(id) != owner) ||
+            count > 128 - g->capacity)
+            throw std::invalid_argument("cannot extend " + id);
+        g->capacity += count;
+    }
+    for (const auto& m : part.modules) {
+        if (plugin.equipment.contains(m.equipment))
+            throw std::invalid_argument("module " + m.equipment + " belongs to a plugin profile");
+        const auto* def = catalog.find(m.equipment);
+        if (!def)
+            throw std::invalid_argument("missing module " + m.equipment);
+        const auto g = group(def->category);
+        if (g == base.groups.end() || def->slots > g->capacity ||
+            (!g->shared && prefix(m.equipment) != prefix(g->category)))
+            throw std::invalid_argument("missing, private or small category " + def->category);
+        for (const auto& effect : def->rules.effects) {
+            if (effect.property != "mbf:module_slots")
+                continue;
+            const auto target = group(effect.filter.category);
+            if (target == base.groups.end() ||
+                (!target->extensions.contains(owner) && prefix(target->category) != owner))
+                throw std::invalid_argument("missing or private expansion target " + effect.filter.category);
+        }
+        const auto earlier =
+            std::find_if(base.modules.begin(), base.modules.end(),
+                         [&](const auto& existing) { return existing.equipment == m.equipment; });
+        if (earlier != base.modules.end())
+            throw std::invalid_argument("duplicate module " + m.equipment + " from " + earlier->location);
+        base.modules.push_back(m);
+    }
+    if (base.groups.size() + plugin.categories.size() > 32 ||
+        base.modules.size() + plugin.equipment.size() > 128)
+        throw std::invalid_argument("combined profile exceeds limits");
+    if (base.asset.empty()) {
+        base.asset = facts.asset;
+        base.location = part.location;
+    }
+}
+
+// A module or an expansion can require a category without naming it in the selector.
+void wait_for_groups(const BuildingProfile& part, const Catalog& catalog, const Names& possible,
+                     const Names& present, Names& waiting) {
+    auto require = [&](const std::string& id) {
+        if (possible.contains(id) && !present.contains(id) &&
+            std::none_of(part.groups.begin(), part.groups.end(),
+                         [&](const auto& g) { return g.category == id; }))
+            waiting.insert(id);
+    };
+    for (const auto& entry : part.extraSlots)
+        require(entry.first);
+    for (const auto& module : part.modules) {
+        if (const auto* def = catalog.find(module.equipment)) {
+            require(def->category);
+            for (const auto& effect : def->rules.effects)
+                if (effect.property == "mbf:module_slots")
+                    require(effect.filter.category);
+        }
+    }
+}
 } // namespace
+
+std::vector<std::string> resolve_contributions(BuildingProfile& base, BuildingFacts& facts,
+                                               std::span<const ProfileContribution> contributions,
+                                               const Catalog& catalog, const NamedSelectors& selectors,
+                                               const ProfileRestrictions& plugin) {
+    std::vector<std::string> messages;
+    auto& present = facts.values["hasCategory"];
+    present.insert(plugin.categories.begin(), plugin.categories.end());
+    for (const auto& group : base.groups)
+        present.insert(group.category);
+    const auto fixedGroups = std::ssize(base.groups);
+    const auto fixedModules = std::ssize(base.modules);
+    struct Pending {
+        const ProfileContribution* contribution;
+        Names waiting;
+    };
+    std::vector<Pending> pending;
+    for (const auto& entry : contributions)
+        if (entry.part && entry.part->target())
+            pending.push_back({&entry, {}});
+    const auto report = [&](const ProfileContribution& entry, const std::string& reason) {
+        messages.push_back(entry.part->location + ": " + facts.asset +
+                           ": skipped contribution: " + entry.owner + ": " + reason);
+    };
+    while (!pending.empty()) {
+        // Only a successful merge creates a fact. Keep exclusions undecided until
+        // every remaining source of the excluded category has been considered.
+        Names possible;
+        for (const auto& item : pending)
+            for (const auto& group : item.contribution->part->groups)
+                possible.insert(group.category);
+        const auto resolved = [&](Pending& item) {
+            const auto& entry = *item.contribution;
+            const auto& part = *entry.part;
+            if (!item.waiting.empty() &&
+                std::all_of(item.waiting.begin(), item.waiting.end(),
+                            [&](const auto& id) { return possible.contains(id) && !present.contains(id); }))
+                return false;
+            try {
+                auto match = match_pending(*part.target(), facts, selectors, possible);
+                if (match.matched)
+                    wait_for_groups(part, catalog, possible, present, match.waiting);
+                if (!match.waiting.empty()) {
+                    item.waiting = std::move(match.waiting);
+                    return false;
+                }
+                if (match.matched) {
+                    auto candidate = base;
+                    contribute(candidate, part, facts, catalog, entry.owner, plugin);
+                    base = std::move(candidate);
+                    for (const auto& group : part.groups)
+                        present.insert(group.category);
+                }
+            } catch (const std::exception& e) {
+                report(entry, e.what());
+            }
+            return true;
+        };
+        std::vector<Pending> waiting;
+        for (auto& item : pending)
+            if (!resolved(item))
+                waiting.push_back(std::move(item));
+        if (waiting.size() == pending.size()) {
+            // Every remaining condition needs a category from another pending
+            // contribution. Reject the cycle and its dependents, including exclusions.
+            for (const auto& item : waiting) {
+                std::string reason = "circular category dependency";
+                for (const auto& group : item.contribution->part->groups)
+                    reason += " " + group.category;
+                reason += " waits for";
+                for (const auto& id : item.waiting)
+                    reason += " " + id;
+                report(*item.contribution, reason);
+            }
+            break;
+        }
+        pending.swap(waiting);
+    }
+    // Preserve explicit layouts. Give automatic additions stable positions.
+    std::sort(base.groups.begin() + fixedGroups, base.groups.end(),
+              [](const auto& a, const auto& b) { return a.category < b.category; });
+    std::sort(base.modules.begin() + fixedModules, base.modules.end(),
+              [](const auto& a, const auto& b) { return a.equipment < b.equipment; });
+    return messages;
+}
 
 std::vector<BuildingProfile> read_profiles(std::string_view file, std::string_view utf8) {
     Reader reader(file, utf8);
@@ -251,6 +467,7 @@ std::vector<BuildingProfile> read_profiles(std::string_view file, std::string_vi
     const auto start = reader.position();
     std::vector<BuildingProfile> result;
     Names assets;
+    NamedSelectors selectors;
     bool version = false;
     reader.object([&](const std::string& field, std::size_t key) {
         if (field == "$schema") {
@@ -259,11 +476,17 @@ std::vector<BuildingProfile> read_profiles(std::string_view file, std::string_vi
             if (reader.count() != 1)
                 reader.error_at(key, "Unsupported profile version");
             version = true;
+        } else if (field == "selectors") {
+            reader.object([&](const std::string& id, std::size_t pos) {
+                if (identifier(id.c_str()) != id)
+                    reader.error_at(pos, "Invalid selector ID");
+                selectors.emplace(id, read_selector(reader));
+            });
         } else if (field == "profiles") {
             reader.array([&] {
                 const auto at = reader.position();
                 result.push_back(profile(reader));
-                if (!assets.insert(result.back().asset).second)
+                if (!result.back().selector && !assets.insert(result.back().asset).second)
                     reader.error_at(at, "Duplicate asset");
             });
         } else
@@ -272,12 +495,15 @@ std::vector<BuildingProfile> read_profiles(std::string_view file, std::string_vi
     reader.end();
     if (!version || result.empty())
         reader.error_at(start, "Supply version 1 and at least one building profile");
+    result.front().selectors = std::move(selectors);
     return result;
 }
 
 void check_assets(const std::vector<BuildingProfile>& profiles) {
     std::map<std::string_view, const BuildingProfile*> assets;
     for (const auto& item : profiles) {
+        if (item.selector)
+            continue;
         const auto [first, added] = assets.emplace(item.asset, &item);
         if (!added)
             reject(item.location, "duplicate asset " + item.asset + " in " + first->second->location);
@@ -289,10 +515,18 @@ std::vector<std::string> check_profiles(const std::vector<BuildingProfile>& prof
                                         const Names& external) {
     std::vector<std::string> warnings;
     for (const auto& item : profiles) {
+        for (const auto& [id, selector] : item.selectors)
+            if (prefix(id) != owner)
+                reject(item.location, "selector belongs to another namespace " + id);
+        for (const auto& [category, extra] : item.extraSlots)
+            if (prefix(category) != owner && !required.contains(prefix(category)))
+                reject(item.location, "missing slot dependency " + category);
         std::map<std::string_view, const ProfileGroup*> groups;
         Names namespaces, modules;
         for (const auto& g : item.groups) {
             const auto space = prefix(g.category);
+            if (item.selector && space != owner)
+                reject(g.location, "only the owner can contribute a category");
             if (space != owner && !required.contains(space))
                 reject(g.location, "category " + g.category + " needs a required dependency");
             groups.emplace(g.category, &g);
@@ -308,19 +542,25 @@ std::vector<std::string> check_profiles(const std::vector<BuildingProfile>& prof
                 warnings.push_back(m.location + ": unverified equipment from a plugin: " + m.equipment);
                 continue;
             }
+            const auto& displayName = definition->rules.display_name;
+            if (!displayName.empty() && !printable(displayName, 35))
+                reject(m.location,
+                       "the name of " + m.equipment + " must have at most 35 bytes of printable ASCII text");
             const auto group = groups.find(definition->category);
-            if (group == groups.end())
+            if (group == groups.end()) {
+                const auto categoryOwner = prefix(definition->category);
+                if (item.selector && space == owner &&
+                    (categoryOwner == owner || required.contains(categoryOwner)))
+                    continue;
                 reject(m.location, "no group has the category " + definition->category);
-            if (space != prefix(definition->category))
+            }
+            if (space != prefix(definition->category) &&
+                !(group->second->shared && (space == owner || required.contains(space))))
                 reject(m.location, "equipment and category namespaces differ: " + m.equipment);
             if (!item.capacityProvider.empty() && definition->slots != 1)
                 reject(m.location, "A capacity provider requires one slot per module");
             if (definition->slots > group->second->capacity)
                 reject(m.location, m.equipment + " does not fit in its group");
-            const auto& name = definition->rules.display_name;
-            if (!name.empty() && !printable(name, 35))
-                reject(m.location,
-                       "the name of " + m.equipment + " must have at most 35 bytes of printable ASCII text");
         }
         // Plugin equipment has no category here. The check occurs when the plugin has registered.
         for (const auto& m : item.modules) {

@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -16,9 +17,10 @@ struct Identity {
     char asset[128];
     float x, z;
     const unsigned char* definition;
+    std::uint32_t type;
 };
 // Plain data only. A bad game pointer gives false.
-inline bool identify(const void* building, Identity& out) noexcept {
+inline bool identify(const void* building, Identity& out, bool readType = false) noexcept {
     __try {
         if (!building)
             return false;
@@ -27,6 +29,8 @@ inline bool identify(const void* building, Identity& out) noexcept {
         if (!out.definition)
             return false;
         std::memcpy(out.asset, out.definition, sizeof(out.asset));
+        if (readType)
+            std::memcpy(&out.type, out.definition + 0x368, sizeof(out.type));
         // The translation of the placement matrix.
         std::memcpy(&out.x, bytes + positionOffset + 48, sizeof(float));
         std::memcpy(&out.z, bytes + positionOffset + 56, sizeof(float));

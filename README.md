@@ -1,93 +1,134 @@
-# Modular Building Framework
+# Module Framework
 
-Select **Module Library** in the left sidebar to [inspect modules before construction](docs/building-modules.md#module-library).
-Browse all modules by category. Select a module to see its effects, costs and compatible buildings.
-You can [add PNG icons](docs/building-modules.md#png-icons) to a Workshop item for modules and connections.
+Module Framework lets mods add equipment and network connections
+to individual buildings in *Workers & Resources: Soviet Republic*. Two coal
+processing plants can use the same building model and have different drives.
 
-Enable Vanilla UI Extender 1.21 or later for the Library. The **Modules** section in a building requires version 1.7 or later.
-Leave `ModulesProbe=1` for both controls. The equipment service and inventory hooks can run without the UI plugin.
+A mod supplies the equipment and the rules for its use. The framework checks which modules
+fit, manages installation orders and saves the equipment in each building.
+Define modules in JSONC files (JSON with comments) or use the C API for a
+custom simulation. Heating Rework is optional.
 
-This private project provides the foundation for reusable building equipment in Workers & Resources: Soviet Republic. Each mod owns its equipment and simulation rules. The framework will manage common functions such as installation, construction and storage of equipment state.
+**Development build.** See the [implementation status](docs/module-implementation-plan.md) and [game test checklist](docs/release-0.6.1.md). There is no Workshop release. Use a disposable
+republic for game tests. **Use folder saves.** ZIP saves omit the module data.
 
-## Private prototype
+## Tools for mod authors
 
-Run `./scripts/verify.ps1` from the repository root in PowerShell. See [Build instructions](BUILDING.md), [Framework design](docs/design.md) and [Progress](docs/progress.md).
+- Combine [independent contributions](examples/extensions) in one building profile.
+- Check [slot extensions and permissions](examples/expansion) for one design with `mbf_validate --design`.
+- Register a [property or behaviour](docs/providers.md) once. A JSONC package can use the behaviour and supply its parameters.
+- Check the [built-in property list](docs/builtin-properties.md) before using an effect. Check the supported buildings, filters and settings for each effect.
+- Follow the [implementation plan](docs/module-implementation-plan.md) for the remaining checks.
 
-The framework works without Heating Rework. The core checks slot capacity and stores equipment definitions for the current process. The offline inventory tests install equipment in memory. See [the package validator](docs/packages.md), [equipment definitions](docs/definitions.md), [construction](docs/construction.md) and [machinery condition](docs/wear.md) for private test procedures. The [module grid](docs/building-modules.md) stores `ModularFramework.inventory` and `ModularFramework.snapshot` in each save folder. Keep the two files with the native files. The native format stays the same.
+## What you can do
 
-**Use folder saves.** ZIP archives omit module data. If the ZIP warning appears,
-select **Save As**, turn off ZIP compression and use a new folder. Turn off ZIP
-compression for autosaves too. Keep the last good folder until you check the new save.
+- **Plan a building.** Open the [Module Library](docs/building-modules.md#module-library)
+  in the left sidebar. Compare costs, effects and compatible buildings before construction.
+- **Change equipment.** Open **Modules** in a completed building. Install, replace
+  or remove modules. The framework checks free slots, limits and dependencies.
+  If a mod is missing, the framework keeps its [inactive modules](docs/building-modules.md#missing-modules) in the save.
+- **Set costs and effects.** Specify [work and materials](docs/construction.md),
+  [repair costs](docs/wear.md#repair-costs) and [removal waste](docs/native-waste.md#configure-module-removal).
+  Change production and electricity use on [supported building types](docs/effects.md#native-application).
+- **Add connections.** Define [connection points](docs/connection-types.md)
+  for power, heating, steam, water, sewage, dry bulk, conveyors and fluids.
+  You can [supply PNG icons](docs/building-modules.md#png-icons) for modules and connections.
+- **Connect a plugin.** Supply [slot limits and costs for each site](docs/profiles.md#slots-for-each-building),
+  manage inventories, subscribe to [inventory events](docs/inventory-events.md)
+  or receive [save notifications](docs/save-events.md).
 
-Version 0.5.2 supports [UTF-8 save notifications](docs/save-events.md).
-Use ASCII folder names if a dependent mod still uses version 1 of that service.
+## Examples
 
-**Before you update**, back up the complete save folder. Version 0.5.2 can read matching files from 0.4.1, 0.5.0 and 0.5.1. Use **Save As** for the first new save. Versions before 0.5.1 cannot read the current save marker. If `ModularFramework.saving` or a framework temporary file remains after you close the game, restore a complete backup. If both files are absent, [check for a backup before you confirm first use](docs/save-compatibility.md).
+| Guide | What you will do |
+| --- | --- |
+| [Add modules to a coal processing plant](docs/examples/factory-package.md) | Give a plant four slots, install a drive by default and find a slot error. |
+| [Replace the main drive](docs/examples/replace-a-drive.md) | Remove a controller that needs the old drive. Check the replacement cost. |
+| [Add a water connection](docs/examples/water-connections.md) | Let the player choose an inlet or an outlet at the same spot. |
+| [Use the inventory API from C++](docs/examples/plugin-inventory.md) | Register a fan, install it and read its serial number. |
 
-### Test a private build
+### Require a drive
 
-1. Install TesmioLoader separately. Use the reviewed API 4 loader. This prototype has no Workshop item.
-2. With the game closed, copy `ModularFramework.dll` and `ModularFramework.ini` from the full Release build to `tesmioloader\plugins`. Keep your existing INI file when you update the DLL.
-3. Restart the launcher and game. Check `tesmioloader.log` for the expected plugin path and `ModularFramework  published mbf.framework v2`. First test without dependent plugins.
-4. Close the game. Add a dependent plugin. Restart the game and check the registration result in the log. Use a disposable republic.
-5. To disable the service, set `Enabled=0` under `[ModularFramework]` in the plugin INI file and restart the game. The loader can report that initialization failed. Required consumers must stay inactive. Restore `Enabled=1` and restart to enable the service.
+In [equipment.jsonc](examples/package/equipment.jsonc), this field on `sample:control`
+requires a **Main drive** before the player can install **Drive control**.
 
-To use an earlier DLL, [build and verify the Release version](BUILDING.md#commands) from the required source revision. Close the game and replace only the DLL. Keep the installed INI file.
+```jsonc
+"installation": [
+  {"equipment": "sample:drive", "min": 1, "message": "Install a drive."}
+]
+```
 
-To remove the prototype, close the game and remove its DLL. Keep the INI file for later use.
+### Explain a site requirement
 
-Module authors can [set removal waste](docs/native-waste.md#configure-module-removal)
-in `[ModuleRemovalWaste]`. Specify tonnes per component for each module ID.
-With waste management on, a module without a recipe adds 0.100 t of other
-waste to the local bin by default. With waste management off, removal
-needs no bin and produces no waste.
+In a [building profile](docs/profiles.md#custom-requirements), add text under
+**Requirements** in the Module Library and installer. The text explains a rule.
+Use an equipment condition or a plugin to enforce the rule.
 
-The [waste diagnostic](docs/native-waste.md#run-the-diagnostic) is off by default.
-Use it only in a disposable republic. It records game deposits in the loader log.
+```jsonc
+"requirements": ["Use a large bay.", "Keep the inlet clear."]
+```
+
+### Set an installation cost
+
+In [buildings.jsonc](examples/package/buildings.jsonc), this field on `sample:drive`
+sets the cost of one new drive. It requires four workdays, 1.5 t of steel
+and 0.2 t of mechanical components.
+
+```jsonc
+"bill": {"workdays": 4, "materials": {"steel": 1.5, "mcomponents": 0.2}}
+```
+
+## Try the examples offline
+
+[Prepare the build tools](BUILDING.md#prepare-the-workstation-once).
+Run these commands in PowerShell from the repository root. You do not need
+the game, the loader or a mod DLL.
+
+```powershell
+./scripts/verify.ps1
+./build/Debug/mbf_validate.exe examples/package/manifest.jsonc
+./build/Debug/mbf_validate.exe --building examples/buildings/mbf_water/mbf.building.jsonc
+```
+
+The [validator](docs/packages.md) checks three equipment definitions and one
+building profile in the first example. It finds three connection spots and
+three slots in the second. It does not install files or check resource flow.
+
+## Test a private build
+
+Use the [four test packages and test cases](docs/field-tests.md) to compare buildings in a disposable republic.
+Follow the [installation and update guide](docs/private-build.md).
+Use TesmioLoader API 4 and Vanilla UI Extender 1.21 or later for both windows.
+The framework finds [JSONC packages](docs/package-scan.md) at startup and checks the game functions that their effects need.
+Restart the game after package changes. Use the [settings](config/ModularFramework.ini) to change construction, costs, wear or removal waste, or to exclude a package.
+
+The loader shows **Module Framework**. The DLL, INI file and save files keep the `ModularFramework` name.
+The public API still uses `mbf` and `MBF_`.
+
+Turn off ZIP compression for manual saves and autosaves. Back up the entire
+save folder before an update. See [save compatibility and recovery](docs/save-compatibility.md)
+before you test a new development build. Earlier development inventories are unsupported.
+
+[Developer diagnostics](BUILDING.md#developer-diagnostics) require the Debug DLL.
+Release ignores the construction and waste trace settings and the test production modules.
+Keep the Debug DLL and `ProductionTest=1` for saves that contain those modules.
 
 ## Use the public interface
 
-Point `MODULAR_FRAMEWORK_ROOT` at a local framework checkout. Include [the CMake entry point](cmake/ModularFrameworkApi.cmake) in the consumer project.
-
-```cmake
-include("${MODULAR_FRAMEWORK_ROOT}/cmake/ModularFrameworkApi.cmake")
-if(NOT MBF_API_VERSION EQUAL 2)
-    message(FATAL_ERROR "Expected framework API 2 in ${MODULAR_FRAMEWORK_ROOT}")
-endif()
-target_link_libraries(my_consumer PRIVATE ModularFramework::Api)
-```
-
-Include [mbf/api.h](include/mbf/api.h). The target provides headers only. Keep the framework implementation private.
-
-See [module effects](docs/effects.md) for the optional effects v1 interface, data examples and production checks.
-
-The initial service name is `mbf.framework`. The table starts with its size in bytes and the API version. A consumer must call `mbfApiCompatible` before using the table. The caller must receive a null pointer or a pointer to a readable size field. Check the size of each future extension before use.
-
-The provider publishes during `TsmPluginInit`. Consumers query and register on the loader thread during `TsmPluginStart`. Do not assume that all other consumers have registered. The provider has no final registration callback in this prototype.
+Module Framework publishes `mbf.framework` version 2 through the [public C API](include/mbf/api.h).
+After the [startup checks](docs/examples/plugin-inventory.md#register-the-fan-once),
+register a fan that uses one motor slot.
 
 ```cpp
-// Use a checked host with a valid consume function.
-const auto* api = static_cast<const MbfApi*>(host->consume(MBF_SERVICE_NAME, MBF_API_VERSION));
-if (!mbfApiCompatible(api) || !api->registerEquipment || !api->findEquipment) {
-    return 1;
-}
-const MbfEquipment part{sizeof(MbfEquipment), "sample:lamp", "shared:fixture", 1};
-return api->registerEquipment(&part) == MBF_OK ? 0 : 1;
+const MbfEquipment fan{sizeof(MbfEquipment), "vent:fan", "vent:motor", 1};
+const auto status = api->registerEquipment(&fan);
 ```
 
-Use the format `namespace:name` for both identifiers. Use up to 127 bytes per identifier. Use lowercase ASCII letters, digits, dot, underscore and hyphen in each part. Set a positive slot count. The provider copies the strings. A lookup returns a read-only pointer valid for the process lifetime, or null if no result is available. Do not free the pointer.
+### Equipment inventories
 
-Registration returns `MBF_OK`, `MBF_INVALID`, `MBF_DUPLICATE` or `MBF_ERROR`. A duplicate leaves the stored definition intact. A successful registration has no rollback. Check required dependencies before registration. The API version, release version, definition format and save format have separate compatibility rules.
+After `MBF_OK`, a plugin can [create an inventory](docs/examples/plugin-inventory.md#install-the-fan-and-read-the-result)
+and preview a change. Apply the preview once. The inventory changes immediately.
+Use the [building grid](docs/building-modules.md#consumer-interface) for player
+controls and construction orders.
 
-## Equipment inventories
-
-The current private build publishes service version 2. Use a matching consumer. Version 1 of the inventory table has its own size and version. Check `mbfInventoryCompatible(api->inventory)` after you check the main table. Leave the feature inactive if a required callback is absent.
-
-1. Complete registration on the loader thread. Serialize inventory requests on one thread. Use a nonzero session and building pair for each inventory. Keep handles, revisions and tickets in memory only.
-2. Call `create` once with an array of slot groups and the allowed equipment IDs. Use the exact size of `MbfSlotGroup` for each element. The framework copies the selected definitions. A category accepts equipment from its own namespace in this first adapter.
-3. Set `structSize` on all records. Read `state` and use the returned revision for every `item` call. Discard the whole read on a stale revision. Each returned item contains its own strings.
-4. Call `preview` with that revision. Use zero for the serial to install equipment. To replace equipment, supply the existing serial and the new ID. To remove it, supply the existing serial and a null ID.
-5. Apply only the latest successful ticket for the same handle. A new valid preview request supersedes the previous ticket even when the equipment check fails. The provider checks the panel again on submission. The current offline operation completes immediately. The separate [staged construction model](docs/construction.md) is available in the offline core only. Resource transfers and native construction are pending.
-6. Call `close` before the building or session ends. Closing invalidates every outstanding ticket. Close all bindings before provider shutdown.
-
-The inventory calls return the registration status codes above plus `MBF_STALE`, `MBF_NOT_FOUND`, `MBF_NO_SPACE` and `MBF_DENIED`. Inspect the status before you use an output. A failed call leaves output storage unchanged. See [the C++ tests](tests/inventory_service.cpp) for complete call sequences.
+See the [framework design](docs/design.md) for requirements and the
+[development log](docs/progress.md) for test results and open work.

@@ -16,6 +16,8 @@ Set `version` to 1 and supply a nonempty `equipment` array. The optional `$schem
 | `effects` | Optional nonempty array. An effect on `mbf:production_rate` needs the field `electricity`. See [module effects](effects.md). |
 | `wear` | Optional object. It adds a part of the installation cost to a native repair bill. `input` is required: `machine` (machine replacement) or `building` (reconstruction). `repairShare` is optional, from 0 to 1, default 0.25. An older framework rejects a file with this field. See [repair costs](wear.md#repair-costs). |
 | `name` | Optional display name. |
+| `removalWaste` | Optional object. Give the mass in tonnes for each [waste type](native-waste.md#configure-module-removal) for one module. |
+| `subgroup` | Optional heading in a Module Library category. Players can search for this text. It has no effect on slot compatibility. |
 | `limit` | Optional maximum number of units in one building. |
 | `exclusiveGroup` | Optional group ID. Equipment in the same group cannot operate as separate installations in one inventory. |
 | `excludes` | Optional list of distinct incompatible equipment IDs. |

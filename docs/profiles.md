@@ -1,8 +1,10 @@
 # Building profiles
 
+Use [selector contributions](selectors.md) to add modules across several designs or share one building with other packages. The explicit profile rules below describe the base layout.
+
 A building profile tells which modules a building offers and how many slots it has. You write it in a JSONC file. You do not need a DLL.
 
-The game loads the files of a package if the [package scan](package-scan.md) is on. The scan is off by default.
+The framework finds package files during the automatic [package scan](package-scan.md) at startup.
 
 Use [the example package](../examples/package/buildings.jsonc) and [the profile schema](../schema/profiles.schema.json) together. The equipment comes from [equipment files](definitions.md). A [manifest](packages.md) names both types of file in `definitions` and `buildings`.
 
@@ -61,10 +63,39 @@ The file format is the same as for [equipment files](definitions.md#file-format)
 | `equipment` | Required in a module. Give the equipment ID. |
 | `details` | Required in a module. Use 1 to 59 bytes of printable ASCII. |
 | `effects` | Optional. Give one or two texts of 1 to 28 bytes. These texts do not change the game values. Equipment files give the effects. |
+| `requirements` | Optional. Give 1 to 8 [lines of text](#custom-requirements). Use 1 to 160 printable ASCII characters per line. Each line must contain a character other than a space. |
 | `bill` | Optional. Give `workdays` and, optionally, `materials` in tonnes. Each number is more than 0 and at most 1,000,000. |
 | `replacements` | Optional nonempty array in a module. Each entry gives the old module in `equipment` and a `bill` for the replacement of the old module with this module. Both fields are required. |
 
 A bill has at most nine materials. The offices deliver `steel`, `bricks`, `boards`, `prefabpanels`, `concrete`, `gravel`, `asphalt`, `mcomponents` and `ecomponents`. Other names, also of mods, are possible. See [other materials](construction.md#other-materials). `mbf_validate` gives a warning for a name that the framework does not know.
+
+## Custom requirements
+
+Module Framework can show site and operating limits under
+**Requirements**. Add `requirements` to an entry in `modules` in the building
+profile. For example, a turbine can have these limits.
+
+```jsonc
+{
+    "equipment": "sample:turbine",
+    "details": "For a large flow and a low drop.",
+    "requirements": [
+        "Use a large turbine bay on a river barrage.",
+        "Operating drop 4-18 m. Minimum flow 20 m3/s per unit."
+    ]
+}
+```
+
+The installer shows the lines for the selected building when you install or
+replace a module. It keeps the slot and dependency messages. The Module
+Library shows each different line once. If the lines differ by building,
+the heading shows **varies by building**. Long lines wrap in both windows.
+
+The text has no effect on installation, cost or operation. Use
+[installation and operation conditions](definitions.md) or the
+[site service](#slots-for-each-building) to enforce the rules.
+Profiles without this field still work. Earlier framework versions reject
+profiles with the field. Restart the game after you change a profile.
 
 ## Slots for each building
 
@@ -100,11 +131,11 @@ The old module must be a different module of the profile with the same category.
 ## Rules between files
 
 - Each module and each initial item must be in an equipment file of your package or of a required package.
-- The category of each module must be a group of the profile. The category and the equipment must have the same namespace. This namespace is your package or a required package.
+- The category of each module must be a group of the profile. A private category and its equipment must have the same namespace. This namespace is your package or a required package.
 - One unit of each module must fit in its group.
 - The equipment `name`, if you give one, must have at most 35 bytes of printable ASCII.
 - Each initial item must be in `modules`. Its category must be the category of the group. The validator installs the initial items in group order. It applies `limit`, `exclusiveGroup`, `excludes` and `installation`. A building has no properties at the start. Thus a property condition fails.
-- Each asset can have one profile only, in all packages that you check.
+- Each asset can have one explicit base profile. Several packages can add selector contributions.
 
 ## Plugin equipment
 

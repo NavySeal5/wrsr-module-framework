@@ -18,7 +18,8 @@ void check(bool valid) {
 }
 
 template <size_t N>
-std::array<uint64_t, N> times(const fs::path& dir, const std::array<const wchar_t*, N>& names) {
+std::array<uint64_t, N> times(const fs::path& dir, const std::array<const wchar_t*, N>& names,
+                              bool beforeOverwrite = false) {
     std::array<uint64_t, N> result{};
     for (size_t i = 0; i < N; ++i) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
@@ -33,7 +34,7 @@ std::array<uint64_t, N> times(const fs::path& dir, const std::array<const wchar_
         if constexpr (N == originalFiles.size()) {
             if (!data.nFileSizeHigh && !data.nFileSizeLow)
                 continue;
-        } else
+        } else if (!beforeOverwrite)
             check(data.nFileSizeHigh || data.nFileSizeLow);
         result[i] = std::bit_cast<uint64_t>(data.ftLastWriteTime);
         check(result[i] != 0);
@@ -90,8 +91,8 @@ std::string directory_key(const fs::path& dir) {
 SlotTimes stamps(const fs::path& dir) {
     return times(dir, originalFiles);
 }
-AdditionalTimes additional_times(const fs::path& dir) {
-    return times(dir, additionalFiles);
+AdditionalTimes additional_times(const fs::path& dir, bool beforeOverwrite) {
+    return times(dir, additionalFiles, beforeOverwrite);
 }
 
 Snapshot fingerprint(const fs::path& dir) {

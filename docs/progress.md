@@ -1,5 +1,20 @@
 # Development log
 
+## Module inventory recovery after the private candidate
+
+The notice identifies Module Framework, the save and the cause. Players can
+initialize missing data or reset rejected files after confirmation. The next
+folder save writes the defaults. No inventory format change is necessary.
+
+- `cmake --build --preset Release --target ModularFramework mbf_native_grid_test` passed.
+- `ctest --preset Release -R '^mbf_native_grid_test$' --output-on-failure` passed (1/1).
+  The fixture checked dismissal, cancellation, stale confirmations, changed
+  files, first use after a native save, overwrite and reload.
+- Installed the DLL with the game closed. The installed SHA-256 matched
+  `CBFCC4C45A41930667C826FC94783C13E7280007040DF8F2B089ED17BCBD717B`.
+- Check both dialogs and reload a disposable folder in the game. The full
+  suite and SDK checks remain pending. Rebuild the candidate before release.
+
 ## Private 0.6.1 release candidate, 31 December 2026
 
 Use commit `9770be1c337e166ba72740d3c48f745183128868` for this candidate. This record follows the build. The inventory format stays at version 1.

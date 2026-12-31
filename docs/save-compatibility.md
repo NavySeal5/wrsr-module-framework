@@ -49,8 +49,8 @@ you correct the problem.
 The framework shows notices near the top of the game screen. You can keep
 the Modules panel closed. Check `tesmioloader.log` for technical details.
 
-- **Red.** Keep the original save. The notice stays until the condition
-  changes or you leave the republic. A successful folder save clears a
+- **Red.** Keep the original save. Select **Dismiss** if available to hide
+  the notice. This leaves modules inactive. A successful folder save clears a
   previous save failure. It does not repair the earlier save.
 - **Amber.** Read the instructions, then select **Acknowledge**. This
   closes one warning. It does not change module data or start repairs.
@@ -103,14 +103,20 @@ all native files and all consumer files together.
 - A new game on blank terrain or a map starts with default modules.
 - A player save with neither framework file can be an old unmodified
   republic or a damaged save. If you have used modules, restore a backup.
-  For a republic that has never used the framework, open **Modules** on a
-  supported building. Select **First use in this republic**, then **Confirm**.
-  This enables defaults for the entire republic. It writes no files until
-  you save. This step requires the building panel and a compatible UI plugin.
+  Select **Initialize inventory** in the notice or **First use in this
+  republic** in the Modules panel. Select **Confirm** to use defaults.
 - If only one of the two new files is present, the framework blocks the
   inventory. If a framework `.tmp` file or `ModularFramework.saving` remains
   after the game stops, the framework also blocks the inventory.
-  Do not remove a file to force a new inventory. Use a complete backup.
+  To discard rejected data, select **Reset module data**, then **Confirm**.
+  This option also applies to damaged, incompatible and mismatched files
+  if the framework can verify the folder. After **Dismiss**, select
+  **Review module data** in the Modules panel to open the notice again.
+- Both actions apply defaults to all buildings. Previous module choices,
+  wear and orders are lost. Confirmation changes only the active inventory.
+  The next folder save, including an autosave, can replace the old data.
+  Select **Cancel** to keep modules inactive. Restore a complete backup
+  if you need the previous inventory.
 - If the checks fail, the game can still save native data. Do not overwrite
   the last good save. Check the loader log. If a changed building definition
   caused the problem, restore the compatible definition and load again.

@@ -289,7 +289,7 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
             if (confirm) {
                 c.text(x, y + 26 * s, L"Use defaults for all buildings?");
                 c.text(x, y + 52 * s, L"Previous modules, wear and orders will be unavailable.");
-                c.text(x, y + 78 * s, L"Use Save As in a new folder.");
+                c.text(x, y + 78 * s, L"The next folder save will write the new module data.");
                 if (c.button(x + 316 * s, y + 26 * s, 112, L"Confirm", 76)) {
                     state.confirmSession = 0;
                     initialize_unmarked(session);
@@ -311,9 +311,13 @@ void prepare(Canvas& c, Layout& layout, const GridPane& pane, float x, float& y)
             : model.reason == grid::Block::file        ? L"Inventory files damaged or unavailable."
                                                        : L"Inventory unavailable.";
         c.text(x, y, message, 0xff990000);
-        c.text(x, y + 26 * s,
-               model.reason == grid::Block::snapshot ? L"Load a matching save or start a new republic."
-                                                     : L"Check the loader log for details.");
+        if (const auto rejected = rejected_session()) {
+            if (c.button(x, y + 24 * s, 248, L"Review module data", 210))
+                show_recovery(rejected);
+        } else
+            c.text(x, y + 26 * s,
+                   model.reason == grid::Block::snapshot ? L"Load a matching save or start a new republic."
+                                                         : L"Check the loader log for details.");
         y += 54 * s;
         return;
     }

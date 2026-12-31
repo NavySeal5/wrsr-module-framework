@@ -35,10 +35,16 @@ Use a disposable republic for this candidate. Turn off ZIP for manual
 saves and autosaves. ZIP archives omit equipment. If a ZIP warning appears,
 use Save As with compression off. Restart and check the new folder.
 Back up the complete save folder before an update. Keep the inventory,
-snapshot and dependent mod files with the original game files. If data
-is missing, stop and restore the complete backup. Confirm first use only
-for a republic that never used the framework. Use ASCII folder names for
-mods that use version 1 of the save service.
+snapshot and dependent mod files with the original game files. Use ASCII
+folder names for mods that use version 1 of the save service.
+
+Start with default modules
+If both framework files are missing, select Initialize inventory.
+If the framework rejects module data, select Reset module data if available.
+Select Confirm to use defaults for all buildings. You lose previous module
+choices, wear and orders. The next folder save can overwrite the old data.
+This includes autosaves. Restore a complete backup to keep the old data.
+Dismiss leaves modules inactive. Open Modules to review the problem again.
 
 Reuse a save name
 With a working inventory, use Save As and select the old folder. Keep ZIP

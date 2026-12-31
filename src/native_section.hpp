@@ -106,6 +106,9 @@ uint64_t retry_session() noexcept;
 void request_inventory_retry(uint64_t session) noexcept;
 uint64_t unmarked_session() noexcept;
 void initialize_unmarked(uint64_t session) noexcept;
+uint64_t rejected_session() noexcept;
+void reset_rejected(uint64_t session) noexcept;
+void show_recovery(uint64_t session) noexcept;
 // True if the world initialization, load, save and release hooks are installed.
 bool inventory_ready();
 // Runs before each native world initialization. No lock of the framework is held.
@@ -158,7 +161,10 @@ enum class InventoryNotice {
     restored,
     count
 };
-void inventory_notice(InventoryNotice notice, size_t count = 0, size_t buildings = 0) noexcept;
+void inventory_notice(InventoryNotice notice, size_t count = 0, size_t buildings = 0,
+                      const char* cause = nullptr, uint64_t session = 0,
+                      const char* source = nullptr) noexcept;
+void inventory_slot(const char* name) noexcept;
 bool clear_inventory_notice(InventoryNotice notice) noexcept;
 bool inventory_notice_pending(InventoryNotice notice) noexcept;
 struct GridPane {

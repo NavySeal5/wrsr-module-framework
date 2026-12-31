@@ -163,7 +163,7 @@ std::optional<InventoryLoad> read_inventory(const fs::path& dir, const Snapshot&
     check_directory(dir);
     const bool marked = present(dir / marker);
     if (!present(dir / inventory)) {
-        check(!marked, "Missing inventory for a marked save");
+        check(!marked, "ModularFramework.inventory is missing.");
         return std::nullopt;
     }
     const auto bytes = read_file(dir / inventory);
@@ -172,7 +172,7 @@ std::optional<InventoryLoad> read_inventory(const fs::path& dir, const Snapshot&
     // The retired development format had no marker. Recognize it without loading it.
     if (!marked && record.payload.starts_with("INV1"))
         throw UnsupportedFormat{};
-    check(marked, "Missing save ID file");
+    check(marked, "ModularFramework.snapshot is missing.");
     const auto reference = decode(read_file(dir / marker));
     const auto& id = record.snapshot.generation;
     check(reference.owner == "mbf.snapshot" && reference.snapshot == record.snapshot && id.size() == 32 &&

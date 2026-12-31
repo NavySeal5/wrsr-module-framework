@@ -374,7 +374,7 @@ Byte* constructed(Byte* building) {
 void destroyed(Byte*) {
     ++destroyedCount;
 }
-bool incompleteWrite{}, skipFolder{}, zipSave{};
+bool incompleteWrite{}, skipFolder{}, zipSave{}, expectUnmarked{};
 fs::path slotPath;
 int loadCount{}, releaseCount{}, saveCount{};
 void saved(Byte* world) {
@@ -382,7 +382,7 @@ void saved(Byte* world) {
     world[0x14dee] = zipSave ? 1 : 0;
     if (slotPath.filename() != "terrain_reload") {
         if (fs::exists(slotPath))
-            CHECK(fs::exists(slotPath / "ModularFramework.saving"));
+            CHECK(fs::exists(slotPath / "ModularFramework.saving") == !expectUnmarked);
         else
             REQUIRE(fs::create_directory(slotPath));
         if (skipFolder)
@@ -1370,6 +1370,47 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(inventory_notice_pending(InventoryNotice::snapshot));
     frame(0, 0, false);
     CHECK(shown(L"Inventory does not match this save."));
+    const auto oldSession = rejected_session();
+    REQUIRE(oldSession);
+    loadCall();
+    reset_rejected(oldSession);
+    CHECK_FALSE(grid::usable());
+    const auto dialog = ImGui::CreateContext();
+    auto& dialogIO = ImGui::GetIO();
+    dialogIO.IniFilename = nullptr;
+    dialogIO.DisplaySize = {800, 600};
+    dialogIO.Fonts->AddFontDefaultVector();
+    dialogIO.Fonts->Build();
+    auto clickNotice = [](float x) {
+        ImGui::NewFrame();
+        REQUIRE(ui::draw_inventory_notices(GetTickCount64()));
+        ImGui::Render();
+        for (int y = 0; y < 600; ++y)
+            if (ui::acknowledge_inventory_notice(x, static_cast<float>(y) / 600.F))
+                return;
+        FAIL("Missing recovery button");
+    };
+    clickNotice(.7F); // Dismiss
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::snapshot));
+    CHECK_FALSE(grid::usable());
+    show_recovery(rejected_session());
+    clickNotice(.25F); // Ask
+    clickNotice(.25F); // Cancel
+    CHECK_FALSE(grid::usable());
+    clickNotice(.25F);
+    clickNotice(.7F);
+    REQUIRE(grid::usable());
+    CHECK(save::read_file(slotPath / "ModularFramework.inventory") == originalInventory);
+    saveCall(world);
+    REQUIRE(save::read_inventory(slotPath, save::fingerprint(slotPath)));
+    loadCall();
+    REQUIRE(grid::usable());
+    std::ofstream(slotPath / "ModularFramework.inventory") << "damaged";
+    loadCall();
+    REQUIRE(rejected_session());
+    std::ofstream(slotPath / "ModularFramework.inventory") << "changed";
+    reset_rejected(rejected_session());
+    CHECK_FALSE(grid::usable());
     CHECK_THROWS(grid::capture({}));
     std::ofstream(slotPath / "ModularFramework.inventory") << "invalid";
     loadCall();
@@ -1385,6 +1426,17 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(snapshot.status == MBF_SAVE_UNMARKED);
     CHECK(inventory_notice_pending(InventoryNotice::firstUse));
     REQUIRE(grid::view(site, 70)->blocked);
+    expectUnmarked = true;
+    saveCall(world);
+    expectUnmarked = false;
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::saveFailed));
+    CHECK_FALSE(save::has_inventory_files(slotPath));
+    clickNotice(.25F);
+    clickNotice(.7F);
+    REQUIRE(grid::usable());
+    CHECK_FALSE(save::has_inventory_files(slotPath));
+    ImGui::DestroyContext(dialog);
+    loadCall();
     const auto previous = unmarked_session();
     REQUIRE(previous);
     loadCall();

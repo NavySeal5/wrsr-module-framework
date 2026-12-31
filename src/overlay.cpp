@@ -15,6 +15,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <tesmio_api.h>
+#include <vector>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -58,12 +59,12 @@ constexpr Message message(Notice id) {
         return {"Building IDs are still unavailable",
                 "Open Modules and select Retry load. Keep the original save."};
     case Notice::firstUse:
-        return {
-            "No module inventory found",
-            "If this is the first use, confirm it in Modules. Otherwise restore the complete save folder."};
+        return {"No module inventory found",
+                "ModularFramework.inventory and ModularFramework.snapshot are missing. If you used modules "
+                "before, restore the complete save folder."};
     case Notice::saveFailed:
-        return {"Module save failed", "Keep the last good save. Check the loader log. Use Save As in a new "
-                                      "folder only if the inventory is available."};
+        return {"Module data was not saved", "Keep the last complete save. Check the folder permissions and "
+                                             "free space. Try Save As without ZIP."};
     case Notice::zip:
         return {"ZIP saves omit module data", "Turn off ZIP compression. Use Save As in a new folder."};
 
@@ -109,7 +110,7 @@ constexpr Message message(Notice id) {
         return {"Module save succeeded after a failure",
                 "The latest folder save contains module data. Keep the last good save."};
     case Notice::firstOK:
-        return {"Module inventory initialized", "Use Save As in a new folder. Keep the original save."};
+        return {"Module inventory initialized", "The next folder save will write the new module data."};
     case Notice::restored:
         return {"Previously inactive modules restored",
                 "The saved modules are available again. Check their slots in Modules."};
@@ -126,16 +127,26 @@ struct Entry {
     size_t count{}, buildings{};
     uint64_t since{};
     bool reported{};
+    uint64_t session{};
+    bool confirming{};
+    char slot[256]{}, cause[384]{};
 };
 // One entry per condition. A repeated error cannot exhaust the queue.
 std::mutex noticeLock;
 std::array<Entry, static_cast<size_t>(Notice::count)> entries{};
 std::atomic_size_t pending{};
+char currentSlot[256]{};
+enum class Choice { dismiss, ask, cancel, confirm };
 struct Action {
-    Notice id{};
-    float x0{}, y0{}, x1{}, y1{};
+    Notice id;
+    Choice choice;
+    float x0, y0, x1, y1;
 };
-Action action;
+std::vector<Action> actions;
+auto hit(float x, float y) {
+    return std::find_if(actions.begin(), actions.end(),
+                        [=](const Action& a) { return x >= a.x0 && x <= a.x1 && y >= a.y0 && y <= a.y1; });
+}
 auto entry_at(size_t index) {
     return entries.begin() + static_cast<std::ptrdiff_t>(index);
 }
@@ -144,18 +155,23 @@ auto find_notice(Notice id) {
                         [id](const Entry& entry) { return entry.id == id; });
 }
 void remove_entry(size_t index) {
-    if (action.id == entries[index].id)
-        action = {};
+    std::erase_if(actions, [&](const Action& a) { return a.id == entries[index].id; });
     const auto end = entry_at(pending.load());
     std::move(entry_at(index) + 1, end, entry_at(index));
     --pending;
 }
 } // namespace
-void inventory_notice(Notice id, size_t count, size_t buildings) noexcept {
+void inventory_slot(const char* name) noexcept {
+    std::lock_guard lock(noticeLock);
+    std::snprintf(currentSlot, sizeof(currentSlot), "%s", name);
+}
+void inventory_notice(Notice id, size_t count, size_t buildings, const char* cause, uint64_t session,
+                      const char* source) noexcept {
     std::lock_guard lock(noticeLock);
     if (id == Notice::none) {
         pending = 0;
-        action = {};
+        currentSlot[0] = 0;
+        actions.clear();
         return;
     }
     if (id >= Notice::count)
@@ -173,6 +189,9 @@ void inventory_notice(Notice id, size_t count, size_t buildings) noexcept {
         pos->count = count;
         pos->buildings = buildings;
     }
+    pos->session = session;
+    std::snprintf(pos->slot, sizeof(pos->slot), "%s", source ? source : currentSlot);
+    std::snprintf(pos->cause, sizeof(pos->cause), "%s", cause ? cause : "");
 }
 bool inventory_notice_pending(Notice id) noexcept {
     std::lock_guard lock(noticeLock);
@@ -187,15 +206,40 @@ bool clear_inventory_notice(Notice id) noexcept {
     return true;
 }
 bool ui::acknowledge_inventory_notice(float x, float y) noexcept {
-    std::lock_guard lock(noticeLock);
-    if (action.id == Notice::none || x < action.x0 || x > action.x1 || y < action.y0 || y > action.y1)
+    std::unique_lock lock(noticeLock);
+    const auto button = hit(x, y);
+    if (button == actions.end())
         return false;
-    remove_entry(static_cast<size_t>(find_notice(action.id) - entries.begin()));
+    const auto [id, choice, x0, y0, x1, y1] = *button;
+    const auto pos = find_notice(id);
+    actions.clear();
+    if (choice == Choice::dismiss) {
+        remove_entry(static_cast<size_t>(pos - entries.begin()));
+    } else if (choice == Choice::confirm) {
+        const auto session = pos->session;
+        lock.unlock();
+        if (id == Notice::firstUse)
+            initialize_unmarked(session);
+        else
+            reset_rejected(session);
+    } else
+        pos->confirming = choice == Choice::ask;
     return true;
+}
+static bool cancel_confirmation() {
+    std::lock_guard lock(noticeLock);
+    for (size_t i = 0; i < pending; ++i) {
+        if (entries[i].confirming) {
+            entries[i].confirming = false;
+            actions.clear();
+            return true;
+        }
+    }
+    return false;
 }
 bool ui::draw_inventory_notices(uint64_t now) {
     std::lock_guard lock(noticeLock);
-    action = {};
+    actions.clear();
     if (!pending || !ImGui::GetCurrentContext())
         return false;
     const auto screen = ImGui::GetIO().DisplaySize;
@@ -221,33 +265,62 @@ bool ui::draw_inventory_notices(uint64_t now) {
             const auto m = message(e.id);
             char title[160]{};
             if (e.id == Notice::inactive)
-                std::snprintf(title, sizeof(title), "Inactive modules: %zu   Buildings: %zu", e.count,
+                std::snprintf(title, sizeof(title),
+                              "Module Framework - Inactive modules: %zu   Buildings: %zu", e.count,
                               e.buildings);
             else if (e.count)
-                std::snprintf(title, sizeof(title), "%s (%zu)", m.title, e.count);
+                std::snprintf(title, sizeof(title), "Module Framework - %s (%zu)", m.title, e.count);
             else
-                std::snprintf(title, sizeof(title), "%s", m.title);
+                std::snprintf(title, sizeof(title), "Module Framework - %s", m.title);
+            char detail[1200]{};
+            const char* instruction = m.detail;
+            if (e.confirming)
+                instruction =
+                    "Use default modules for all buildings? This discards previous module choices, wear and "
+                    "orders. The next folder save, including an autosave, will write the new data.";
+            else if (e.session && e.id != Notice::firstUse)
+                instruction = "Modules are inactive. Restore the complete matching folder or reset module "
+                              "data. Dismiss keeps modules inactive.";
+            std::snprintf(detail, sizeof(detail), "%s%s%s%s%s%s%s", e.slot[0] ? "Save: " : "", e.slot,
+                          e.slot[0] ? "\n" : "", e.confirming ? "" : e.cause,
+                          !e.confirming && e.cause[0] ? "\n" : "", instruction,
+                          e.session && e.id == Notice::firstUse && !e.confirming
+                              ? " Initialize to enable modules. Dismiss keeps them inactive."
+                              : "");
             const auto color = severity == Level::critical  ? IM_COL32(255, 136, 116, 255)
                                : severity == Level::warning ? IM_COL32(255, 193, 110, 255)
                                                             : IM_COL32(132, 209, 255, 255);
             const auto heading = font->CalcTextSizeA(18 * scale, FLT_MAX, width, title);
-            const auto body = font->CalcTextSizeA(16 * scale, FLT_MAX, width, m.detail);
+            const auto body = font->CalcTextSizeA(16 * scale, FLT_MAX, width, detail);
             const float bottom = y + heading.y + body.y + 8 * scale;
-            const bool button = severity == Level::warning;
+            const bool button = severity == Level::warning || e.session;
             const ImVec2 top{x - 16 * scale, y - 12 * scale},
                 end{x + width + 16 * scale, bottom + (button ? 44.F : 10.F) * scale};
             list->AddRectFilled(top, end, IM_COL32(42, 34, 30, 248), 4 * scale);
             list->AddRectFilled(top, {top.x + 5 * scale, end.y}, color);
             list->AddText(font, 18 * scale, {x, y}, color, title, nullptr, width);
             list->AddText(font, 16 * scale, {x, y + heading.y + 5 * scale}, IM_COL32(255, 247, 237, 255),
-                          m.detail, nullptr, width);
+                          detail, nullptr, width);
             if (button) {
-                const ImVec2 a{x + width - 144 * scale, bottom + 3 * scale},
-                    b{x + width, bottom + 34 * scale};
-                action = {e.id, a.x / screen.x, a.y / screen.y, b.x / screen.x, b.y / screen.y};
-                list->AddRectFilled(a, b, color, 3 * scale);
-                list->AddText(font, 16 * scale, {a.x + 12 * scale, a.y + 7 * scale},
-                              IM_COL32(42, 34, 30, 255), "Acknowledge");
+                auto draw = [&](bool left, Choice choice, const char* label) {
+                    const float w = std::min((width - 8 * scale) / 2, (left ? 212.F : 144.F) * scale);
+                    const float start = left ? x : x + width - w;
+                    const ImVec2 a{start, bottom + 3 * scale}, b{start + w, bottom + 34 * scale};
+                    actions.push_back(
+                        {e.id, choice, a.x / screen.x, a.y / screen.y, b.x / screen.x, b.y / screen.y});
+                    list->AddRectFilled(a, b, color, 3 * scale);
+                    list->AddText(font, 16 * scale, {a.x + 12 * scale, a.y + 7 * scale},
+                                  IM_COL32(42, 34, 30, 255), label);
+                };
+                if (e.confirming) {
+                    draw(true, Choice::cancel, "Cancel");
+                    draw(false, Choice::confirm, "Confirm");
+                } else {
+                    if (e.session)
+                        draw(true, Choice::ask,
+                             e.id == Notice::firstUse ? "Initialize inventory" : "Reset module data");
+                    draw(false, Choice::dismiss, e.session ? "Dismiss" : "Acknowledge");
+                }
             }
             y = end.y + 20 * scale;
             if (severity != Level::critical)
@@ -361,9 +434,10 @@ void report_overlay_failure() {
             return;
         next->reported = true;
         const auto m = message(next->id);
-        std::snprintf(text, sizeof(text), "%s\n\n%s\n\nThe overlay is unavailable. Check tesmioloader.log.",
-                      m.title, m.detail);
-        action = {};
+        std::snprintf(text, sizeof(text),
+                      "%s\n%s\n%s\n%s\nThe overlay is unavailable. Check tesmioloader.log.", m.title,
+                      next->slot, next->cause, m.detail);
+        actions.clear();
     }
     loader->log("ModularFramework %s", text);
     MessageBoxA(nullptr, text, "Module Framework", MB_OK | MB_ICONWARNING | MB_TASKMODAL);
@@ -412,7 +486,7 @@ void refresh(void* input, HWND hwnd, void* timer) {
     mouse.read(bytes, active);
     if (!active)
         spot_overlay_input(bytes);
-    if (active || escape) {
+    if (active || escape || (pending && bytes[257] && cancel_confirmation())) {
         escape = bytes[1] != 0;
         const bool cancel = bytes[257] != 0;
         bytes[1] = bytes[257] = bytes[513] = 0;
@@ -493,10 +567,7 @@ struct Graphics {
         {
             std::lock_guard lock(noticeLock);
             const auto pos = io.MousePos;
-            covered =
-                covered || (action.id != Notice::none && pos.x >= action.x0 * io.DisplaySize.x &&
-                            pos.x <= action.x1 * io.DisplaySize.x && pos.y >= action.y0 * io.DisplaySize.y &&
-                            pos.y <= action.y1 * io.DisplaySize.y);
+            covered = covered || hit(pos.x / io.DisplaySize.x, pos.y / io.DisplaySize.y) != actions.end();
         }
         CURSORINFO system{sizeof(system)};
         ui::draw_pointer(covered, GetCursorInfo(&system) && !(system.flags & CURSOR_SHOWING));

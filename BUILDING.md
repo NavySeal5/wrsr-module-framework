@@ -4,10 +4,11 @@ See [power connection definitions](docs/transformer-ports.md#define-power-connec
 
 The offline and SDK tests require the x64 Microsoft Macro Assembler (ml64.exe). Install the Visual Studio C++ tools to get this assembler.
 
-The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
+The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering.
 
 The vcpkg manifest supplies miniz 3.1.0 for the ZIP reader. The build links
-it statically. Keep `miniz-LICENSE.txt` from the build directory with the DLL.
+it statically. The full build combines the Dear ImGui and miniz notices.
+Keep `THIRD-PARTY-LICENSES.txt` from the build directory with the DLL.
 
 For a full build, use the Vanilla UI Extender 1.21 or later header `third_party/vanilla-ui-extender/vanilla_ui_extender_api.h`. Set the CMake cache variable `VUE_SDK` to use a different header directory. Offline builds do not need this header.
 

@@ -46,9 +46,9 @@ The test tools can require a network connection on the first build.
 
 Dependencies
 
-Dear ImGui 1.92.8 including Direct3D 11 uses the MIT license. See
-Dear-ImGui-LICENSE.txt and the notices in third_party/imgui.
-The framework uses miniz 3.1.0 (MIT) to read ZIP saves. See miniz-LICENSE.txt.
+The framework uses Dear ImGui 1.92.8 with Direct3D 11 for the interface
+and miniz 3.1.0 to read ZIP saves. Both use the MIT license.
+See THIRD-PARTY-LICENSES.txt for the full text of each notice.
 The original source archive is in third_party. To use the local copy,
 copy richgel999-miniz-*.tar.gz to the downloads folder in VCPKG_ROOT
 before you configure the build. Keep the file name.

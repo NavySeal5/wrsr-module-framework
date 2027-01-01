@@ -10,7 +10,9 @@ target_include_directories(mbf_core PUBLIC src)
 target_compile_features(mbf_core PUBLIC cxx_std_20)
 
 find_package(miniz CONFIG REQUIRED)
-configure_file("${miniz_DIR}/copyright" miniz-LICENSE.txt COPYONLY)
+if(NOT BUILD_INTEGRATION)
+    configure_file("${miniz_DIR}/copyright" miniz-LICENSE.txt COPYONLY)
+endif()
 add_library(mbf_save_files STATIC src/save_transaction.cpp src/inventory_file.cpp src/snapshot_files.cpp src/zip_inventory.cpp)
 target_link_libraries(mbf_save_files PUBLIC mbf_core ole32 crypt32 PRIVATE miniz::miniz advapi32)
 
@@ -31,7 +33,13 @@ if(BUILD_INTEGRATION)
     target_include_directories(mbf_imgui SYSTEM PUBLIC "${MBF_IMGUI_DIR}")
     target_compile_definitions(mbf_imgui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(mbf_imgui PUBLIC d3d11 dxgi d3dcompiler)
-    configure_file("${MBF_IMGUI_DIR}/LICENSE.txt" Dear-ImGui-LICENSE.txt COPYONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${MBF_IMGUI_DIR}/LICENSE.txt" "${miniz_DIR}/copyright")
+    file(READ "${MBF_IMGUI_DIR}/LICENSE.txt" imgui_license)
+    file(READ "${miniz_DIR}/copyright" miniz_license)
+    file(GENERATE OUTPUT THIRD-PARTY-LICENSES.txt CONTENT
+        "Dear ImGui\n==========\n\n${imgui_license}\n\nminiz\n=====\n\n${miniz_license}"
+        NEWLINE_STYLE CRLF)
     add_library(mbf_loader OBJECT src/installer.cpp src/overlay.cpp src/spot_overlay.cpp src/plugin.cpp src/native_section.cpp src/native_inventory.cpp src/native_zip.cpp src/native_grid.cpp src/native_waste.cpp src/native_installation.cpp src/native_actions.cpp src/native_production.cpp src/mine_workday.asm src/native_wear.cpp)
     set(native_adapters staff_controls staff_roles staff_recipe housing
         service_staff service_capacity station_warning cargo_progress)

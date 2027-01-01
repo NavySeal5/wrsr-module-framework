@@ -25,8 +25,8 @@ Check `tesmioloader/tesmioloader.log` for the failed check. The log also records
    ./scripts/verify.ps1 -Preset Release -Full
    ```
 
-3. Close the game. Copy `ModularFramework.dll`, `Dear-ImGui-LICENSE.txt`
-   and `miniz-LICENSE.txt` from `build/Release` to `tesmioloader\plugins` in the game folder.
+3. Close the game. Copy `ModularFramework.dll` and `THIRD-PARTY-LICENSES.txt`
+   from `build/Release` to `tesmioloader\plugins` in the game folder.
    Copy `ModularFramework.ini` only if the destination has no copy.
 4. Restart the launcher and the game. First test Module Framework without
    dependent plugins. In `tesmioloader.log`, check the path of the DLL for

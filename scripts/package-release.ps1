@@ -16,6 +16,13 @@ try {
         if ($LASTEXITCODE) { throw 'Use the self-contained candidate checkout.' }
     }
     $version = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'version-semver'
+    $tag = "v$version"
+    $source = git rev-parse --verify "refs/tags/$tag^{commit}"
+    if ($LASTEXITCODE -or $source -ne $rev) { throw "Tag $tag must identify the verified revision." }
+    $url = "https://github.com/NavySeal5/wrsr-module-framework/tree/$tag"
+    foreach ($doc in 'INSTALL.txt','docs/WORKSHOP-DESCRIPTION.txt') {
+        if (!(Get-Content -Raw $doc).Contains($url)) { throw "Check the source link in $doc." }
+    }
     $dll = (Resolve-Path build/Release/ModularFramework.dll).Path
     if ($report.dllSha256 -ne (Get-FileHash -LiteralPath $dll).Hash) {
         throw 'The DLL differs from the verified build. Run full verification again.'
@@ -26,8 +33,6 @@ try {
     $out = "build/dist/ModuleFramework-$version-$($rev.Substring(0,8))"
     if (Test-Path $out) { throw "Output exists at $out. Keep it or move it first." }
     New-Item -ItemType Directory -Path $out -Force | Out-Null
-    git archive --format=zip --output="$out/source.zip" HEAD -- .clang-format .clang-tidy .gitignore CMakeLists.txt CMakePresets.json vcpkg.json cmake config include src third_party tests examples benchmarks artwork schema scripts/verify.ps1 scripts/package-release.ps1 scripts/check-extension-examples.ps1 docs/player-guide.txt INSTALL.txt LICENSE
-    if ($LASTEXITCODE) { throw 'Cannot archive the verified source.' }
     $icons = 'media_soviet/gui/mbf/connections'
     $files = [ordered]@{
         'plugins/ModularFramework.dll' = $dll
@@ -36,7 +41,6 @@ try {
         'miniz-LICENSE.txt' = 'build/Release/miniz-LICENSE.txt'
         'INSTALL.txt' = 'INSTALL.txt'
         'LICENSE' = 'LICENSE'
-        'source.zip' = "$out/source.zip"
         'README.txt' = 'docs/player-guide.txt'
         'previewimage.png' = 'artwork/thumbnail/previewimage.png'
     }
@@ -45,7 +49,7 @@ try {
             $files.Add("$icons/$($png.Name)", $png.FullName)
         }
     }
-    if ($files.Count -ne 25) { throw 'Expected 16 icons.' }
+    if ($files.Count -ne 24) { throw 'Expected 16 icons.' }
     foreach ($name in $files.Keys) {
         $dest = "$out/content/$name"
         New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
@@ -62,6 +66,7 @@ try {
     }
     Copy-Item build/Release/verified.json $out
     "Package $rev" | Set-Content "$out/revisions.txt"
+    "Source $url" | Add-Content "$out/revisions.txt"
     "Build $($report.source.revision)" | Add-Content "$out/revisions.txt"
     Get-FileHash "$out/ModuleFramework-$version.zip" | Format-List
 } finally {

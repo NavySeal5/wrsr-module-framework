@@ -89,6 +89,6 @@ Back up the complete ZIP or save folder before you update or remove mods.
 
 Module Framework is open source under the GNU General Public License v3.0.
 
-The Workshop item includes source.zip, LICENSE and build instructions in INSTALL.txt.
+The Workshop item includes LICENSE and build instructions in INSTALL.txt.
 
 [url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2]Source for Module Framework 0.6.2[/url]

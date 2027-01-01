@@ -25,12 +25,15 @@ recovery. Before removal, finish open orders and save a copy. Close the
 game. Disable dependent mods first. Unsubscribe or remove the manual
 DLL and its INI. Keep the old save with its matching mods.
 
-Build from source.zip
+Build from the tagged source
 
-Extract the archive into an empty directory. Use an x64 Visual Studio
+Get the source for version 0.6.2 from this tag.
+https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2
+
+Check out v0.6.2 in an empty directory. Use an x64 Visual Studio
 2022 developer PowerShell with MSVC, ml64, the Windows SDK, CMake 3.25
 or later and Ninja. Set VCPKG_ROOT to a bootstrapped vcpkg checkout.
-Run these commands from the extracted directory.
+Run these commands from the source directory.
 
 cmake --preset Release -DBUILD_INTEGRATION=ON "-DTESMIO_SDK:PATH=$PWD/third_party/tesmio"
 cmake --build --preset Release

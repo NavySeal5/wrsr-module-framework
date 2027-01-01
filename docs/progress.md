@@ -1,5 +1,38 @@
 # Development log
 
+## Replacement 0.6.2 candidate, 1 January 2027
+
+Local tag `v0.6.2` now points to `7c3698e4f895bef48d1f07c6af73ce565970e04b`.
+This replaces the candidate at 2aac8ce. Commit 487b588 contains the log
+changes. The next commit changes only packaging and source links.
+The API and inventory format 1 stay the same.
+
+- `./scripts/verify.ps1` passed 42 offline tests on the tag.
+  `./scripts/verify.ps1 -Preset Release -Full -Analyze -Sdk ./third_party/tesmio`
+  passed 71 SDK tests, formatting and static analysis. This run started
+  at 487b588. No build input changed during the run.
+- `git clone --local --no-hardlinks --branch v0.6.2 --single-branch . build/tag062/source`
+  and the three commands in INSTALL.txt confirmed the tagged build with
+  bundled headers. All 71 tests passed. Rebuilt DLL SHA-256
+  `EA84CAAAE507C2E0BF3E4553A8B5A7E4A2E46738CF508D5901537CD5CB5F59F4`.
+  Only two timestamps and compiler identifiers for anonymous namespaces differ.
+  Both DLLs omit detailed repair costs, bill items and lost order state.
+- `./scripts/binding-check.ps1` matched 107 checks for game 1.2.0.9.
+  `./scripts/check-extension-examples.ps1 -Preset Release` passed 24 orders.
+  `./scripts/field-test.ps1 -Action Check` verified 31 modules and matched
+  183 of 1,328 designs.
+- `./scripts/package-release.ps1` verified 24 files in
+  `build/dist/ModuleFramework-0.6.2-7c3698e4/ModuleFramework-0.6.2.zip`.
+  ZIP SHA-256 `55F52B295D9481D0FA28726CB4896E085EEFC65FABD5BEA03209ADC51EBFED85`.
+- The game was closed. Updated INSTALL.txt and the DLL in private Workshop
+  folder 9100000037. Removed the previous source.zip. All 24 hashes match.
+  Preserved settings, preview and workshopconfig.ini with its old 0.6.1 text.
+  Manual, staged and packaged DLL SHA-256
+  `01A91A1BE96DB23E9483B558B5E8AB101FCD8AE49976E17547AA1A437FC8CF1D`.
+- The owner must run the [game tests](release-0.6.2.md) and approve publication.
+  The tag is local. Verify anonymous access to the tagged source before
+  distribution. The public item ID, Script tag and manifest remain pending.
+
 ## Release log review, 1 January 2027
 
 Local changes on `1406f9491fd0f93314588fe5ea0492b63b37c49b`. The API and inventory format stay the same.

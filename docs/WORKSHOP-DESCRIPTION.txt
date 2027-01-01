@@ -20,7 +20,7 @@ Upgrade a factory's production equipment, improve the efficiency of a heating pl
 [*]Combine modules from different mods in the same building.
 [/list]
 
-See the [url=https://github.com/NavySeal5/wrsr-module-framework/blob/9770be1c337e166ba72740d3c48f745183128868/docs/builtin-properties.md]full list of supported effects on GitHub[/url].
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/blob/v0.6.2/docs/builtin-properties.md]full list of supported effects on GitHub[/url].
 
 [h2]Module maintenance[/h2]
 
@@ -36,9 +36,9 @@ Service costs depend on wear and the installation costs of all modules in the ca
 
 Module Framework provides a shared system for creating and managing building upgrades.
 
-You can create modules using simple JSONC definitions, without writing a DLL. For more advanced functionality, you can implement custom effects and behaviours through the C++ API.
+You can create modules using simple JSONC definitions, without writing a DLL. For more advanced functionality, you can implement custom effects and behaviours through the C API. Rebuild DLL providers for version 3. You can schedule updates by simulation tick or game minute, or respond to events only.
 
-See the [url=https://github.com/NavySeal5/wrsr-module-framework/tree/9770be1c337e166ba72740d3c48f745183128868#tools-for-mod-authors]mod author documentation and examples on GitHub[/url].
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2#tools-for-mod-authors]mod author documentation and examples on GitHub[/url].
 
 [h2]Requirements[/h2]
 
@@ -75,20 +75,20 @@ Potential areas of conflict include the following systems.
 [*]Restart the launcher and enable the required plugins.
 [/olist]
 
-The framework automatically detects installed module packages.
+The framework finds installed module packages when the game starts. A manual DLL takes priority over the Workshop copy. Keep a copy of your settings before each update.
 
 [h2]Important save information[/h2]
 
-[b]Disable ZIP compression for both manual saves and autosaves.[/b]
+[b]Use folder saves if another mod needs save notifications.[/b]
 
-The framework stores additional information inside your republic's save folder. ZIP compression excludes this information.
+Manual ZIP saves and ZIP autosaves include your module inventory. To keep Custom Fields outlines, turn off ZIP compression for both types of save. If the framework cannot verify a ZIP, use Save As with compression off.
 
-Always back up your complete save folder before updating or removing mods.
+Back up the complete ZIP or save folder before you update or remove mods.
 
 [h2]Source code and license[/h2]
 
 Module Framework is open source under the GNU General Public License v3.0.
 
-The Workshop item includes the complete source code, license and build instructions.
+The Workshop item includes source.zip, LICENSE and build instructions in INSTALL.txt.
 
-[GitHub repository — link pending publication]
+[url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2]Source for Module Framework 0.6.2[/url]

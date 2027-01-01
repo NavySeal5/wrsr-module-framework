@@ -1,5 +1,48 @@
 # Development log
 
+## Private 0.6.2 release candidate, 1 January 2027
+
+Source and local tag `v0.6.2` use `2aac8ce33d973fafdd90d75be7d48344456efe4a`.
+The framework API stays at 2. Rebuild DLL providers for provider API 3.
+Inventory format 1 remains the first release baseline.
+
+- The sandbox could not lock vcpkg. With access to the shared cache,
+  `./scripts/verify.ps1` passed 42 offline tests.
+  `./scripts/verify.ps1 -Preset Release -Full -Analyze -Sdk ./third_party/tesmio`
+  passed on the second run. I stopped a stalled check of native_inventory.cpp
+  after `clang-tidy -p build/Release src/native_inventory.cpp --enable-check-profile`
+  passed. The full repeat passed 71 tests with TesmioLoader API 4, formatting and static analysis.
+- `./scripts/binding-check.ps1` matched 107 checks on game 1.2.0.9.
+  `./scripts/check-extension-examples.ps1 -Preset Release` passed 24 orders.
+  `./scripts/field-test.ps1 -Action Check` verified 31 modules and matched
+  183 of 1,328 designs. The validator cannot check live plugin properties.
+- Heating Rework `d6693936bac72f8fe77198fdc81396815352cde7` with local changes
+  passed 126 tests with `./scripts/verify.ps1 -Full -Preset Release -Framework ../wrsr-module-framework`.
+  Waterworks `307dd9521f1d9227a27293b85ff6e246671c6e84` with local changes
+  passed `./test_dam_modules.ps1` and `./test_dam_modules.ps1 -InventoryStudy`.
+- `./scripts/package-release.ps1` checked 25 files in
+  `build/dist/ModuleFramework-0.6.2-2aac8ce3/ModuleFramework-0.6.2.zip`.
+  Package SHA-256 `0389911F5C79308664F0E515192B86D6DBE754B156555270374ACDBEFA0EE700`.
+- Ran the three commands in INSTALL.txt in an empty source directory
+  with the bundled headers. All 71 tests passed. The separate Git export and
+  source.zip have SHA-256 `5C216F6D81EFD38A8290BA27416AD0A189F4AE4317599A515F652127C0EF7CCE`.
+  The rebuilt DLL has SHA-256 `BEFAC82DEF1E077D2E1C2F1C33E9D0818FE9129FBD5FCA954E80A483F996383C`.
+  Only two timestamps and compiler identifiers for anonymous namespaces differ.
+- The game was closed. The installed manual DLL already matched the package.
+  The release DLL has SHA-256 `6208F671A2743E1C316C9590187B9DE6FFE9A09DCFAA77EF1DA766D7EBAC520D`.
+  All 25 files in private workshop_wip item 9100000037 match the package.
+  Kept the preview, settings and workshopconfig.ini. Its private description
+  still says 0.6.1.
+- The owner must run the [game tests](release-0.6.2.md).
+  Proposed change note for owner review follows.
+
+  > Install and service equipment in individual buildings. Compare modules in
+  > the Module Library. Keep your equipment in folder saves and ZIP saves.
+
+  Review the [Workshop draft](WORKSHOP-DESCRIPTION.txt) and change note.
+  No push or upload. Confirm the public item ID, Script tag, source access
+  and Steam manifest when publication is authorized.
+
 ## ZIP import with Custom Fields, 31 December 2026
 
 Module Framework 0.6.2 working tree at `189e956a8fd5292e9e23fd31df5733ee79bddfbe`.

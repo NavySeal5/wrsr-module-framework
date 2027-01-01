@@ -1,5 +1,27 @@
 # Development log
 
+## Combined license notices, 1 January 2027
+
+Local tag `v0.6.2` now points to `f07215e5f6797782e073f465d86384f95eebedbc`.
+This package replaces the one at 7c3698e. No plugin code or inventory change.
+
+- `./scripts/verify.ps1` passed 42 offline tests.
+  `./scripts/verify.ps1 -Preset Release -Full -Analyze -Sdk ./third_party/tesmio`
+  passed 71 tests, formatting and static analysis.
+- `git clone --local --no-hardlinks --branch v0.6.2 --single-branch . build/tagf072/source`
+  and the three commands in INSTALL.txt passed all 71 tests. The rebuilt DLL
+  differs only in two timestamps and compiler identifiers for anonymous namespaces.
+- `./scripts/package-release.ps1` produced
+  `build/dist/ModuleFramework-0.6.2-f07215e5/ModuleFramework-0.6.2.zip`.
+  SHA-256 `7816497E7099C68B97EC2EF946F069C4E20CFFA19349CB5227F0F7ED6BF27D0B`.
+  All 23 files match private Workshop folder 9100000037. Both builds supplied
+  the same THIRD-PARTY-LICENSES.txt. It contains the complete Dear ImGui and
+  miniz notices. Removed the two separate notices from staging. Kept LICENSE.
+- The installed, staged and packaged DLLs retain SHA-256
+  `01A91A1BE96DB23E9483B558B5E8AB101FCD8AE49976E17547AA1A437FC8CF1D`.
+  [Game tests](release-0.6.2.md), publication approval and public tag access
+  remain pending.
+
 ## Replacement 0.6.2 candidate, 1 January 2027
 
 Local tag `v0.6.2` now points to `7c3698e4f895bef48d1f07c6af73ce565970e04b`.

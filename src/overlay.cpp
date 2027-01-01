@@ -47,8 +47,7 @@ constexpr Message message(Notice id) {
         return {"Inventory files damaged or unavailable",
                 "Keep the original save. Restore the complete folder and check the loader log."};
     case Notice::reload:
-        return {"Module data unavailable after reload",
-                "Load the last complete folder save. ZIP archives omit module data."};
+        return {"Module data unavailable after reload", "Load the last complete save and check the modules."};
     case Notice::building:
         return {"Building or equipment check failed",
                 "Module operations have stopped. Keep this save and check the loader log."};
@@ -65,8 +64,16 @@ constexpr Message message(Notice id) {
     case Notice::saveFailed:
         return {"Module data was not saved", "Keep the last complete save. Check the folder permissions and "
                                              "free space. Try Save As without ZIP."};
+    case Notice::zipLoad:
+        return {"ZIP module data missing or invalid",
+                "Modules are inactive. Load a complete save. Keep the original ZIP."};
     case Notice::zip:
-        return {"ZIP saves omit module data", "Turn off ZIP compression. Use Save As in a new folder."};
+        return {"Cannot verify ZIP module data",
+                "Use Save As with ZIP off. Check the modules in the new folder."};
+    case Notice::zipSubscriber:
+        return {
+            "Other mods may need a folder save",
+            "The framework saved its modules. Mods that use folder notifications did not get this ZIP save."};
 
     case Notice::subscriber:
         return {
@@ -96,7 +103,8 @@ constexpr Message message(Notice id) {
         return {"Some building IDs did not match",
                 "Check the buildings and the loader log. Keep the original save."};
     case Notice::zipCheck:
-        return {"Cannot detect ZIP saves", "Turn off ZIP compression. Use folder saves to keep module data."};
+        return {"ZIP save support unavailable",
+                "Turn off ZIP compression. Use folder saves to keep module data."};
     case Notice::retryOK:
         return {"Module inventory restored",
                 "The building check passed on retry. Module operations can continue."};
@@ -108,9 +116,9 @@ constexpr Message message(Notice id) {
         return {"Damaged save replaced", "The framework saved the active republic's inventory."};
     case Notice::saveOK:
         return {"Module save succeeded after a failure",
-                "The latest folder save contains module data. Keep the last good save."};
+                "The latest save contains module data. Keep the last good save."};
     case Notice::firstOK:
-        return {"Module inventory initialized", "The next folder save will write the new module data."};
+        return {"Module inventory initialized", "The next save will write the new module data."};
     case Notice::restored:
         return {"Previously inactive modules restored",
                 "The saved modules are available again. Check their slots in Modules."};

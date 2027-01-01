@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 #define MBF_PROVIDERS_SERVICE_NAME "mbf.providers"
-#define MBF_PROVIDERS_VERSION 2u
+#define MBF_PROVIDERS_VERSION 3u
 #define MBF_VALUE_NUMBER 1u
 #define MBF_VALUE_BOOL 2u
 #define MBF_VALUE_STRING 3u
@@ -56,12 +56,24 @@ typedef struct MbfParameter {
     MbfValue fallback; /* Number, boolean or string. */
     uint32_t required;
 } MbfParameter;
+/* A tick is one advance of the sampled simulation date. The first update
+ * is staggered. Subsequent updates receive all elapsed active game time.
+ * Schedules affect UPDATE only. Use zero interval for events only. */
+#define MBF_UPDATE_TICKS 1u
+#define MBF_UPDATE_MINUTES 2u
+#define MBF_UPDATE_EVENTS_ONLY 3u
+typedef struct MbfUpdateSchedule {
+    uint32_t mode;
+    uint32_t interval;      /* Positive tick count or simulated minutes. */
+    uint32_t allowOverride; /* 1 permits the binding's JSON schedule. */
+} MbfUpdateSchedule;
 typedef struct MbfBehaviour {
     uint32_t structSize, stateVersion;
     const char *id, *selector;
     MbfBehaviourCallback callback;
     uint32_t parameterCount;
     const MbfParameter* parameters;
+    MbfUpdateSchedule schedule;
 } MbfBehaviour;
 typedef struct MbfPropertyProvider {
     uint32_t structSize;

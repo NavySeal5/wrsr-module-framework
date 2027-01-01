@@ -62,7 +62,8 @@ bool setup() {
         sizeof(MbfPropertyProvider), "meter:display", property.id, "meter:factory", apply, nullptr};
     const MbfParameter rate{"rate", {MBF_VALUE_NUMBER, 0, 1.0}, 0};
     const MbfParameterBounds bounds{"rate", 0.0, 10.0};
-    const MbfBehaviour behaviour{sizeof(MbfBehaviour), 1, "meter:hours", "meter:factory", counter, 1, &rate};
+    const MbfBehaviour behaviour{
+        sizeof(MbfBehaviour), 1, "meter:hours", "meter:factory", counter, 1, &rate, {MBF_UPDATE_TICKS, 1, 1}};
     return selectors->registerSelector("meter:factory", factory) == MBF_OK &&
            effects->defineProperty(&property) == MBF_OK && providers->registerProvider(&delivery) == MBF_OK &&
            providers->registerBoundedBehaviour(&behaviour, 1, &bounds) == MBF_OK &&

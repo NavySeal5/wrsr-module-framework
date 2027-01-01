@@ -1,5 +1,334 @@
 # Development log
 
+## ZIP import with Custom Fields, 31 December 2026
+
+Module Framework 0.6.2 working tree at `189e956a8fd5292e9e23fd31df5733ee79bddfbe`.
+Custom Fields 0.9.11 source at `bb2b5137212889d81f144374c1c9e9f3465f163e`.
+No change to the API, save format or Custom Fields plugin.
+
+- The previous session logged `custom-fields-save snapshot hooks active`
+  at 18:48:27.225. Module Framework disabled ZIP saves at 18:48:33.640.
+  Custom Fields redirects the import call before Module Framework starts.
+  Its callback still calls the game import function.
+- [Check the shared import call](investigation-zip-saves.md#custom-fields-0911)
+  at `2B000B` without changing it. Check the original target, a loaded
+  module or a supported relay. Log the destination of an existing redirect.
+  Keep the direct extractor check and the original targets on disk.
+- `./scripts/verify.ps1` passed 42 offline tests. `./scripts/binding-check.ps1`
+  matched all 107 checks for game 1.2.0.9, Steam build 26953348.
+  `./scripts/verify.ps1 -Preset Release -Full -Analyze` passed 71 tests,
+  formatting and static analysis with TesmioLoader API 4.
+  The mock ZIP load called the field callback and the game import once each.
+  The tests rejected a malformed relay, a wrong game target, a changed
+  extractor and an invalid call instruction.
+- Built a temporary test with the Custom Fields snapshot, store and shape
+  sources and the framework ZIP binding. Ran
+  `./build/zip-investigation/custom-fields/compat.exe` on a synthetic image.
+  Both startup orders passed. The import call stayed intact after the
+  framework check. No player saves or running game were used.
+- The game was closed. Installed the verified Release DLL in
+  `tesmioloader/plugins`. All eight INI hashes stayed the same. The installed
+  DLL, Release DLL and verification record have SHA-256
+  `6208F671A2743E1C316C9590187B9DE6FFE9A09DCFAA77EF1DA766D7EBAC520D`.
+- The owner has not tested the new build in the game. With both plugins,
+  check for `ZIP packer chain 453279` and load a test ZIP after a restart.
+  Use folder saves to keep Custom Fields outlines and data from mods that
+  need save notifications.
+
+## Construction office discovery, 31 December 2026
+
+Framework 0.6.2 working tree at `189e956a8fd5292e9e23fd31df5733ee79bddfbe`.
+No change to the public API, provider schedule or save format.
+
+- The inventory pass collects office IDs and addresses. A stable restore
+  makes the list available for the first queue tick. A new map or a save
+  without an inventory uses one separate scan. It checks each definition once.
+  A partial load cannot publish its office list.
+- Construction and demolition cause a check of the live list. Use addresses
+  for comparison only. Recheck the office before use. The maintenance pass
+  corrects missed changes and continues to update wear. It skips native job
+  checks when no service is possible.
+- Ran `./scripts/verify.ps1` and `./scripts/verify.ps1 -Preset Release -Full -Analyze`.
+  All 42 offline and 71 Release tests passed. Formatting and static analysis
+  passed. During development, the test for the next republic kept the previous
+  active job flag. Reset the flag in the fixture. Stopped one stalled analysis
+  of native_inventory.cpp. Moved the office list handoff into BuildingScan.
+  Repeated both verification commands.
+- Ran `./scripts/binding-check.ps1`. All 107 checks matched.
+  Ran `./build/Release/mbf_native_repair_test.exe <filter> --rng-seed <seed>`
+  with [scan], [category], [priority], [off] and [free] for seeds 1, 2 and 3.
+  All 15 runs passed. The scan test checks the first queue tick, unfinished
+  offices, construction, removal, compaction, address reuse and temporary IDs.
+- Ran `pwsh -NoProfile -File $testDir/compare.ps1` from the checkout.
+  The private test directory is `ModuleFramework-discovery-200k`. The baseline uses the original installation, inventory and test
+  sources. Their hashes match the files before this change. The synthetic
+  city has 200,000 buildings, 520,000 modules, 27 combinations and 200, 20
+  or 0 offices. Each case used 22,500 input refreshes at 16 ms.
+  The simulated wait for office discovery decreased from 359.984 s to 0 s.
+  Both load scans used 1,400,002 read checks for completed buildings.
+  The longest of nine separate scans took 150.0 ms.
+  For 200 offices, the median maintenance and queue time changed from
+  0.2076 to 0.1690 ms. The median for 100 held orders changed from
+  6.8683 to 3.8580 ms. With no offices, the median queue tick changed from
+  0.1743 to 0.2045 ms. Times varied between runs. The test did not measure game FPS.
+- The game was closed. Installed the verified DLL. All eight INI hashes
+  stayed the same. ModuleConstruction remains 1. The installed SHA-256 is
+  `50B600666C56D8BBC59014249D2C31EE98555CAE76149CB7949F6E6C2527972A`.
+- Pending in a disposable republic on game 1.2.0.9. Measure the load time and
+  frame times. Check office priority after load, during construction, after
+  demolition and after a change of republic. See [construction](construction.md#limits).
+
+## ZIP inventory saves and loads, 31 December 2026
+
+Framework 0.6.2 working tree at `189e956a8fd5292e9e23fd31df5733ee79bddfbe`.
+The build includes the other local provider and construction changes.
+Inventory version 1 and the save service interfaces stay unchanged.
+
+- Manual ZIP saves and ZIP autosaves use the game writer. The framework
+  checks the game files, stages the inventory and snapshot before file
+  collection and verifies the new ID and archive contents after the save.
+  The ZIP reader uses miniz 3.1.0. The package script includes its license.
+- On load, check the selected ZIP and the extracted native files before
+  import. Keep the verified image through cleanup and the building checks.
+  A previous extraction cannot supply missing records. The one-use internal
+  reload and the folder notifications stay separate. See [ZIP saves](save-compatibility.md#zip-saves).
+- `./scripts/verify.ps1` passed 42 offline tests. The initial build found a
+  Windows SDK include order error. The Release build also found a conflict
+  with the Windows min and max macros. Corrected both and retried after a
+  shared build lock cleared.
+- `./scripts/verify.ps1 -Preset Release -Full -Analyze` passed 71 tests,
+  formatting and static analysis with TesmioLoader API 4. The mock game
+  checked a paused overwrite, same-name folder, staging cleanup, subscriber
+  isolation, failed write and import after a ZIP extraction.
+- Added tests for a renamed Unicode ZIP and a different snapshot with the
+  same game files. Repeated the offline check. Ran
+  `cmake --build --preset Release --target mbf_native_grid_test mbf_zip_inventory_test`
+  and `ctest --preset Release -R '^mbf_(native_grid|zip_inventory)_test$' --output-on-failure`.
+  Both passed. `ctest --preset Release --output-on-failure` passed all 71.
+- A temporary test host linked the Release libraries and used 7-Zip 25.01
+  with synthetic files. It accepted changed extraction times and rejected
+  stale inventory data and a changed network. See [the investigation](investigation-zip-saves.md).
+- `./scripts/binding-check.ps1` matched all 107 checks for game 1.2.0.9,
+  Steam build 26953348. Executable SHA-256
+  `3EB4649C01C6A4E01F86ACE3BD8135D6359EC3774CF93E17AB69C0F1B65E6D28`.
+- Another Release check temporarily removed the verification record.
+  Waited for the matching record. With the game closed, installed
+  `ModularFramework.dll` and `miniz-LICENSE.txt` in `tesmioloader/plugins`.
+  All eight INI hashes stayed the same. The installed DLL, Release DLL and
+  verification record agreed on SHA-256
+  `419AB4689FB92BACD849950E87C8D67E676538DC0447BBF7C296DD9D497CEDEE`.
+- No game test or publication. The owner must check manual ZIP saves,
+  rotating autosaves, restart, the missing item prompt, an internal reload
+  and large saves in a disposable republic. Keep a separate backup.
+  Use folder saves for mods that require save notifications.
+
+## Provider scheduler and 200,000-site test, 31 December 2026
+
+Framework 0.6.2 working tree at `189e956a8fd5292e9e23fd31df5733ee79bddfbe`.
+The [provider API](providers.md#schedule-a-behaviour) is now version 3.
+The owner requested no compatibility layer before the first release.
+Rebuild all provider DLLs. The private behaviour data now includes scheduling
+information. The inventory version stays the same during development.
+
+- Register a tick interval, a game-minute interval or events only.
+  A binding can override the schedule in JSON with the provider's permission.
+  The work list contains changed sites and sites with a due update.
+  The scheduler distributes initial deadlines and accumulates active game time.
+  Saved bindings keep the remaining time. Lifecycle events do not wait for a deadline.
+- `./scripts/verify.ps1` passed 41 offline tests after a retry for the build lock.
+  The initial Release run passed 69 tests. Static analysis found two implicit
+  conversions in the clock check. Changed them to explicit comparisons with zero.
+  The shared `./scripts/verify.ps1 -Preset Release -Full -Analyze` build then
+  passed 70 tests, formatting and analysis. The installed DLL includes the
+  construction completion fix below. The SHA-256 matched
+  `C1112A5E91E28684E06C9F6181CA07618159AD272A6C4034B41EB05E142C3F50`.
+  The installed setting stayed at `ModuleConstruction=1`.
+- During separate ZIP work, `ctest --preset Release --output-on-failure`
+  initially failed on the old ZIP warning. All 71 tests passed after the
+  updated test executable built. The nine focused checks also passed.
+  `./scripts/binding-check.ps1` matched all 107 checks in that working tree.
+- Heating Rework at `d6693936bac72f8fe77198fdc81396815352cde7` with local changes.
+  Ran its `./scripts/verify.ps1 -Full -Preset Release` against this checkout.
+  All 126 tests passed. Repeated the manifest, save pair, framework-first,
+  framework save and paired recovery tests with the installed build. All five passed.
+- Ran `cmake --build --preset Release --target mbf_provider_sites`.
+  In build/Release, ran `./mbf_provider_sites.exe 200000 ticks N` for 1, 10, 60 and
+  300, `./mbf_provider_sites.exe 200000 minutes N` for 60 and 1440, and
+  `./mbf_provider_sites.exe 200000 events 0`. All 7 schedules passed at 1,000 sites
+  and twice at 200,000 sites. The first large test overlapped other build work.
+  Each repeat checked 400,000 counters on reload. There were 50 paused samples
+  and 300 advances of 0.01 game day.
+- Mean milliseconds per advance in the repeat were 214.57, 32.03, 7.93 and 3.46
+  for the four tick intervals, 82.80 for an hour, 5.44 for a day and below
+  0.001 for events only. The 300-tick case peaked at 1,334 calls and 5.41 ms.
+  Its capture took 941 ms compared with 673 ms for the one-tick control.
+- The separate original `city.ps1` passed with 520,000 mixed modules and
+  200, 20 and 0 offices. The private package `ModuleFramework-scheduler-200k.zip`
+  contains the scripts, raw results and comparison.
+- In-game checks are pending. In a disposable republic, check tick rates at
+  each speed, pause, reactivation and a save between deadlines.
+  The benchmark does not measure game frame times.
+
+## Bill warnings at the end of construction, 31 December 2026
+
+The log from 0.6.1 showed three funding warnings. Both boiler orders
+passed the full bill check. The log did not identify the targets of the
+three warnings. The test reproduced the warning with a native work target
+that had no building definition.
+
+- The completion checks now look up the recorded site and its active order
+  before they read building fields. They still verify the live building,
+  its placement and its bill. A failure to read the payment flags of an
+  active order still gives a warning and requires the full bill.
+- The initial `./before.exe "[completion]"` test used the previous Release
+  objects and synthetic targets. Five checks failed. The final test also
+  checks a queued order. Ran `./build/Release/mbf_native_repair_test.exe "[completion]" --rng-seed 1681548269`.
+  All 30 checks passed. The test covers the previous callbacks, an
+  unrelated job during installation, failed payment checks and a paid job.
+- Ran `./scripts/verify.ps1`. All 41 offline tests passed.
+  Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze`.
+  The build, 70 tests with the SDK, formatting and static analysis passed.
+  All 100 checks in `./scripts/binding-check.ps1` matched game 1.2.0.9.
+- Installed the verified 0.6.2 development DLL from the working tree at
+  `189e956` with the game closed. The build includes the separate changes
+  for provider API 3. The installed SHA-256 matched
+  `C1112A5E91E28684E06C9F6181CA07618159AD272A6C4034B41EB05E142C3F50`.
+  All eight plugin INI files kept their hashes. Module construction is on.
+- In-game test pending. In a disposable republic, finish ordinary work
+  before and during a module order. Check that only the module order
+  has a bill check. Test one order with deliveries and one with payment.
+  Check for one activation per order.
+
+## ZIP save investigation, 31 December 2026
+
+Working tree at `189e956`. See [ZIP saves](investigation-zip-saves.md).
+The game collects the files before the save hook returns. It uses
+`terrain_reload` for ZIP extraction, missing item checks and internal reloads.
+The folder alone cannot identify the selected archive.
+
+- `./scripts/verify.ps1` passed 41 offline tests.
+  `./scripts/binding-check.ps1` matched all 100 existing checks for game
+  1.2.0.9. A separate read of the executable confirmed nine direct calls
+  and six references for the save, load and cleanup paths.
+- Ran `./mbf_native_grid_test.exe 'Mock native calls*'` from a temporary
+  copy of the Release test. All 463 assertions passed. The mock checks the
+  ZIP warning and suppression of folder callbacks. It does not create a ZIP.
+- Ran `./build/zip-investigation/check.ps1` with 7-Zip 25.01 and synthetic
+  files. The script is local to this workstation. Extracting a native-only ZIP over
+  a previous extraction left the old inventory in place. The folder reader
+  accepted it when native bytes and times matched. A clean extraction gave
+  no inventory. A separate .NET ZipFile test changed the write times.
+- No plugin or API change, new SDK build, installation or game test.
+  Keep the warning. Next, check the file list before packing and verify
+  the source ZIP during world initialization in a disposable republic.
+
+## Building checks, office reads and service orders, 31 December 2026
+
+Working tree at `189e956`. The public interface and the save format stay the same.
+
+- The existing creation and demolition hooks still retire an ID immediately.
+  The backup check now reads up to 512 tracked entries per call. It can search
+  the list four times per call for moved objects. Cleanup uses the affected sites.
+- One update shares office data between the wear search and the queue.
+  It checks a match again before it places a service order. A site index
+  lets the queue find service orders without a search of every inventory.
+- Ran `cmake --build --preset Release --target mbf_native_repair_test mbf_native_grid_test mbf_building_identity_test mbf_building_wear_test mbf_grid_test`.
+  The 14 selected tests passed with `ctest --preset Release -R '^mbf_(grid|building_identity|building_wear|native_(grid|scan|category|priority.*|repair.*|materials|undelivered|machine_repair))_test$' --output-on-failure`.
+- `./scripts/verify.ps1` passed 41 offline tests.
+  The first `./scripts/verify.ps1 -Preset Release -Full -Analyze` run missed
+  the interrupted save replacement notice in the native grid test.
+  From build/Release, `./mbf_native_grid_test.exe --rng-seed 2161469818`
+  passed ten reruns. The mock now separates the native file times before
+  the overwrite. The same ten runs passed again. Production save checks did not change.
+  Repeated full Release verification passed 69 tests with the SDK, formatting
+  and static analysis. All 100 checks in `./scripts/binding-check.ps1` matched.
+- Installed the verified DLL with the game closed. SHA-256 matched
+  `C6CFC73DAFD782B46EE0A6593BCD8EFD840FC45B24D9CDCA34EDFD64B22B55CA`.
+  All eight INI files kept their hashes during installation. The owner then changed
+  `ModuleConstruction=0` to `1` for testing. The startup log confirmed the setting,
+  both lifetime hooks, native priority and category maintenance.
+- Ran the original `city.ps1` with 200,000 buildings and 520,000 modules in
+  27 combinations. All three office counts passed. With 200 offices, the median
+  wear check between queue updates fell from 16.31 to 0.68 ms. An empty queue
+  took less than 0.001 ms, previously 5.71 ms. With 100 held orders the update
+  fell from 324.33 to 4.29 ms. The initial search still took 22,500 refreshes.
+- `sweep.ps1` confirmed 200,000 unique checks in 391 calls. The median full pass
+  used 138.74 ms in total, previously 626.31 ms in one call. At 16 ms per call,
+  a pass takes 6.256 simulated seconds. The inventory stayed identical after
+  the list moved. The test detected an incomplete building.
+  `busy.ps1` combined these checks with maintenance and the queue.
+  For 100 held orders the 32 queue refreshes took 4.56 ms at the median
+  and 4.79 ms at most.
+- The separate `providers.ps1` test with two counters on 200,000 sites averaged
+  217.48 and 235.44 ms per update, previously 189.96 ms. The game started during
+  this separate test, after the city tests. System load can affect the result.
+  Median inventory restore
+  across office counts increased from 1.43 to 1.52 s. The cause is uncertain.
+  The private package `ModuleFramework-200k-comparison.zip` contains the scripts,
+  measurements and comparison. These tests exclude the game and rendering.
+- In-game checks are pending. In a disposable large republic, check frame times
+  with construction off and on, the first order after loading, automatic service,
+  office priority, demolition and changes of building position in the list.
+  Measure the number of active providers and property calls per frame.
+
+## Offline stress test with 200,000 buildings, 31 December 2026
+
+Tested the Release objects from the maintenance change below.
+The temporary test host used synthetic buildings and 520,000 modules
+in 27 combinations. No game files changed.
+
+- Ran `./city.exe '[.mixed_city]'` with 200, 20 and 0 offices.
+  All three runs passed. The full test also checked the inventory after reload.
+- The check of 200,000 tracked buildings made 400,002 read requests each second.
+  The median was 626 ms with one Windows VirtualQuery call per request.
+  The control with a minimal reader took 21.7 ms. Memory layout affects these times.
+- With wear below the threshold, the median search between queue checks took
+  0.19 ms with no offices, 1.29 ms with 20 offices and 16.31 ms with 200 offices.
+  With 100 orders on hold, the queue update took 35 ms with 20 offices and
+  324 ms with 200 offices. The first 180,000 profile checks took 22,500 refreshes.
+- Ran `./dynamic.exe 10000` and `./dynamic.exe 200000` with the site limit
+  increased in a temporary copy of the example provider benchmark.
+  The two counters took 8.46 ms and 189.96 ms per update, respectively.
+- The private test package `ModuleFramework-200k.zip` contains both scripts and the results.
+  Review the building lifetime check, repeated office reads and the full inventory
+  search in `grid::heads`. Measure these paths in a disposable republic.
+  The test did not measure game frame times.
+
+## Maintenance scan time, 31 December 2026
+
+The owner reported two to four short freezes per second with module construction on.
+The freezes stopped with `ModuleConstruction=0` on the previous build.
+These changes use the working tree at `189e956`. The API and save format stay the same.
+
+- The office search and the category search now share one pass. Each input refresh
+  checks up to 64 entries and selects up to eight buildings for the category check.
+  The work queue keeps its 250 ms interval. A world change clears the search and wait timers.
+- `./scripts/verify.ps1` passed 41 offline tests.
+- `cmake --build --preset Release --target mbf_native_repair_test` and
+  `ctest --preset Release -R '^mbf_native_(scan|category|priority.*|repair.*|materials|undelivered|machine_repair)_test$' --output-on-failure`
+  passed the first ten checks. After the check for an unreadable field,
+  `./scripts/verify.ps1 -Preset Release -Full -Analyze` passed 69 tests with the SDK,
+  formatting and static analysis. All 100 checks in `./scripts/binding-check.ps1` matched.
+- Ran `./build/Release/mbf_native_repair_test.exe <filter> --rng-seed <seed>` for
+  `[scan]`, `[category]`, `[priority]`, `[off]` and `[free]` with seeds 1, 2 and 3.
+  All 15 runs passed. The scan test uses 1152 synthetic entries. It checks the
+  last office, the read limit, a change of world, unreadable data and maintenance off.
+- A temporary Release test used the native repair fixture with one Windows
+  `VirtualQuery` call per read check. Ran `./before.exe '[.scan_time]'` with
+  the previous installation code and `./after.exe '[.scan_time]'` with the new code.
+  Each sample had 16 refreshes at simulated intervals of 16 ms. For 768 buildings
+  with one matching profile in 32, the maximum number of read checks per refresh
+  decreased from 11352 to 234. After four warmup samples, the median of the
+  30 peak times decreased from 22.06 ms to 0.68 ms on the final run.
+  System load varied. The test excluded rendering and game simulation.
+- Installed the verified DLL with the game closed. SHA-256 matched
+  `0481CD1770E6B0B67AA4B9278B337387AD105BDD58727306E44914E2FC70DA11`.
+  Restored the requested `ModuleConstruction=0` before installation.
+  All eight plugin INI files kept their hashes during installation.
+- In-game check pending. In a disposable large republic, compare frame times
+  with module construction on and off. Check office priority, automatic service,
+  the first order after a load and the log for maintenance assignment errors.
+
 ## Private 0.6.1 candidate with inventory recovery, 31 December 2026
 
 Use commit `1d89514b1a8c705fef7cd505c594180548f680ac` for this candidate.

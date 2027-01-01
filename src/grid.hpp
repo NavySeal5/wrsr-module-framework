@@ -267,6 +267,7 @@ bool replace(const View& view, unsigned index, std::string_view id);
 // The properties are the conditions of the linked inventory. Each call replaces the stored copy.
 uint32_t link(const Site& site, uint64_t handle, const Inventory& actual, const Properties& properties = {});
 void ready();
+void check_lifetime(const Site&);
 void check_lifetimes();
 bool sync(uint64_t handle, const Inventory& actual, const Properties& properties = {}) noexcept;
 void set_properties(uint64_t handle, const Properties& properties) noexcept;

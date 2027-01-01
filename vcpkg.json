@@ -1,8 +1,8 @@
 {
   "name": "wrsr-module-framework",
-  "version-semver": "0.6.1",
+  "version-semver": "0.6.2",
   "builtin-baseline": "84bab45d415d22042bd0b9081aea57f362da3f35",
-  "dependencies": ["catch2"],
+  "dependencies": ["catch2", "miniz"],
   "features": {
     "benchmarks": {
       "description": "Build the optional offline Google Benchmark executable",

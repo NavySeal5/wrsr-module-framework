@@ -308,6 +308,49 @@ TEST_CASE("A serial query and a scan cannot assign a new instance") {
     CHECK(instances.anchor(firstNative, 15) == firstNative + "#b");
 }
 
+TEST_CASE("A bounded lifetime check resumes after removal and remembers a moved object") {
+    InstanceTable instances;
+    const InstanceTable::Live live{{firstNative, 15}, {secondNative, 21}};
+    instances.restore(instanceFixture, live);
+    unsigned calls{};
+    CHECK(instances.prune(
+        [&](std::uint32_t& hint, std::uintptr_t pointer) {
+            ++calls;
+            CHECK(pointer == 15);
+            hint = 27;
+            return true;
+        },
+        1));
+    CHECK(calls == 1);
+    std::uint32_t hint{};
+    CHECK(instances.pointer_for(firstNative + "#1", &hint) == 15);
+    CHECK(hint == 27);
+    CHECK(instances.forget(15));
+    CHECK(instances.prune([](std::uint32_t, std::uintptr_t) { return std::nullopt; }, 1));
+    CHECK_FALSE(instances.prune(
+        [&](std::uint32_t index, std::uintptr_t pointer) {
+            ++calls;
+            CHECK(index == 10);
+            CHECK(pointer == 21);
+            return false;
+        },
+        1));
+    CHECK(calls == 2);
+    const auto retired = instances.take_retirements();
+    CHECK_FALSE(retired.all);
+    REQUIRE(retired.sites.size() == 2);
+    CHECK(retired.sites[0].asset == "unit");
+    CHECK(retired.sites[0].placement[2] == 1120403456);
+    CHECK(retired.sites[1].placement[2] == 0);
+    CHECK_FALSE(instances.take_retirements());
+    instances.restore(instanceFixture, live);
+    CHECK(instances.prune([](std::uint32_t, std::uintptr_t) { return false; }, 1));
+    instances.restore(instanceFixture, live);
+    CHECK(instances.prune([](std::uint32_t, std::uintptr_t) { return true; }, 1));
+    CHECK_FALSE(instances.take_retirements());
+    CHECK(instances.capture(live) == instanceFixture);
+}
+
 TEST_CASE("A stale scan cannot retire a replacement or a restored instance") {
     InstanceTable instances;
     const InstanceTable::Live live{{firstNative, 15}, {secondNative, 21}};

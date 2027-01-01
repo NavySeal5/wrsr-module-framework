@@ -178,7 +178,22 @@ void definition(Reader& reader, std::string_view owner, Catalog& result) {
                         b.id = reader.id();
                     else if (name == "binding")
                         b.binding = reader.label();
-                    else if (name == "parameters")
+                    else if (name == "schedule") {
+                        reader.object([&](const std::string& unit, std::size_t pos) {
+                            if (b.schedule)
+                                reader.error_at(pos, "Supply one behaviour schedule");
+                            if (unit == "ticks")
+                                b.schedule = MbfUpdateSchedule{MBF_UPDATE_TICKS, reader.count(), 0};
+                            else if (unit == "minutes")
+                                b.schedule = MbfUpdateSchedule{MBF_UPDATE_MINUTES, reader.count(), 0};
+                            else if (unit == "eventsOnly" && reader.boolean())
+                                b.schedule = MbfUpdateSchedule{MBF_UPDATE_EVENTS_ONLY, 0, 0};
+                            else
+                                reader.error_at(pos, "Invalid behaviour schedule");
+                        });
+                        if (!b.schedule)
+                            reader.error_at(at, "Empty behaviour schedule");
+                    } else if (name == "parameters")
                         reader.object([&](const std::string& parameter, std::size_t pos) {
                             if (parameter.empty() || parameter.size() > 127 ||
                                 parameter.find('\0') != std::string::npos)

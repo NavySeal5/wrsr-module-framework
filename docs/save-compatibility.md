@@ -7,15 +7,15 @@ matching build. Do not remove the companion files to force first use.
 
 ## Recover a save
 
-Keep your own backup of the complete save folder. The framework does not
+Back up the complete ZIP or save folder. The framework does not
 make backup copies. Older recovery folders stay on disk. The framework
 does not read, change or remove them.
 
-To restore a backup, close the game. Copy the complete backup to a new
-folder under `media_soviet/save`. Install the matching module packages and
+To restore a backup, close the game. Copy the complete folder or ZIP
+to `media_soviet/save` under a new name. Keep the ZIP intact. Install the matching module packages and
 DLLs. Load the copy and check modules, condition, orders and connections.
 
-## Overwrite a damaged destination
+## Overwrite a damaged folder
 
 From a republic with a working inventory, select **Save As**, turn off ZIP
 compression and select the old slot. Do not delete the inventory, snapshot,
@@ -50,7 +50,7 @@ The framework shows notices near the top of the game screen. You can keep
 the Modules panel closed. Check `tesmioloader.log` for technical details.
 
 - **Red.** Keep the original save. Select **Dismiss** if available to hide
-  the notice. This leaves modules inactive. A successful folder save clears a
+  the notice. This leaves modules inactive. A successful save clears a
   previous save failure. It does not repair the earlier save.
 - **Amber.** Read the instructions, then select **Acknowledge**. This
   closes one warning. It does not change module data or start repairs.
@@ -82,18 +82,43 @@ binding also fails, check the loader log and the Modules panel.
 
 ## ZIP saves
 
-ZIP archives omit the two framework files. After a manual ZIP save or a ZIP
-autosave, select **Acknowledge** to close the warning. Select **Save As**. Turn off ZIP
-compression and use a new folder. Use folder autosaves too. Keep the last good
-save until you load the new folder and check your modules.
+**Use a disposable republic until the in-game checks pass.** Manual ZIP
+saves and ZIP autosaves include `ModularFramework.inventory` and
+`ModularFramework.snapshot` at the archive root. The game deletes the old
+ZIP before it writes the replacement. Keep a separate backup.
 
-On game 1.2.0.9, the save function tests the ZIP flag at `world+14DEE` at
-`450FDA` and `453198`. The framework checks both instructions and reads the
-flag after the game returns. The game sets it inside the call for autosaves.
-An internal reload through `terrain_reload` does not trigger this warning.
-If the display is unavailable, check the loader log.
+- **Cannot verify ZIP module data.** Keep the last good save. Use **Save As**
+  with compression off. Restart the game and check the new folder.
+- **ZIP module data missing or invalid.** Modules stay inactive. Load a
+  complete backup. A ZIP without the two files cannot restore equipment.
+  First use and reset apply only to folders.
+- **Other mods may need a folder save.** The framework saved its data.
+  Versions 1 and 2 of the [save service](save-events.md) notify subscribers
+  only for folder saves. Turn off ZIP for manual saves and autosaves if a
+  mod needs those notifications.
 
-## Before the first save
+**Custom Fields 0.9.11** can share the import call with Module Framework.
+Use folder saves to keep the separate field outlines in `custom-fields.dat`.
+Custom Fields writes that file after the game finishes the save.
+
+The [save hook](../src/native_inventory.cpp) checks the fresh game files
+in `terrain_reload` before the game collects them. It writes the two files
+there for the native ZIP writer. After the game returns, the framework
+checks the new save ID and the contents of the completed ZIP.
+
+On load, the [ZIP reader](../src/zip_inventory.cpp) reads the pair directly
+from the selected archive. It verifies the native file hashes in the ZIP
+and in the extracted files before the game removes them. The ZIP evidence
+uses `mbf.zip.native.v1` in place of the folder ID. Extraction can change
+write times. The reader ignores these times and any old module files in
+the temporary folder. The normal building checks still apply.
+
+The reader accepts flat archives with stored or deflated files. It rejects
+duplicate names, unfinished saves and encrypted files. Limits are 4096
+entries, less than 4 GiB per file, 8 GiB total uncompressed and 256 MiB
+per framework record. See [the ZIP investigation](investigation-zip-saves.md).
+
+## Before the first folder save
 
 Keep a complete backup of the original folder. Load the original with its
 usual mods. Use **Save As** and a new folder. Restart the game and check the
@@ -128,12 +153,13 @@ all native files and all consumer files together.
 | Current inventory and snapshot | Require the same save ID, all required sections and matching native files. |
 | Any earlier development format | Stop the load of module data and report an unsupported format. |
 | A partial pair, a mixed pair, a damaged record or an unsupported version | Stop module and connection changes. Keep the original data. |
-| `terrain_reload` | Use a matching in-memory image once. Do not write folder companions or issue a save notification. A ZIP archive alone cannot supply this image. |
+| ZIP load through `terrain_reload` | Read both records from the selected ZIP. Require matching extracted game files. |
+| Internal reload through `terrain_reload` | Use a matching in-memory image once. Do not write folder companions or issue a save notification. |
 
 The file names are `ModularFramework.inventory` and `ModularFramework.snapshot`.
 Both records use version 1 during development. The first release will
 establish the compatibility baseline. Until then, a change to the format
-can invalidate a development save. A successful folder save gets a new
+can invalidate a development save. Each successful folder or ZIP save gets a new
 128-bit ID, even during a pause.
 
 ## How the framework checks a save
@@ -185,7 +211,7 @@ usually keeps the folder ID. A copy to a different folder can change the
 write times. All recorded files must still match. When you restore a backup,
 copy the complete save into a new folder. Do not mix files from two saves.
 
-For a normal overwrite the framework writes `ModularFramework.saving`
+For a folder overwrite the framework writes `ModularFramework.saving`
 with a new ID before the native write. An interrupted destination keeps
 its existing marker or temporary files during the native write.
 The game creates new folders itself.
@@ -235,7 +261,7 @@ ID or its independent inventory digest.
 ## Owner checks in disposable republics
 
 Use test copies only. Keep the original control save unchanged. Use folder
-saves. ZIP archives do not include the framework files.
+saves except for the ZIP checks.
 
 You can read both IDs with the [save service](save-events.md). For a file
 check after the game stops, open a copy of `ModularFramework.inventory`
@@ -281,11 +307,14 @@ version 1 in a read-only hex viewer.
 6. Repeat with a consumer and with the framework disabled on a test copy.
    Check the consumer's matching file and the log. Test the internal reload
    separately. Report any mismatch before release.
-7. With a version 2 subscriber, save to a folder such as `café`. Restart
-   and check both plugins. Test one manual ZIP save and one ZIP autosave.
-   Check for the warning and no notification to the subscriber. Verify
-   that a folder save, a folder autosave and an internal reload cause no
-   ZIP warning. Change republics while the warning is visible.
+7. Test a new ZIP, a paused overwrite and a rotating ZIP autosave.
+   Check the two archived files and a new ID each time. Restart and check
+   the equipment, wear, orders and connections. Repeat with a renamed ZIP
+   and a folder with the same name. Load a ZIP with no inventory after a
+   good ZIP. Check that the modules stay inactive. Test an internal reload.
+   With a version 2 subscriber, save to a folder such as `café` and check
+   both plugins. A ZIP save must show the subscriber warning and give no
+   callback. Return to folder saves and check the next notification.
 
 8. Give a module category some wear. Start a service order. Save to a
    new folder. Record the bill and wear. Complete the order. Overwrite

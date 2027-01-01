@@ -217,6 +217,13 @@ A building that moves in the list after a demolition keeps its equipment and wor
 The framework retires the old ID when the game destroys a building or creates one
 at the same address. Check the log for `building lifetime hooks create=1 destroy=1`.
 
+A separate check finds incomplete buildings and missed removals. Each call checks up
+to 512 tracked buildings. If the list order changes, the check can search the full list
+up to four times per call. It keeps the new positions for the next check. After a full
+pass, the framework waits one second before it starts again. Large republics can take
+several seconds to complete one pass. The construction and demolition hooks still
+retire the old ID immediately.
+
 The building constructor, destructor, save, import, world initialization and release
 hooks accept the original game entries and recognized Tesmio jumps.
 Other plugins are optional. An unknown entry disables inventory editing.

@@ -1,4 +1,4 @@
-Module Framework 0.6.1
+Module Framework 0.6.2
 
 Use the Module Library to compare equipment and costs. Open Modules in a
 completed building to install, replace or remove equipment. A compatible
@@ -31,15 +31,20 @@ Settings
    Save a copy of your settings before each Workshop update.
 
 Protect your saves
-Use a disposable republic for this candidate. Turn off ZIP for manual
-saves and autosaves. ZIP archives omit equipment. If a ZIP warning appears,
-use Save As with compression off. Restart and check the new folder.
-Back up the complete save folder before an update. Keep the inventory,
-snapshot and dependent mod files with the original game files. Use ASCII
-folder names for mods that use version 1 of the save service.
+Use a disposable republic for this candidate. Manual ZIP saves and ZIP
+autosaves include the module inventory and snapshot. Back up the complete
+ZIP or save folder before an update or overwrite. If another mod needs
+folder save notifications, turn off ZIP for manual saves and autosaves.
+Use ASCII folder names for version 1 of the save service.
+
+If the framework cannot verify a ZIP save, keep the last good save.
+Use Save As with compression off. Restart and check the new folder.
+If a ZIP has missing or invalid module data, modules stay inactive.
+Load a complete backup. A ZIP from an earlier build cannot restore
+equipment that the game did not save.
 
 Start with default modules
-If both framework files are missing, select Initialize inventory.
+If a folder has neither framework file, select Initialize inventory.
 If the framework rejects module data, select Reset module data if available.
 Select Confirm to use defaults for all buildings. You lose previous module
 choices, wear and orders. The next folder save can overwrite the old data.

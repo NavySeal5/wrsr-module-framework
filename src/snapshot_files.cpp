@@ -10,7 +10,6 @@
 namespace mbf::save {
 namespace {
 namespace fs = std::filesystem;
-constexpr std::array originalFiles{L"header.bin", L"buildings.bin", L"buildings_game.bin", L"vehicles.bin"};
 
 void check(bool valid) {
     if (!valid)

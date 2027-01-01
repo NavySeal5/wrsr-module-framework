@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <string_view>
 
 struct TsmHost;
@@ -91,6 +92,12 @@ void start_installation(const TsmHost&, bool) noexcept;
 void set_delivery(int (*delivers)(const char*)) noexcept;
 // Without module construction: only the repair cost in the reconstruction bill.
 void start_repair_bill(const TsmHost&) noexcept;
+// Addresses are identity tokens only. Read buildings through the live list.
+using OfficeIndex = std::map<unsigned, uintptr_t>;
+void publish_offices(OfficeIndex index) noexcept;
+void discover_offices() noexcept;
+void office_building_changed(const Byte* building, bool created) noexcept;
+void reset_installation() noexcept;
 void service_installation(uint64_t) noexcept;
 // True while the building has an active module installation order.
 bool module_order_active(const Byte* building) noexcept;
@@ -141,7 +148,9 @@ enum class InventoryNotice {
     timeout,
     firstUse,
     saveFailed,
+    zipLoad,
     zip,
+    zipSubscriber,
     subscriber,
     inactive,
     orders,

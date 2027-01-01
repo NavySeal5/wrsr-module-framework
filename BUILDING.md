@@ -6,6 +6,9 @@ The offline and SDK tests require the x64 Microsoft Macro Assembler (ml64.exe). 
 
 The standalone installer uses Dear ImGui 1.92.8 with the Direct3D 11 backend. The default source directory is `third_party/imgui`. Set `MBF_IMGUI_DIR` to use another local copy of that version. No other plugin DLL is required for rendering. Keep `Dear-ImGui-LICENSE.txt` from the build directory with the DLL.
 
+The vcpkg manifest supplies miniz 3.1.0 for the ZIP reader. The build links
+it statically. Keep `miniz-LICENSE.txt` from the build directory with the DLL.
+
 For a full build, use the Vanilla UI Extender 1.21 or later header `third_party/vanilla-ui-extender/vanilla_ui_extender_api.h`. Set the CMake cache variable `VUE_SDK` to use a different header directory. Offline builds do not need this header.
 
 The full build uses Windows Imaging Component for [module PNG icons](docs/building-modules.md#png-icons).

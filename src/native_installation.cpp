@@ -13,15 +13,19 @@
 #include <charconv>
 #include <intrin.h>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "native_status.hpp"
 
 namespace mbf::native {
 
 Byte* tracked_building(std::string_view);
+std::optional<grid::Site> tracked_site(const Byte*);
 std::string building_anchor(const Byte*, std::string_view, uint32_t);
 namespace {
 using namespace installation;
@@ -296,12 +300,7 @@ bool wants_reconstruction(Byte* office, Byte* b) {
 float machine_wear(Byte* b) {
     return reinterpret_cast<float (*)(Byte*, Byte*)>(host->exeBase + priority::machineWearRva)(world(), b);
 }
-bool wants_machines(Byte* office, Byte* b) {
-    if (get<Byte>(office, 0x11bc))
-        return false;
-    const auto wear = machine_wear(b);
-    return wear > 0 && wear >= get<float>(office, 0xe54);
-}
+
 // An assigned office waits for the reconstruction of this building.
 bool linked_reconstruction(Byte* b) {
     const auto links = get<Range>(b, 0x880);
@@ -489,12 +488,12 @@ int build(Byte* w, Byte* b, Byte machines, Byte* output) {
     }
 }
 std::unique_ptr<grid::Installation> active_order(Byte* b) {
-    auto m = get<std::array<float, 16>>(b, 0x320);
-    auto asset = get<std::array<char, 64>>(get<Byte*>(b, 0x318), 0);
-    if (!std::isfinite(m[12]) || !std::isfinite(m[14]))
-        throw std::runtime_error("invalid position");
-    auto ticket = connections::installation(
-        {std::string(asset.data(), strnlen(asset.data(), asset.size())), m[12], m[14]});
+    // Native work can finish on a target with no building definition. Check the order before
+    // reading building fields. resolve() still checks the live building and its exact placement.
+    const auto site = tracked_site(b);
+    if (!site)
+        return {};
+    auto ticket = connections::installation(*site);
     if (!ticket || ticket->phase != grid::InstallPhase::active || resolve(*ticket) != b ||
         get<float>(b, 0x604) != 1)
         return {};
@@ -507,16 +506,13 @@ void release_order(Byte* w, Byte* b) {
     // A cancellation can call the same cleanup routine from another site.
     if (_ReturnAddress() == host->exeBase + 0x174a56 && w == world()) {
         try {
-            if (get<Byte>(b, 0x879) && get<int>(w, 0x5e4) > 0) {
-                if (auto ticket = active_order(b)) {
-                    const auto flags = get<uint16_t>(b, 0x608);
-                    Observation observed;
-                    const auto state = status(b, ticket->recipe, observed);
-                    const bool recorded =
-                        current.record(observed.key(b, *ticket), flags, state, observed.bill());
-                    host->log("MBF installation release module=%s id=%u flags=%04x funded=%d",
-                              ticket->module.c_str(), get<unsigned>(b, 0), unsigned(flags), int(recorded));
-                }
+            if (auto ticket = active_order(b); ticket && get<Byte>(b, 0x879) && get<int>(w, 0x5e4) > 0) {
+                const auto flags = get<uint16_t>(b, 0x608);
+                Observation observed;
+                const auto state = status(b, ticket->recipe, observed);
+                const bool recorded = current.record(observed.key(b, *ticket), flags, state, observed.bill());
+                host->log("MBF installation release module=%s id=%u flags=%04x funded=%d",
+                          ticket->module.c_str(), get<unsigned>(b, 0), unsigned(flags), int(recorded));
             }
         } catch (...) {
             current = {};
@@ -623,43 +619,134 @@ void increase_wear(Byte* w, Byte* b) noexcept {
     }
     reinterpret_cast<Repair>(previousIncrease)(w, b);
 }
-// Construction offices, as building IDs. The search uses a part of the list at each service call.
+constexpr unsigned scanBatch = 64, profileBatch = 8, scanLimit = 1024;
 struct Offices {
-    std::set<unsigned> ids, found;
-    size_t next{};
-    // One full search is complete.
-    bool complete{};
+    OfficeIndex ids;
+    unsigned next{}, remaining{};
+    bool complete{}, updating{};
+    bool available() const {
+        return complete && !updating;
+    }
 } offices;
-void search_offices() {
+
+// Constructors also run for roads and before the game assigns the final ID.
+// Keep only address values until the next refresh. Do not read through them.
+struct OfficeChanges {
+    std::mutex guard;
+    std::set<uintptr_t> pending;
+    bool watching{}, removed{};
+    void reset(bool enabled) {
+        std::lock_guard lock(guard);
+        pending.clear();
+        removed = false;
+        watching = enabled;
+    }
+} officeChanges;
+
+std::span<Byte* const> checked_building_list() {
     const auto first = get<Address>(world(), 0x11bb8), last = get<Address>(world(), 0x11bc0);
-    if (!first || last < first || (last - first) % 8 || (last - first) / 8 >= 1000000)
+    if (last < first || (last - first) % 8 || (last - first) / 8 >= 1000000 ||
+        (last != first && (!first || !host->readablePtr(std::bit_cast<Byte*>(first), last - first))))
+        throw std::runtime_error("invalid building list");
+    return {std::bit_cast<Byte* const*>(first), (last - first) / 8};
+}
+void update_offices() {
+    std::lock_guard lock(officeChanges.guard);
+    auto& pending = officeChanges.pending;
+    if (!officeChanges.removed && pending.empty()) {
+        offices.updating = false;
         return;
-    const size_t count = (last - first) / 8;
-    for (unsigned n = 0; n < 1024 && offices.next < count; ++n, ++offices.next) {
-        try {
-            const auto id = static_cast<unsigned>(offices.next);
-            auto* b = building_at(id);
-            if (b && is_office(b)) {
-                offices.found.insert(id);
-                offices.ids.insert(id);
-            }
-        } catch (const std::exception&) {
+    }
+    offices.updating = true;
+    const auto list = checked_building_list();
+    if (officeChanges.removed) {
+        // A single demolition can shift every later office down one slot.
+        // Match the exact address in the live list before changing a slot number.
+        OfficeIndex shifted;
+        std::erase_if(offices.ids, [&](const auto& entry) {
+            const auto [id, address] = entry;
+            if (id < list.size() && reinterpret_cast<uintptr_t>(list[id]) == address)
+                return false;
+            if (id && id <= list.size() && reinterpret_cast<uintptr_t>(list[id - 1]) == address)
+                shifted.emplace(id - 1, address);
+            else
+                pending.insert(address);
+            return true;
+        });
+        offices.ids.merge(shifted);
+        officeChanges.removed = false;
+    }
+    // Most new buildings are near the end. Bound searches after a large edit.
+    for (unsigned n = 0; n < 4 && !pending.empty(); ++n) {
+        const auto address = *pending.begin();
+        pending.erase(pending.begin());
+        const auto found = std::find(list.rbegin(), list.rend(), std::bit_cast<Byte*>(address));
+        if (found != list.rend()) {
+            const auto id = static_cast<unsigned>(found.base() - list.begin() - 1);
+            auto* b = *found;
+            if (get<unsigned>(b, 0) == id && is_office(b))
+                offices.ids[id] = address;
+            else
+                offices.ids.erase(id);
         }
     }
-    if (offices.next >= count) {
-        offices.ids.swap(offices.found);
-        offices.found.clear();
-        offices.next = 0;
-        offices.complete = true;
-    }
+    offices.updating = !pending.empty();
 }
+
+// Share values only during one input refresh. The next refresh sees new settings,
+// timer changes and any changes to the native list. Never cache an office pointer.
+struct OfficeSample {
+    unsigned id;
+    float x, z, timer, reconstruction, machines;
+    int range;
+    bool buildingsEnabled, machinesEnabled;
+};
+class OfficeSamples {
+  public:
+    const std::vector<OfficeSample>& read() {
+        if (sampled_ || offices.ids.empty())
+            return rows_;
+        const auto list = checked_building_list();
+        rows_.reserve(offices.ids.size());
+        for (const auto& [id, address] : offices.ids) {
+            if (id >= list.size())
+                continue;
+            const auto* office = list[id];
+            if (reinterpret_cast<uintptr_t>(office) != address || !host->readablePtr(office, 0x11be) ||
+                value<unsigned>(office, 0) != id || !(value<float>(office, 0x604) >= 1) ||
+                value<Byte>(office, 0xea8) || value<int>(office, 0xfc8) < 0)
+                continue;
+            const auto* def = value<Byte*>(office, 0x318);
+            if (!def || !host->readablePtr(def + 0x368, sizeof(unsigned)) ||
+                value<unsigned>(def, 0x368) != 0xc)
+                continue;
+            rows_.push_back({id, value<float>(office, 0x350), value<float>(office, 0x358),
+                             value<float>(office, 0xfc0), value<float>(office, 0xe50),
+                             value<float>(office, 0xe54), value<int>(office, 0xfc8),
+                             !value<Byte>(office, 0x11bd), !value<Byte>(office, 0x11bc)});
+        }
+        sampled_ = true;
+        return rows_;
+    }
+
+  private:
+    // The caller checks the full range before the first read.
+    template <class T> static T value(const Byte* base, size_t offset) {
+        T result;
+        std::memcpy(&result, base + offset, sizeof(T));
+        return result;
+    }
+    bool sampled_{};
+    std::vector<OfficeSample> rows_;
+};
 // Only automatic calls for an active category order use the machine option.
 // The original function still checks structural wear and registers both links.
 using Assign = void (*)(Byte*, Byte*, Byte*, float, Byte, Byte);
 void assign_office(Byte* w, Byte* office, Byte* b, float distance, Byte automatic, Byte notify) {
     if (automatic && categorySearch && b && office && w == world()) {
         try {
-            if (get<Byte>(b, 0x879) && grid::servicing(site_of(b))) {
+            // Some native work targets have no building definition or module inventory.
+            if (get<Byte>(b, 0x879) && get<Byte*>(b, 0x318) && grid::servicing(site_of(b))) {
                 auto ticket = active_order(b);
                 if (ticket && !ticket->service.empty() && (!works(office) || get<Byte>(office, 0x11bc)))
                     return;
@@ -677,48 +764,105 @@ bool in_search(const grid::Site& site, Byte* office, float wear) {
     const auto range = get<int>(office, 0xfc8);
     return std::hypot(site.x - m[12], site.z - m[14]) <= static_cast<float>(range);
 }
-// Sample a bounded part of the building list. No open window is required.
-void scan_categories() {
+void scan_category(unsigned index, double date, OfficeSamples& samples) {
+    auto* b = building_at(index);
+    if (!b || get<float>(b, 0x604) != 1 || !get<Byte>(b, 0xeb2) || get<Byte>(b, 0xea8))
+        return;
+    auto* def = get<Byte*>(b, 0x318);
+    if (!def || !get<Byte>(def, 0xa00))
+        return;
+    const auto site = site_of(b);
+    const auto type = get<unsigned>(def, 0x368);
+    if (!grid::supports_profile(site.asset))
+        return;
+    const auto anchor = building_anchor(b, site.asset, type);
+    auto rows = grid::maintenance(site, type, anchor, date);
+    // Always advance wear. Read the native job fields only if service is possible.
+    if (!offices.available() || offices.ids.empty())
+        return;
+    std::erase_if(rows, [](const auto& row) { return row.busy || !(row.cost.days > 0); });
+    if (rows.empty() || get<int>(world(), 0x5cc) == 0 || get<Byte>(b, 0x879) || !(get<double>(b, 0xec8) > 0))
+        return;
+    std::ranges::sort(rows, std::greater{}, &grid::ServiceRow::wear);
+    for (const auto& row : rows) {
+        const auto wants = [&](const OfficeSample& office) {
+            const auto wear = static_cast<float>(row.wear);
+            if (office.id == index || !grid::service_due(wear, office.machinesEnabled, office.machines) ||
+                std::hypot(site.x - office.x, site.z - office.z) > static_cast<float>(office.range))
+                return false;
+            // Confirm a match against the live building before placing an order.
+            auto* live = building_at(office.id);
+            return live && live != b && in_search(site, live, wear);
+        };
+        if (std::ranges::any_of(samples.read(), wants) && grid::order_service(site, type, anchor, row))
+            break;
+    }
+}
+void scan_categories(std::span<const unsigned> candidates, OfficeSamples& samples) {
     const auto year = get<int>(world(), 0x5bc), day = get<int>(world(), 0x5b8);
     const auto time = get<float>(world(), 0x5c4);
     if (year < 1000 || year > 3000 || day < 0 || day >= 365 || !(time >= 0 && time <= 60))
         return;
     const double date = year * 365. + day + time / 60.;
-    const auto first = get<Address>(world(), 0x11bb8), last = get<Address>(world(), 0x11bc0);
-    if (!first || last < first || (last - first) % 8 || (last - first) / 8 >= 1000000)
-        return;
-    static unsigned cursor{};
-    const auto count = (last - first) / 8;
-    if (cursor >= count)
-        cursor = 0;
-    for (unsigned n = 0; n < 512 && cursor < count; ++n) {
-        auto* b = building_at(cursor++);
-        if (!b || get<float>(b, 0x604) != 1 || !get<Byte>(b, 0xeb2) || get<Byte>(b, 0xea8))
-            continue;
-        auto* def = get<Byte*>(b, 0x318);
-        if (!def || !get<Byte>(def, 0xa00))
-            continue;
-        const auto site = site_of(b);
-        const auto type = get<unsigned>(def, 0x368);
-        if (!grid::supports_profile(site.asset))
-            continue;
-        const auto anchor = building_anchor(b, site.asset, type);
-        auto rows = grid::maintenance(site, type, anchor, date);
-        if (!offices.complete || get<int>(world(), 0x5cc) == 0 || get<Byte>(b, 0x879) ||
-            !(get<double>(b, 0xec8) > 0))
-            continue;
-        std::ranges::sort(rows, std::greater{}, &grid::ServiceRow::wear);
-        for (const auto& row : rows) {
-            if (row.busy || !(row.cost.days > 0))
-                continue;
-            const auto wants = [&](unsigned id) {
-                auto* office = building_at(id);
-                return office && office != b && in_search(site, office, static_cast<float>(row.wear));
-            };
-            if (std::ranges::any_of(offices.ids, wants) && grid::order_service(site, type, anchor, row))
-                break;
+    for (const auto index : candidates) {
+        try {
+            scan_category(index, date, samples);
+        } catch (const std::exception& e) {
+            host->log("MBF category scan skipped id=%u. %s", index, e.what());
         }
     }
+}
+// Use one pass for both searches. Validate the two field ranges once per building.
+// Check each selected ID again before using it for maintenance or office assignment.
+void scan_buildings(bool categories, OfficeSamples& samples) {
+    const auto first = get<Address>(world(), 0x11bb8), last = get<Address>(world(), 0x11bc0);
+    if ((!first && last) || last < first || (last - first) % 8 || (last - first) / 8 >= 1000000)
+        throw std::runtime_error("invalid building list");
+    const auto count = static_cast<unsigned>((last - first) / 8);
+    const auto end = std::min(count, offices.next + std::min(scanBatch, offices.remaining));
+    // Repair only the slots in this batch. Never replace newly discovered offices
+    // with an older snapshot when the maintenance cursor wraps.
+    offices.ids.erase(offices.ids.lower_bound(count), offices.ids.end());
+    std::array<unsigned, profileBatch> candidates{};
+    size_t used{};
+    while (offices.next < end && used < candidates.size()) {
+        const auto id = offices.next++;
+        --offices.remaining;
+        auto* slot = std::bit_cast<Byte*>(first) + static_cast<size_t>(id) * 8;
+        if (!host->readablePtr(slot, sizeof(Byte*)))
+            continue;
+        Byte* b{};
+        std::memcpy(&b, slot, sizeof(b));
+        if (!b) {
+            offices.ids.erase(id);
+            continue;
+        }
+        if (!host->readablePtr(b, 0x318 + sizeof(Byte*)))
+            continue;
+        unsigned index{};
+        Byte* def{};
+        std::memcpy(&index, b, sizeof(index));
+        std::memcpy(&def, b + 0x318, sizeof(def));
+        if (index != id || !def || !host->readablePtr(def, 0x368 + sizeof(unsigned)))
+            continue;
+        unsigned type{};
+        std::memcpy(&type, def + 0x368, sizeof(type));
+        if (type == 0xc)
+            offices.ids[id] = reinterpret_cast<uintptr_t>(b);
+        else
+            offices.ids.erase(id);
+        const auto* name = reinterpret_cast<const char*>(def);
+        if (categories && grid::supports_profile({name, strnlen(name, 64)}))
+            candidates[used++] = id;
+    }
+    if (offices.next >= count) {
+        offices.next = offices.remaining = 0;
+        if (!offices.complete)
+            officeChanges.reset(true);
+        offices.complete = true;
+    }
+    if (used)
+        scan_categories(std::span(candidates).first(used), samples);
 }
 // The hold of one building with a queued head.
 struct Turns {
@@ -732,21 +876,25 @@ const char* turn_name(maintenance::Turn turn) {
     return turn == maintenance::Turn::reconstruction ? "building reconstruction" : "machine replacement";
 }
 // True while the building waits for the game's own work.
-bool held(const grid::Installation& ticket, Byte* b, uint64_t now) {
+bool held(const grid::Installation& ticket, Byte* b, uint64_t now, OfficeSamples& samples) {
     auto& entry = turns[ticket.site];
     const uint64_t elapsed = entry.sampled && get<int>(world(), 0x5cc) != 0 ? now - entry.last : 0;
     entry.last = now;
     entry.sampled = true;
+    const auto& officesNow = samples.read();
+    const auto target = get<unsigned>(b, 0);
+    const auto wear = get<double>(b, 0xec8);
+    std::optional<float> machines;
     std::vector<maintenance::Office> wanting;
-    for (const auto id : offices.ids) {
-        try {
-            auto* office = building_at(id);
-            if (!office || office == b || !works(office))
-                continue;
-            wanting.push_back({id, get<float>(office, 0xfc0), wants_reconstruction(office, b),
-                               wants_machines(office, b), get<double>(b, 0xec8) > 0});
-        } catch (const std::exception&) {
-        }
+    wanting.reserve(officesNow.size());
+    for (const auto& office : officesNow) {
+        if (office.id == target)
+            continue;
+        if (office.machinesEnabled && !machines)
+            machines = machine_wear(b);
+        wanting.push_back(
+            {office.id, office.timer, office.buildingsEnabled && wear > 0 && wear >= office.reconstruction,
+             office.machinesEnabled && machines && *machines > 0 && *machines >= office.machines, wear > 0});
     }
     const bool expired = entry.hold.expired();
     const auto turn = entry.hold.update(wanting, elapsed);
@@ -767,7 +915,7 @@ bool held(const grid::Installation& ticket, Byte* b, uint64_t now) {
                                                                                                  0.0);
     return true;
 }
-void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
+void start_order(const grid::Installation& ticket, Byte* b, uint64_t now, OfficeSamples& samples) {
     const auto links = get<Range>(b, 0x880);
     auto* def = get<Byte*>(b, 0x318);
     // A native job has its turn. The order waits.
@@ -790,8 +938,15 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
     }
     if (unknownOrders.erase(wait_key(ticket)))
         signals::order(ticket, MBF_EVENT_ORDER_RESUMED);
-    if (nativePriority && (!offices.complete || held(ticket, b, now)))
-        return;
+    if (nativePriority) {
+        try {
+            if (!offices.available() || held(ticket, b, now, samples))
+                return;
+        } catch (const std::exception& e) {
+            host->log("MBF installation priority deferred. %s", e.what());
+            return;
+        }
+    }
     // Wait a short time for wear. Never change wear for registration.
     // The native start moves the deferred wear at +EB8 to +EC8.
     const auto wear = get<double>(b, 0xec8);
@@ -856,6 +1011,8 @@ void start_order(const grid::Installation& ticket, Byte* b, uint64_t now) {
 }
 // Time without maintenance before the existing orders complete, and the permitted gap between samples.
 constexpr uint64_t offDelay = 2000, offGap = 1000;
+uint64_t nextService{}, sampled{};
+std::optional<uint64_t> offSince;
 // Completes an order without cost. The next service call installs the module.
 void complete_free(const grid::Installation& ticket, Byte* b) {
     auto next = ticket;
@@ -911,24 +1068,114 @@ bool module_order_active(const Byte* building) noexcept {
         return false;
     }
 }
-void service_installation(uint64_t now) noexcept {
-    static uint64_t next{};
-    if (!host || now < next)
+void publish_offices(OfficeIndex index) noexcept {
+    if (!ready || !nativePriority)
         return;
-    next = now + 250;
+    offices = {};
+    offices.ids = std::move(index);
+    offices.complete = true;
+    officeChanges.reset(true);
+    host->log("MBF construction offices ready. Count=%zu", offices.ids.size());
+}
+// New maps and saves without module data have no inventory pass to reuse.
+void discover_offices() noexcept {
+    if (!ready || !nativePriority)
+        return;
+    try {
+        const auto list = checked_building_list();
+        OfficeIndex index;
+        // A definition can serve many buildings. The cache lasts only for this synchronous load.
+        std::unordered_map<const Byte*, bool> types;
+        for (unsigned id = 0; id < list.size(); ++id) {
+            const auto* building = list[id];
+            if (!building)
+                continue;
+            if (!host->readablePtr(building, 0x318 + sizeof(Byte*)))
+                throw std::runtime_error("unreadable building");
+            unsigned observed{};
+            const Byte* def{};
+            std::memcpy(&observed, building, sizeof(observed));
+            std::memcpy(&def, building + 0x318, sizeof(def));
+            if (observed != id)
+                throw std::runtime_error("temporary building ID");
+            if (!def)
+                continue;
+            const auto [it, added] = types.try_emplace(def);
+            if (added)
+                it->second = get<unsigned>(def, 0x368) == 0xc;
+            if (it->second)
+                index.emplace(id, reinterpret_cast<uintptr_t>(building));
+        }
+        publish_offices(std::move(index));
+    } catch (...) {
+        offices = {};
+        host->log("MBF construction office search deferred.");
+    }
+}
+void office_building_changed(const Byte* building, bool created) noexcept {
+    if (!building)
+        return;
+    try {
+        std::lock_guard lock(officeChanges.guard);
+        if (!officeChanges.watching)
+            return;
+        const auto address = reinterpret_cast<uintptr_t>(building);
+        if (created)
+            officeChanges.pending.insert(address);
+        else {
+            officeChanges.pending.erase(address);
+            officeChanges.removed = true;
+        }
+    } catch (...) {
+        // The maintenance pass also checks each slot.
+        host->log("MBF construction office update deferred.");
+    }
+}
+void reset_installation() noexcept {
+    officeChanges.reset(false);
+    offices = {};
+    turns.clear();
+    wearWaits.clear();
+    keptBills.clear();
+    unknownOrders.clear();
+    repairFailures.clear();
+    nextService = sampled = 0;
+    offSince.reset();
+}
+void service_installation(uint64_t now) noexcept {
+    if (!host)
+        return;
+    const bool due = now >= nextService;
+    if (!due && !offices.remaining && !offices.updating)
+        return;
     const bool off = maintenance_off();
     try {
-        grid::set_free(requested && off);
+        if (due) {
+            nextService = now + 250;
+            grid::set_free(requested && off);
+        }
         if (!ready)
             return;
-        if (categorySearch && !off && grid::usable()) {
-            search_offices();
+        OfficeSamples samples;
+        // Continue a partial search on subsequent frames. Only the 250 ms tick can
+        // start another pass or advance the work queue. Never catch up in one frame.
+        const bool usable = grid::usable();
+        if (usable)
+            update_offices();
+        if (off || !usable)
+            offices.remaining = 0;
+        else if (categorySearch || !due) {
+            if (due)
+                offices.remaining = scanLimit;
             try {
-                scan_categories();
+                scan_buildings(categorySearch, samples);
             } catch (const std::exception& e) {
+                offices.remaining = 0;
                 host->log("MBF category scan skipped. %s", e.what());
             }
         }
+        if (!due)
+            return;
         const auto tickets = connections::installations();
         for (const auto& t : grid::take_dropped())
             host->log("MBF installation dropped from queue module=%s%s. No room or missing requirement",
@@ -938,17 +1185,18 @@ void service_installation(uint64_t now) noexcept {
             return it != tickets.end() && it->site == site && it->phase == grid::InstallPhase::queued;
         };
         std::erase_if(turns, [&](const auto& entry) { return !waits(entry.first); });
-        if ((!categorySearch || off) && nativePriority &&
-            std::any_of(tickets.begin(), tickets.end(), [](const grid::Installation& ticket) {
-                return ticket.phase == grid::InstallPhase::queued;
-            }))
-            search_offices();
-        else if (!categorySearch || off)
-            offices = {};
+        if (!categorySearch) {
+            if (!off && nativePriority && usable &&
+                std::any_of(tickets.begin(), tickets.end(), [](const grid::Installation& ticket) {
+                    return ticket.phase == grid::InstallPhase::queued;
+                })) {
+                offices.remaining = scanLimit;
+                scan_buildings(false, samples);
+            } else
+                offices.remaining = 0;
+        }
         // The setting can be zero for a short time during a load. A gap in the samples, or no order,
         // starts the time again.
-        static std::optional<uint64_t> offSince;
-        static uint64_t sampled{};
         if (!off || tickets.empty() || now - sampled > offGap)
             offSince.reset();
         if (off && !tickets.empty() && !offSince)
@@ -968,7 +1216,7 @@ void service_installation(uint64_t now) noexcept {
                 switch (ticket.phase) {
                 case grid::InstallPhase::queued:
                     if (!off)
-                        start_order(ticket, b, now);
+                        start_order(ticket, b, now, samples);
                     else if (settled && !get<Byte>(b, 0x879) && !get<Byte>(b, 0xea8) &&
                              get<float>(b, 0x604) == 1)
                         complete_free(ticket, b);

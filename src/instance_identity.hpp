@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -83,11 +85,13 @@ class InstanceTable {
             return 0;
         const auto original = anchor.substr(0, split);
         const auto index = parse(original).index;
-        if (hint)
-            *hint = index;
         std::lock_guard lock(guard_);
         const auto found = state_.rows.find(index);
-        return found != state_.rows.end() && found->second.anchor == anchor ? found->second.pointer : 0;
+        if (found == state_.rows.end() || found->second.anchor != anchor)
+            return 0;
+        if (hint)
+            *hint = found->second.hint;
+        return found->second.pointer;
     }
 
     void clear() {
@@ -104,43 +108,82 @@ class InstanceTable {
         return tracked;
     }
 
-    // The grid needs a lifetime pass only after at least one tracked identity disappears.
-    bool take_retirements() {
+    struct Location {
+        std::string asset;
+        Placement placement;
+    };
+    [[nodiscard]] std::optional<Location> location_of(std::uintptr_t pointer) const {
         std::lock_guard lock(guard_);
-        const bool changed = state_.retired;
-        state_.retired = false;
-        return changed;
+        const auto index = state_.indices.find(pointer);
+        if (index == state_.indices.end())
+            return std::nullopt;
+        const auto& row = state_.rows.at(index->second);
+        return Location{row.original.substr(0, row.assetLength), row.placement};
+    }
+    struct Retirements {
+        std::vector<Location> sites;
+        bool all{};
+        explicit operator bool() const {
+            return all || !sites.empty();
+        }
+    };
+    Retirements take_retirements() {
+        std::lock_guard lock(guard_);
+        return std::exchange(state_.retired, Retirements{});
     }
 
-    // Check tracked entries only. Call the reader without the lock. Discard its results
-    // if the scan fails or a load changes the world, even if the addresses are the same.
-    template <class Reader> void prune(Reader&& still_complete) {
+    // Visit addresses in order. Never keep an iterator or the lock across native reads.
+    // A changed hint only locates a moved object. Its saved identity stays the same.
+    // A reader can return nullopt to defer an expensive search until the next call.
+    template <class Reader> bool prune(Reader&& still_complete, std::size_t budget = limit) {
         struct Candidate {
-            std::uint32_t index;
+            std::uint32_t index, hint;
             std::uintptr_t pointer;
             std::uint64_t serial;
+            bool keep{};
         };
         std::uint64_t world;
-        std::vector<Candidate> retired;
+        std::vector<Candidate> batch;
+        bool more;
         {
             std::lock_guard lock(guard_);
             world = world_;
-            retired.reserve(state_.rows.size());
-            for (const auto& [index, entry] : state_.rows)
-                retired.push_back({index, entry.pointer, entry.serial});
+            batch.reserve(std::min(budget, state_.rows.size()));
+            auto it = state_.indices.upper_bound(state_.resumeAfter);
+            for (; it != state_.indices.end() && batch.size() < budget; ++it) {
+                const auto& entry = state_.rows.at(it->second);
+                batch.push_back({it->second, entry.hint, it->first, entry.serial});
+            }
+            more = it != state_.indices.end();
         }
-        std::erase_if(retired,
-                      [&](const Candidate& item) { return still_complete(item.index, item.pointer); });
-        if (retired.empty())
-            return;
+        std::size_t checked{};
+        for (auto& item : batch) {
+            const std::optional<bool> keep = still_complete(item.hint, item.pointer);
+            if (!keep) {
+                more = true;
+                break;
+            }
+            item.keep = *keep;
+            ++checked;
+        }
         std::lock_guard lock(guard_);
         if (world != world_)
-            return;
-        for (const auto& item : retired) {
+            return false;
+        for (std::size_t i = 0; i < checked; ++i) {
+            const auto& item = batch[i];
             const auto found = state_.rows.find(item.index);
-            if (found != state_.rows.end() && found->second.serial == item.serial)
+            if (found == state_.rows.end() || found->second.serial != item.serial)
+                continue;
+            if (item.keep)
+                found->second.hint = item.hint;
+            else
                 state_.forget(item.pointer);
         }
+        if (!more)
+            state_.resumeAfter = 0;
+        else if (checked)
+            state_.resumeAfter = batch[checked - 1].pointer;
+        return more;
     }
 
     // Supply a complete, stable scan. This also catches reuse of both the index and
@@ -150,7 +193,7 @@ class InstanceTable {
         for (auto it = state_.rows.begin(); it != state_.rows.end();) {
             const auto found = live.find(it->second.original);
             if (found == live.end() || found->second != it->second.pointer) {
-                state_.retired = true;
+                state_.retired.all = true;
                 state_.indices.erase(it->second.pointer);
                 it = state_.rows.erase(it);
             } else {
@@ -333,22 +376,34 @@ class InstanceTable {
         std::uint32_t type;
         Placement placement;
         std::string anchor;
+        std::uint32_t hint;
         Entry(const std::string& key, std::uintptr_t address, std::uint64_t id, const Parsed& parsed)
             : original(key), pointer(address), serial(id), assetLength(parsed.assetLength), type(parsed.type),
-              placement(parsed.bits), anchor(key + "#" + hex(id)) {}
+              placement(parsed.bits), anchor(key + "#" + hex(id)), hint(parsed.index) {}
     };
     struct State {
         std::uint64_t last{};
         std::uint32_t spare{std::numeric_limits<std::uint32_t>::max()};
         std::unordered_map<std::uint32_t, Entry> rows;
         std::map<std::uintptr_t, std::uint32_t> indices;
-        bool retired{};
+        Retirements retired;
+        std::uintptr_t resumeAfter{};
 
         void forget(std::uintptr_t pointer) {
             const auto it = indices.find(pointer);
             if (it != indices.end()) {
-                retired = true;
-                rows.erase(it->second);
+                auto row = rows.find(it->second);
+                auto& entry = row->second;
+                // The native destructor must invalidate the serial even if allocation fails.
+                if (!retired.all) {
+                    try {
+                        entry.original.resize(entry.assetLength);
+                        retired.sites.push_back({std::move(entry.original), entry.placement});
+                    } catch (...) {
+                        retired.all = true;
+                    }
+                }
+                rows.erase(row);
                 indices.erase(it);
             }
         }

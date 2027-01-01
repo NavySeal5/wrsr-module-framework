@@ -209,8 +209,20 @@ wear is zero and the collected wear is not, the framework calls the game functio
 
 ### Limits
 
-- The first order waits until the framework has read all buildings one time. It
-  reads 1024 buildings in each step of 250 ms.
+- The framework records construction offices when it loads the inventory.
+  It uses the list only after the game assigns stable building IDs.
+  For a new map or a save without module data, it reads the building list
+  once when the module data becomes available.
+- Construction and demolition cause a check of the live list. The framework
+  checks up to four pending addresses per input refresh. It confirms the ID,
+  type and completion of an office before it uses the office.
+- The maintenance search also corrects the office list. It checks up to
+  64 entries or eight matching profiles per input refresh, with a limit of
+  1024 entries per 250 ms. If the first search fails, the queue waits for this
+  search to finish. The normal queue interval stays at 250 ms.
+- The maintenance search and waiting orders use the same office data for one
+  input refresh. The framework checks a matching office again before it places
+  a service order. It reads the new settings on the next refresh.
 - The hold uses the scan timer of the office. It does not know the distance or
   the capacity of the office.
 - If the priority bindings do not match, the queue works without the priority.
@@ -259,6 +271,9 @@ and a construction office with materials and workers.
    Check that the later order goes.
 4. Run the simulation. Check that the orders complete one at a time and in order.
 5. Save and reload with a queue, one time paused and one time during a job.
+   Check the log for `MBF construction offices ready`. Check the first order
+   after the load. Build an office, then remove an earlier building. Check
+   that the remaining offices can still take work.
 6. During a module job, let the building wear above the office threshold. Check
    that the module completes and the reconstruction starts next.
 7. Repeat for machine replacement. Then make both due. Check that reconstruction

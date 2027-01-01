@@ -221,6 +221,104 @@ TEST_CASE("Invalid package replacement bills cannot publish a partial profile") 
     CHECK(production->amount == .5);
 }
 
+TEST_CASE("Provider deadlines spread across sites and survive a save between updates") {
+    grid::clear();
+    grid::enable_installation(false);
+    constexpr unsigned count = 20;
+    static std::array<unsigned, 9> events{};
+    static std::array<double, count> ticks{}, days{};
+    static unsigned tickCalls{}, dayCalls{}, checked{};
+    static bool invalid{};
+    events = {};
+    ticks = days = {};
+    tickCalls = dayCalls = checked = 0;
+    invalid = false;
+    const auto callback = +[](const MbfBehaviourContext* ctx, uint32_t event) -> uint32_t {
+        ++events.at(event);
+        if (event != MBF_BEHAVIOUR_UPDATE)
+            return MBF_OK;
+        const auto i = static_cast<unsigned>(ctx->site->x);
+        const std::string_view binding(ctx->binding);
+        if (binding == "short") {
+            ++tickCalls;
+            ticks.at(i) += ctx->elapsedDays;
+        } else if (binding == "daily") {
+            ++dayCalls;
+            days.at(i) += ctx->elapsedDays;
+        } else
+            invalid = true;
+        return MBF_OK;
+    };
+    const MbfBehaviour behaviour{sizeof(MbfBehaviour),    1, "timer:meter", nullptr, callback, 0, nullptr,
+                                 {MBF_UPDATE_TICKS, 4, 1}};
+    REQUIRE(providers::service().registerBehaviour(&behaviour) == MBF_OK);
+    constexpr char json[] = R"({"version":1,"equipment":[
+      {"id":"timer:part","category":"timer:slot","slots":1,"behaviours":[
+        {"id":"timer:meter","binding":"short"},
+        {"id":"timer:meter","binding":"daily","schedule":{"minutes":1440}},
+        {"id":"timer:meter","binding":"passive","schedule":{"eventsOnly":true}}]}]})";
+    REQUIRE(effect_service().loadEquipment("timer", json, sizeof(json) - 1) == MBF_OK);
+    const MbfBuildingGroup group{"timer:slot", "Meters", 1, 0, nullptr};
+    const MbfBuildingProfile profile{sizeof(profile), 6, "timer_plant", 1, &group};
+    const MbfGridPart part{"timer:part", "Meter", "Meter", nullptr, 1};
+    REQUIRE(grid::service().configure(&profile, &part, 1, nullptr) == MBF_OK);
+    grid::set_anchor_check([](std::string_view) {
+        ++checked;
+        return true;
+    });
+    grid::Anchors sites;
+    for (unsigned i = 0; i < count; ++i) {
+        const grid::Site site{profile.asset, static_cast<float>(i), 1};
+        const auto anchor = "plant:" + std::to_string(i);
+        sites.emplace(site, anchor);
+        REQUIRE(grid::change(*grid::view(site, 6, anchor), 0, part.id));
+    }
+    grid::update_providers(100.);
+    REQUIRE(events[MBF_BEHAVIOUR_ACTIVATE] == count * 3);
+    for (unsigned step = 1; step <= 8; ++step) {
+        const auto now = 100. + .25 * step;
+        checked = 0;
+        const auto before = tickCalls;
+        grid::update_providers(now);
+        CHECK(tickCalls == before + count / 4);
+        CHECK(checked < count);
+        const auto visited = checked;
+        grid::update_providers(now);
+        CHECK(checked == visited);
+        CHECK(tickCalls == before + count / 4);
+        if (step == 5) {
+            const auto prior = events;
+            const auto saved = grid::capture(sites);
+            CHECK(events == prior);
+            grid::clear();
+            REQUIRE(grid::restore(saved, sites) == 0);
+            grid::update_providers(now);
+            CHECK(events[MBF_BEHAVIOUR_LOAD] == count * 3);
+            CHECK(events[MBF_BEHAVIOUR_UPDATE] == prior[MBF_BEHAVIOUR_UPDATE]);
+        }
+    }
+    CHECK(dayCalls == count * 2);
+    for (unsigned i = 0; i < count; ++i) {
+        CHECK(ticks[i] >= 1.25);
+        CHECK(ticks[i] <= 2.);
+        CHECK(days[i] >= 1.25);
+        CHECK(days[i] <= 2.);
+    }
+    const auto& [first, key] = *sites.begin();
+    REQUIRE(grid::change(*grid::view(first, 6, key), 0, {}));
+    grid::update_providers(102.);
+    CHECK(events[MBF_BEHAVIOUR_REMOVE] == 3);
+    const auto priorDays = dayCalls;
+    grid::update_providers(112.);
+    CHECK(dayCalls == priorDays + count - 1);
+    for (unsigned i = 1; i < count; ++i)
+        CHECK(days[i] == 12.);
+    CHECK_FALSE(invalid);
+    grid::clear();
+    grid::set_anchor_check(nullptr);
+    grid::update_providers(113.);
+    CHECK(dayCalls == priorDays + count - 1);
+}
 TEST_CASE("Provider updates skip idle sites and wake bindings on inventory changes") {
     grid::clear();
     static std::array<unsigned, 9> events{};
@@ -238,7 +336,8 @@ TEST_CASE("Provider updates skip idle sites and wake bindings on inventory chang
                                      return MBF_OK;
                                  },
                                  0,
-                                 nullptr};
+                                 nullptr,
+                                 {MBF_UPDATE_TICKS, 1, 0}};
     REQUIRE(providers::service().registerBehaviour(&behaviour) == MBF_OK);
     constexpr char json[] = R"({"version":1,"equipment":[
         {"id":"dispatch:gauge","category":"dispatch:slot","slots":1,
@@ -295,7 +394,13 @@ TEST_CASE("Provider updates skip idle sites and wake bindings on inventory chang
     REQUIRE(grid::change(*view(), 0, parts[0].id));
     grid::update_providers(4);
     valid = false;
-    grid::check_lifetimes();
+    checked = 0;
+    grid::check_lifetime({"missing", 0, 0});
+    CHECK(checked == 0);
+    grid::check_lifetime(site);
+    CHECK(checked == 1);
+    CHECK(events[MBF_BEHAVIOUR_RELEASE] == 2);
+    grid::check_lifetime(site);
     CHECK(events[MBF_BEHAVIOUR_RELEASE] == 2);
     grid::clear();
     grid::set_anchor_check(nullptr);

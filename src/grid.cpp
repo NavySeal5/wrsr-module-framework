@@ -104,6 +104,10 @@ struct Repeat {
     std::string id;
     unsigned slot, count;
 };
+struct ProviderSlots {
+    static constexpr size_t none = std::numeric_limits<size_t>::max();
+    size_t ready = none, tick = none, date = none;
+};
 struct Store {
     Inventory inventory;
     uint64_t revision{}, handle{};
@@ -135,6 +139,7 @@ struct Store {
     double retryAfter{};
     bool destructionReported{};
     providers::Runtime providers{};
+    ProviderSlots slots;
     queries::Mask requests{};
 };
 std::mutex guard;
@@ -250,43 +255,122 @@ uint32_t set_default(const char* id, const char* value) noexcept {
     }
 }
 ServiceDays serviceDays{};
-// The site keys survive a map replacement only when restored explicitly. A dirty
-// site runs once, then stays on the update list only while a behaviour is active.
-// Sleeping bindings need lifetime checks, including properties with no behaviour.
+// Keep only changed sites and sites due now on the work list. A building
+// with several behaviours can have a deadline on each clock. Queue it once.
+// Pointers refer to stable map nodes. Unlink before replacement or erasure.
 struct ProviderIndex {
-    // Store addresses are stable in the site map. forget() precedes erasure,
-    // and reset() precedes any swap or clear of the world.
-    std::map<Site, Store*> work, sleeping;
+    using Entry = Stores::value_type;
+    using Batch = std::vector<Entry*>;
+    using Slot = size_t ProviderSlots::*;
+    Batch work;
+    std::map<uint64_t, Batch> ticks;
+    std::map<double, Batch> dates;
+    uint64_t tick{}, sequence{};
     double date{};
     bool hasDate{};
     bool rebuild = true, pending = false;
 
+    static void append(Batch& batch, Entry& entry, Slot slot) {
+        batch.push_back(&entry);
+        entry.second.slots.*slot = batch.size() - 1;
+    }
+    static void unlink(Batch& batch, Store& store, Slot slot) noexcept {
+        auto& i = store.slots.*slot;
+        if (i == ProviderSlots::none)
+            return;
+        batch[i] = batch.back();
+        batch[i]->second.slots.*slot = i;
+        batch.pop_back();
+        i = ProviderSlots::none;
+    }
+    static void cancel(auto& queue, auto key, Store& store, Slot slot) {
+        if (store.slots.*slot == ProviderSlots::none)
+            return;
+        const auto it = queue.find(key);
+        unlink(it->second, store, slot);
+        if (it->second.empty())
+            queue.erase(it);
+    }
+    void unschedule(Store& store) {
+        const auto next = store.providers.next_update();
+        cancel(ticks, next.tick, store, &ProviderSlots::tick);
+        cancel(dates, next.date, store, &ProviderSlots::date);
+    }
+    void enqueue(Entry& entry) {
+        auto& store = entry.second;
+        if (store.slots.ready != ProviderSlots::none)
+            return;
+        append(work, entry, &ProviderSlots::ready);
+        unschedule(store);
+    }
     void dirty(const Site& site, Store& store) noexcept {
         if (rebuild || store.handle || store.foreign || store.anchor.empty() ||
             (store.inventory.records().empty() && !store.providers.bound()))
             return;
-        pending = true;
         try {
-            if (auto node = sleeping.extract(site); node)
-                work.insert(std::move(node));
-            else
-                work.insert_or_assign(site, &store);
+            const auto it = stores.find(site);
+            if (it != stores.end() && &it->second == &store) {
+                pending = true;
+                enqueue(*it);
+            }
         } catch (...) {
-            // Retry the full index at the next step if we could not allocate a key.
             rebuild = true;
         }
     }
-    void forget(const Site& site) {
-        work.erase(site);
-        sleeping.erase(site);
+    void forget(Store& store) {
+        unlink(work, store, &ProviderSlots::ready);
+        unschedule(store);
+    }
+    void clear_queues() noexcept {
+        work.clear();
+        ticks.clear();
+        dates.clear();
+        for (auto& entry : stores)
+            entry.second.slots = {};
     }
     void reset() noexcept {
-        for (auto& [site, store] : stores)
-            store.providers.reset();
-        work.clear();
-        sleeping.clear();
-        hasDate = false;
+        clear_queues();
+        for (auto& entry : stores)
+            entry.second.providers.reset();
+        hasDate = pending = false;
+        tick = sequence = 0;
         rebuild = true;
+    }
+    void collect(auto& queue, auto now) {
+        while (!queue.empty() && queue.begin()->first <= now)
+            enqueue(*queue.begin()->second.back());
+    }
+    void begin(double now) {
+        if (hasDate && now > date)
+            ++tick;
+        date = now;
+        hasDate = true;
+        if (rebuild) {
+            clear_queues();
+            for (auto& entry : stores) {
+                auto& store = entry.second;
+                if (!store.handle && !store.foreign && !store.anchor.empty() &&
+                    (!store.inventory.records().empty() || store.providers.bound()))
+                    enqueue(entry);
+            }
+            rebuild = false;
+        }
+        pending = false;
+        collect(ticks, tick);
+        collect(dates, date);
+    }
+    bool reschedule(Entry& entry) {
+        auto& store = entry.second;
+        const auto next = store.providers.next_update();
+        // Keep per-tick sites in place without moving them between queues.
+        if (next.tick == tick + 1)
+            return true;
+        if (next.tick != std::numeric_limits<uint64_t>::max())
+            append(ticks[next.tick], entry, &ProviderSlots::tick);
+        if (std::isfinite(next.date))
+            append(dates[next.date], entry, &ProviderSlots::date);
+        unlink(work, store, &ProviderSlots::ready);
+        return false;
     }
 } providerIndex;
 
@@ -418,6 +502,8 @@ void bind_anchor(const Site& site, Store& store, std::string_view anchor) {
 
 // The queue of each building, in queue order. A started order is first. A list is never empty.
 std::map<Site, std::vector<Installation>> orders;
+// Keep queue polling independent of the number of inventories.
+std::set<Site> serviceSites;
 std::vector<Installation> dropped;
 size_t reactivated{};
 bool historyInvalid{}, updateFailed{};
@@ -1380,6 +1466,8 @@ Store& ensure(const Site& site, const Profile& p, std::string_view anchor = {}) 
     if (created || it->second.foreign) {
         if (!created) {
             orders.erase(site);
+            serviceSites.erase(site);
+            providerIndex.forget(it->second);
             it->second = {};
         }
         it->second.inventory = p.initial;
@@ -1866,10 +1954,12 @@ std::shared_ptr<const View> view(const Site& site, uint32_t type, std::string_vi
             if (store.handle)
                 return {};
             orders.erase(site);
+            serviceSites.erase(site);
             if (!store.destructionReported)
                 signals::emit(signals::site(site, store.anchor, store.revision, p.type),
                               MBF_EVENT_INVENTORY_DESTROYED);
             queryIndex.update(store, 0);
+            providerIndex.forget(store);
             store = Store{p.initial, ++clockId};
             queryIndex.update(store, store_requests(site, store));
             signals::emit(signals::site(site, anchor, store.revision, p.type), MBF_EVENT_INVENTORY_CREATED);
@@ -2240,7 +2330,9 @@ bool order_service(const Site& site, uint32_t type, std::string_view anchor, con
                         row.category, row.cost,     {}, next_rank()};
     ticket.service = row.category;
     ticket.serviceWear = static_cast<float>(row.wear);
-    store.service = std::make_unique<Installation>(std::move(ticket));
+    auto service = std::make_unique<Installation>(std::move(ticket));
+    serviceSites.insert(site);
+    store.service = std::move(service);
     signals::order(*store.service, MBF_EVENT_ORDER_QUEUED);
     revise(site, store);
     return true;
@@ -2377,10 +2469,11 @@ std::vector<std::pair<Installation, bool>> heads() {
     std::lock_guard lock(guard);
     std::vector<std::pair<Installation, bool>> result;
     if (!blocked())
-        for (const auto& [site, store] : stores)
-            if (store.service)
-                result.emplace_back(*store.service,
-                                    store.foreign && store.service->phase == InstallPhase::queued);
+        for (const auto& site : serviceSites) {
+            const auto& store = stores.at(site);
+            result.emplace_back(*store.service,
+                                store.foreign && store.service->phase == InstallPhase::queued);
+        }
     if (!blocked())
         for (const auto& [site, list] : orders) {
             const auto& store = stores.at(site);
@@ -2460,8 +2553,9 @@ static bool discard(const Installation& ticket, uint32_t event) {
             return false;
         it->second.retryAfter = it->second.sampled.value_or(0) + 1;
         signals::order(ticket, event);
+        serviceSites.erase(it->first);
         it->second.service.reset();
-        revise(ticket.site, it->second);
+        revise(it->first, it->second);
         return true;
     }
     if (!find_order(ticket))
@@ -2492,6 +2586,7 @@ bool cancel(const Site& site, uint64_t generation) {
                 store.service->generation == generation) {
                 store.retryAfter = store.sampled.value_or(0) + 1;
                 signals::order(*store.service, MBF_EVENT_ORDER_CANCELLED);
+                serviceSites.erase(site);
                 store.service.reset();
                 revise(site, store);
                 return true;
@@ -2804,8 +2899,9 @@ bool activate(const Installation& ticket) {
                 signals::condition(e, item, 1 - ticket.serviceWear, 1);
         signals::order(ticket, MBF_EVENT_ORDER_COMPLETED);
         store.wear.erase(ticket.service);
+        serviceSites.erase(it->first);
         store.service.reset();
-        revise(ticket.site, store);
+        revise(it->first, store);
         return true;
     }
     View v{};
@@ -2845,7 +2941,7 @@ uint32_t link(const Site& site, uint64_t handle, const Inventory& actual, const 
         return MBF_DENIED;
     auto& store = ensure(site, it->second);
     store.repeat.reset();
-    providerIndex.forget(site);
+    providerIndex.forget(store);
     store.providers.reset();
     reconcile(site, store, it->second, actual);
     if (store.handle != handle)
@@ -2966,6 +3062,8 @@ std::string capture(const Anchors& live, const Others& others,
             current ? merged(it->second.inventory, it->second.dormant, &p) : merged(p.initial, {}, &p);
         if (current && !it->second.outside.empty())
             inventory = merged(inventory, it->second.outside, &p);
+        if (current && providerIndex.hasDate)
+            it->second.providers.checkpoint(inventory, providerIndex.date, providerIndex.tick);
         check(output.emplace(anchor, std::move(inventory)).second);
     }
     // Buildings without a profile keep their saved records while they exist.
@@ -3117,6 +3215,7 @@ std::vector<SavedService> read_services(std::string_view& payload) {
     return services;
 }
 void restore_services(const std::vector<SavedService>& services, Stores& staged,
+                      std::set<Site>& activeServices,
                       const std::map<Site, std::vector<Installation>>& restored,
                       const std::map<std::string, std::string>& remap) {
     if (services.empty())
@@ -3153,6 +3252,7 @@ void restore_services(const std::vector<SavedService>& services, Stores& staged,
             t.service = row.category;
             t.serviceWear = static_cast<float>(row.wear);
             store.service = std::make_unique<Installation>(std::move(t));
+            activeServices.insert(site);
         }
     }
 }
@@ -3476,7 +3576,8 @@ size_t restore(std::string_view payload, const Anchors& live, const Others& othe
             }
         }
     }
-    restore_services(services, staged, restored, remap);
+    std::set<Site> activeServices;
+    restore_services(services, staged, activeServices, restored, remap);
     historyInvalid = history.invalid;
     reactivated = history.count_restored(staged);
     orders.swap(restored);
@@ -3485,6 +3586,7 @@ size_t restore(std::string_view payload, const Anchors& live, const Others& othe
     providerIndex.reset();
     siteLookup.clear();
     stores.swap(staged);
+    serviceSites.swap(activeServices);
     for (auto& entry : stores)
         siteLookup.remember(entry);
     queryIndex.rebuild();
@@ -3514,7 +3616,8 @@ void init_provider_site(const Site& site, uint32_t type, std::string_view anchor
             if (!currentAnchor || currentAnchor(store.anchor))
                 return;
             orders.erase(site);
-            providerIndex.forget(site);
+            serviceSites.erase(site);
+            providerIndex.forget(store);
             queryIndex.update(store, 0);
             siteLookup.forget(site);
             stores.erase(previous);
@@ -3534,64 +3637,69 @@ void update_providers(double date) noexcept {
         if (date < providerIndex.date)
             providerIndex.reset();
     }
-    providerIndex.hasDate = true;
-    providerIndex.date = date;
-    if (providerIndex.rebuild) {
-        providerIndex.rebuild = false;
-        for (auto& [site, store] : stores)
-            providerIndex.dirty(site, store);
-    }
-    providerIndex.pending = false;
-    auto& work = providerIndex.work;
-    for (auto next = work.begin(); next != work.end();) {
-        const auto current = next++;
-        const auto& site = current->first;
-        auto& store = *current->second;
-        try {
-            const auto profile = lookup(site.asset);
-            if (store.foreign || store.handle || store.destructionReported || store.anchor.empty() ||
-                (currentAnchor && !currentAnchor(store.anchor)) || profile == profiles.end() ||
-                profile->second.request) {
+    try {
+        providerIndex.begin(date);
+        auto& work = providerIndex.work;
+        for (size_t i = 0; i < work.size();) {
+            auto& entry = *work[i];
+            const auto& site = entry.first;
+            auto& store = entry.second;
+            try {
+                const auto profile = lookup(site.asset);
+                if (store.foreign || store.handle || store.destructionReported || store.anchor.empty() ||
+                    (currentAnchor && !currentAnchor(store.anchor)) || profile == profiles.end() ||
+                    profile->second.request) {
+                    store.providers.reset();
+                } else {
+                    const auto& p = profile->second;
+                    if (!store.providers.delivery(store.revision)) {
+                        store.cache.reset();
+                        ++providerIndex.sequence;
+                    }
+                    store.providers.update(site.asset, site.x, site.z, store.anchor, store.revision, p.slots,
+                                           p.choices, store.inventory, store.properties, date,
+                                           providers::Step{providerIndex.tick, providerIndex.sequence});
+                }
+            } catch (...) {
                 store.providers.reset();
-            } else {
-                const auto& p = profile->second;
-                if (!store.providers.delivery(store.revision))
-                    store.cache.reset();
-                store.providers.update(site.asset, site.x, site.z, store.anchor, store.revision, p.slots,
-                                       p.choices, store.inventory, store.properties, date);
             }
-        } catch (...) {
-            store.providers.reset();
+            if (providerIndex.reschedule(entry))
+                ++i;
         }
-        if (!store.providers.active()) {
-            if (store.providers.bound())
-                providerIndex.sleeping.insert(work.extract(current));
-            else
-                work.erase(current);
-        }
+    } catch (...) {
+        providerIndex.rebuild = true;
+        updateFailed = true;
     }
+}
+static void check_store_lifetime(const Site& key, Store& store, bool notify) {
+    // A retired building can be the last one with an effect, even without event listeners.
+    if ((!notify && !store.requests && !store.providers.bound()) || store.destructionReported ||
+        store.anchor.empty() || currentAnchor(store.anchor))
+        return;
+    providerIndex.forget(store);
+    store.providers.reset();
+    if (notify) {
+        auto p = lookup(key.asset);
+        signals::emit(
+            signals::site(key, store.anchor, store.revision, p == profiles.end() ? 0 : p->second.type),
+            MBF_EVENT_INVENTORY_DESTROYED);
+    }
+    store.destructionReported = true;
+    queryIndex.update(store, 0);
+}
+void check_lifetime(const Site& site) {
+    std::lock_guard lock(guard);
+    const auto it = stores.find(site);
+    if (currentAnchor && it != stores.end())
+        check_store_lifetime(it->first, it->second, signals::listening());
 }
 void check_lifetimes() {
     std::lock_guard lock(guard);
     if (!currentAnchor)
         return;
-    // A retired building can be the last one with an effect, even without event listeners.
     const bool notify = signals::listening();
-    for (auto& [key, store] : stores) {
-        if ((!notify && !store.requests && !store.providers.bound()) || store.destructionReported ||
-            store.anchor.empty() || currentAnchor(store.anchor))
-            continue;
-        providerIndex.forget(key);
-        store.providers.reset();
-        if (notify) {
-            auto p = lookup(key.asset);
-            signals::emit(
-                signals::site(key, store.anchor, store.revision, p == profiles.end() ? 0 : p->second.type),
-                MBF_EVENT_INVENTORY_DESTROYED);
-        }
-        store.destructionReported = true;
-        queryIndex.update(store, 0);
-    }
+    for (auto& [key, store] : stores)
+        check_store_lifetime(key, store, notify);
 }
 void ready() {
     std::lock_guard lock(guard);
@@ -3686,6 +3794,7 @@ void clear(Block reason) {
     providerIndex.reset();
     siteLookup.clear();
     stores.clear();
+    serviceSites.clear();
     for (auto& entry : profiles)
         entry.second.snapshots.clear();
     queryIndex.rebuild();

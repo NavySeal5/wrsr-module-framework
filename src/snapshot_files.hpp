@@ -2,6 +2,8 @@
 #include "save_slot.hpp"
 
 namespace mbf::save {
+inline constexpr std::array originalFiles{L"header.bin", L"buildings.bin", L"buildings_game.bin",
+                                          L"vehicles.bin"};
 // The first seven are part of the complete folder save observed on build 26953348.
 // Include the six network files when present. Preserve this order in the snapshot.
 inline constexpr std::array additionalFiles{

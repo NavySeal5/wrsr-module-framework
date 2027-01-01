@@ -63,8 +63,14 @@ struct Value {
     }
 };
 using Values = std::map<std::string, Value, std::less<>>;
+// Time is relative to the snapshot. A load can start with a new tick count.
+struct Timing {
+    uint32_t mode{}, interval{};
+    double accrued{}, remaining{};
+};
 struct State {
     uint32_t version{};
+    Timing timing;
     Values values;
 };
 using States = std::map<std::pair<std::string, std::string>, std::shared_ptr<State>>;
@@ -74,14 +80,23 @@ struct Bounds {
         return value >= minimum && value <= maximum;
     }
 };
+bool valid_schedule(const MbfUpdateSchedule& schedule) noexcept {
+    return schedule.allowOverride <= 1 &&
+           (schedule.mode == MBF_UPDATE_EVENTS_ONLY
+                ? schedule.interval == 0
+                : (schedule.mode == MBF_UPDATE_TICKS || schedule.mode == MBF_UPDATE_MINUTES) &&
+                      schedule.interval > 0);
+}
 struct Definition {
     std::string selector;
     MbfBehaviourCallback call{};
     uint32_t version{};
+    MbfUpdateSchedule schedule;
     Values defaults;
     Names required;
     std::map<std::string, Bounds, std::less<>> bounds;
     Values parameters(const BehaviourBinding& binding) const {
+        require(!binding.schedule || (schedule.allowOverride && valid_schedule(*binding.schedule)));
         auto result = defaults;
         for (const auto& k : required)
             require(binding.parameters.contains(k));
@@ -124,13 +139,14 @@ struct Lock {
 };
 uint32_t addBoundedBehaviour(const MbfBehaviour* spec, uint32_t count,
                              const MbfParameterBounds* bounds) noexcept {
-    if (busy || !spec || spec->structSize < sizeof(*spec) || !spec->callback || !spec->stateVersion ||
-        identifier(spec->id).empty() || (spec->selector && identifier(spec->selector).empty()) ||
-        spec->parameterCount > maxEntries || (spec->parameterCount && !spec->parameters) ||
-        count > spec->parameterCount || (count && !bounds))
+    if (busy || !spec || spec->structSize != sizeof(*spec) || !spec->callback || !spec->stateVersion ||
+        !valid_schedule(spec->schedule) || identifier(spec->id).empty() ||
+        (spec->selector && identifier(spec->selector).empty()) || spec->parameterCount > maxEntries ||
+        (spec->parameterCount && !spec->parameters) || count > spec->parameterCount || (count && !bounds))
         return MBF_INVALID;
     try {
-        Definition def{spec->selector ? spec->selector : "", spec->callback, spec->stateVersion};
+        Definition def{spec->selector ? spec->selector : "", spec->callback, spec->stateVersion,
+                       spec->schedule};
         for (uint32_t i = 0; i < spec->parameterCount; ++i) {
             const auto& p = spec->parameters[i];
             if (!name(p.name) || p.required > 1 || p.fallback.type > MBF_VALUE_STRING ||
@@ -345,6 +361,10 @@ struct Writer {
             text(key.first);
             text(key.second);
             put(state.version);
+            put(state.timing.mode);
+            put(state.timing.interval);
+            put(state.timing.accrued);
+            put(state.timing.remaining);
             put(static_cast<uint32_t>(state.values.size()));
             for (auto& [k, v] : state.values) {
                 text(k);
@@ -399,6 +419,16 @@ struct Reader {
             entry->second = std::make_shared<State>();
             auto& state = *entry->second;
             state.version = get<uint32_t>();
+            state.timing = {get<uint32_t>(), get<uint32_t>(), get<double>(), get<double>()};
+            const auto& t = state.timing;
+            require(std::isfinite(t.accrued) && t.accrued >= 0 && std::isfinite(t.remaining) &&
+                    t.remaining >= 0);
+            if (t.mode == MBF_UPDATE_TICKS)
+                require(t.interval && t.remaining <= t.interval && std::trunc(t.remaining) == t.remaining);
+            else if (t.mode == MBF_UPDATE_MINUTES)
+                require(t.interval && t.remaining <= t.interval / 1440. + 1e-8);
+            else
+                require(!t.mode && !t.interval && t.accrued == 0 && t.remaining == 0);
             auto items = get<uint32_t>();
             require(state.version && items <= maxEntries);
             for (uint32_t k = 0; k < items; ++k) {
@@ -430,7 +460,65 @@ struct Live {
     uint32_t version{};
     Values params;
     std::shared_ptr<State> saved;
+    MbfUpdateSchedule schedule;
     bool active{}, failed{};
+    Deadline next;
+    double last{}, credit{};
+    bool periodic() const noexcept {
+        return schedule.mode != MBF_UPDATE_EVENTS_ONLY;
+    }
+    void start(double date, Step step, bool fresh) {
+        next = {};
+        last = date;
+        if (!periodic())
+            return;
+        const auto& t = saved->timing;
+        const bool resume = fresh && t.mode == schedule.mode && t.interval == schedule.interval;
+        if (resume)
+            credit = t.accrued;
+        if (schedule.mode == MBF_UPDATE_TICKS) {
+            const uint64_t offset = resume && t.remaining > 0 ? static_cast<uint64_t>(t.remaining)
+                                                              : 1 + step.phase % schedule.interval;
+            next.tick = step.tick + offset;
+        } else {
+            // Fixed phases distribute the first deadline across a game-time period.
+            constexpr uint64_t phases = 1024;
+            const double offset = resume && t.remaining > 0
+                                      ? t.remaining
+                                      : schedule.interval / 1440. *
+                                            static_cast<double>(1 + (step.phase * 633) % phases) / phases;
+            next.date = date + offset;
+        }
+    }
+    Timing timing(double date, uint64_t tick) const {
+        Timing t{schedule.mode, schedule.interval, credit, 0};
+        if (active) {
+            t.accrued += std::max(0., date - last);
+            if (schedule.mode == MBF_UPDATE_TICKS)
+                t.remaining = static_cast<double>(next.tick > tick ? next.tick - tick : 0);
+            else
+                t.remaining = std::max(0., next.date - date);
+        }
+        return t;
+    }
+    bool advance(const MbfProviderSite& site, double date, uint64_t tick, States& all, std::string& raw) {
+        if (date <= last || (tick < next.tick && date < next.date))
+            return true;
+        if (!dispatch(site, MBF_BEHAVIOUR_UPDATE, credit + (date - last), all, raw))
+            return false;
+        last = date;
+        credit = 0;
+        if (schedule.mode == MBF_UPDATE_TICKS)
+            next.tick = tick + schedule.interval;
+        else {
+            const double period = schedule.interval / 1440.;
+            // Coalesce a jump in game time into one call and preserve the original phase.
+            next.date += (std::floor((date - next.date) / period) + 1) * period;
+            if (next.date <= date)
+                next.date += period;
+        }
+        return true;
+    }
     bool invoke(const MbfProviderSite& site, uint32_t event, double elapsed, States* all = nullptr,
                 std::string* raw = nullptr) noexcept {
         try {
@@ -445,17 +533,18 @@ struct Live {
             if (access.field && saved->version == version) {
                 access.patch(*raw);
             } else if (access.draft || saved->version != version) {
-                auto next = std::make_shared<State>();
-                next->version = version;
-                next->values = access.draft ? std::move(*access.draft) : saved->values;
+                auto draftState = std::make_shared<State>();
+                draftState->version = version;
+                draftState->timing = saved->timing;
+                draftState->values = access.draft ? std::move(*access.draft) : saved->values;
                 if (access.field)
-                    next->values.at(access.field->first) = std::move(access.pending);
+                    draftState->values.at(access.field->first) = std::move(access.pending);
                 auto staged = *all;
-                staged[{id, binding}] = next;
+                staged[{id, binding}] = draftState;
                 auto encoded = Writer{}.encode(staged);
                 *all = std::move(staged);
                 *raw = std::move(encoded);
-                saved = std::move(next);
+                saved = std::move(draftState);
             }
             return true;
         } catch (...) {
@@ -573,6 +662,8 @@ struct Runtime::Data {
     std::string asset, anchor;
     MbfProviderSite site{};
     double date{};
+    uint64_t tick{};
+    Deadline next;
     std::map<Key, Live> live;
     // The full map includes absent behaviours. Keep them intact on a write.
     std::map<uint64_t, States> decoded;
@@ -657,6 +748,32 @@ bool Runtime::active() const noexcept {
 bool Runtime::bound() const noexcept {
     return data_ && (!data_->live.empty() || !data_->delivered.empty());
 }
+Deadline Runtime::next_update() const noexcept {
+    return data_ ? data_->next : Deadline{};
+}
+void Runtime::checkpoint(Inventory& snapshot, double date, uint64_t tick) const {
+    if (!data_)
+        return;
+    // Serialize the outstanding part of the interval only in the save copy.
+    // Saving must neither issue callbacks nor change the live deadlines.
+    for (auto& m : snapshot.records_) {
+        auto it = data_->live.lower_bound(Key{m.serial, {}, {}});
+        std::optional<States> copy;
+        for (; it != data_->live.end() && std::get<0>(it->first) == m.serial; ++it) {
+            const auto& b = it->second;
+            if (b.module != m.id || b.failed || !b.periodic() ||
+                (b.schedule.mode == MBF_UPDATE_TICKS && b.schedule.interval == 1))
+                continue;
+            if (!copy)
+                copy = Reader{m.state}.decode();
+            const auto found = copy->find({b.id, b.binding});
+            if (found != copy->end())
+                found->second->timing = b.timing(date, tick);
+        }
+        if (copy)
+            m.state = Writer{}.encode(*copy);
+    }
+}
 void Runtime::reset() noexcept {
     data_.reset();
 }
@@ -669,7 +786,7 @@ void Runtime::abandon() noexcept {
 }
 void Runtime::update(const std::string& asset, float x, float z, const std::string& anchor, uint64_t revision,
                      const SlotProfile& slots, const Catalog& catalog, Inventory& inv,
-                     const Properties& conditions, double date) noexcept {
+                     const Properties& conditions, double date, std::optional<Step> clock) noexcept {
     if (busy || !enabled() || !std::isfinite(date))
         return;
     Lock locked;
@@ -684,16 +801,22 @@ void Runtime::update(const std::string& asset, float x, float z, const std::stri
         auto& d = *data_;
         auto& site = d.site;
         site.revision = revision;
-        const double elapsed = date - d.date;
+        const auto step = clock.value_or(Step{d.tick + (date > d.date ? 1u : 0u), 0});
+        d.tick = step.tick;
         d.date = date;
+        d.next = {};
         if (!changed) {
-            if (elapsed > 0)
-                std::erase_if(d.running, [&](const Data::Running& task) {
+            std::erase_if(d.running, [&](const Data::Running& task) {
+                auto& b = *task.binding;
+                if (step.tick >= b.next.tick || date >= b.next.date) {
                     auto& m = inv.records_.at(task.index);
-                    auto& b = *task.binding;
                     require(b.serial == m.serial && b.module == m.id);
-                    return !b.dispatch(site, MBF_BEHAVIOUR_UPDATE, elapsed, *task.states, m.state);
-                });
+                    if (!b.advance(site, date, step.tick, *task.states, m.state))
+                        return true;
+                }
+                d.next.include(b.next);
+                return false;
+            });
             return;
         }
         d.running.clear();
@@ -744,7 +867,8 @@ void Runtime::update(const std::string& asset, float x, float z, const std::stri
                                provider.call,
                                provider.version,
                                provider.parameters(spec),
-                               state == all.end() ? std::make_shared<State>() : state->second};
+                               state == all.end() ? std::make_shared<State>() : state->second,
+                               spec.schedule.value_or(provider.schedule)};
                     it = d.live.emplace(key, std::move(value)).first;
                 }
                 auto& b = it->second;
@@ -756,21 +880,32 @@ void Runtime::update(const std::string& asset, float x, float z, const std::stri
                         continue;
                     b.saved = restored->second;
                 }
-                auto call = [&](uint32_t event) { return b.dispatch(site, event, elapsed, all, m.state); };
+                auto call = [&](uint32_t event) { return b.dispatch(site, event, 0, all, m.state); };
                 if (fresh) {
                     const bool loaded = b.saved->version != 0;
+                    if (!operating && b.saved->timing.mode == b.schedule.mode &&
+                        b.saved->timing.interval == b.schedule.interval)
+                        b.credit = b.saved->timing.accrued;
                     if (loaded && b.saved->version != b.version && !call(MBF_BEHAVIOUR_MIGRATE))
                         continue;
                     if (!call(loaded ? MBF_BEHAVIOUR_LOAD : MBF_BEHAVIOUR_INSTALL))
                         continue;
                 }
                 if (b.active != operating) {
-                    if (call(operating ? MBF_BEHAVIOUR_ACTIVATE : MBF_BEHAVIOUR_DEACTIVATE))
+                    if (call(operating ? MBF_BEHAVIOUR_ACTIVATE : MBF_BEHAVIOUR_DEACTIVATE)) {
                         b.active = operating;
-                } else if (b.active && elapsed > 0)
-                    (void)call(MBF_BEHAVIOUR_UPDATE);
-                if (b.active)
+                        if (operating)
+                            b.start(date, step, fresh);
+                        else if (b.periodic() &&
+                                 !(b.schedule.mode == MBF_UPDATE_TICKS && b.schedule.interval == 1))
+                            b.credit += date - b.last;
+                    }
+                } else if (b.active && b.periodic())
+                    (void)b.advance(site, date, step.tick, all, m.state);
+                if (b.active && b.periodic()) {
                     d.running.push_back({index, &b, &all});
+                    d.next.include(b.next);
+                }
             }
         }
     } catch (...) {

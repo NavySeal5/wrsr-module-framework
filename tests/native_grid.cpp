@@ -4,6 +4,7 @@
 #include "library_window.hpp"
 #include "native_section.hpp"
 #include "native_transformer.hpp"
+#include "native_zip.hpp"
 #include "overlay_panel.hpp"
 #include "save_events.hpp"
 #include "save_file_io.hpp"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <imgui.h>
+#include <miniz/miniz.h>
 #include <tesmio_api.h>
 #include <vector>
 #include <windows.h>
@@ -377,9 +379,53 @@ void destroyed(Byte*) {
 bool incompleteWrite{}, skipFolder{}, zipSave{}, expectUnmarked{};
 fs::path slotPath;
 int loadCount{}, releaseCount{}, saveCount{};
+// Simulate the game's ZIP enumeration, packing and cleanup within the saved() call.
+void* (*startPacking)(){};
+fs::path zipTarget;
+int enumerations{};
+void* enumerate_zip() {
+    ++enumerations;
+    return &enumerations;
+}
+constexpr std::array zipBaseFiles{"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin"};
+void native_zip_files() {
+    for (auto file : zipBaseFiles)
+        std::ofstream(slotPath / file) << "native";
+    if (!incompleteWrite)
+        for (auto file : save::additionalFiles)
+            std::ofstream(slotPath / file) << "extra";
+}
+void clean_zip_files() {
+    for (auto file : zipBaseFiles)
+        fs::remove(slotPath / file);
+    for (auto file : save::additionalFiles)
+        fs::remove(slotPath / file);
+    fs::remove(slotPath / "ModularFramework.inventory");
+    fs::remove(slotPath / "ModularFramework.snapshot");
+}
+void pack_zip() {
+    native_zip_files();
+    const auto previous = enumerations;
+    REQUIRE(startPacking() == &enumerations);
+    CHECK(enumerations == previous + 1);
+    mz_zip_archive zip{};
+    REQUIRE(mz_zip_writer_init_file(&zip, zipTarget.string().c_str(), 0));
+    for (const auto& entry : fs::directory_iterator(slotPath)) {
+        const auto data = save::read_file(entry.path());
+        REQUIRE(mz_zip_writer_add_mem(&zip, entry.path().filename().string().c_str(), data.data(),
+                                      data.size(), MZ_BEST_SPEED));
+    }
+    REQUIRE(mz_zip_writer_finalize_archive(&zip));
+    REQUIRE(mz_zip_writer_end(&zip));
+    clean_zip_files();
+}
 void saved(Byte* world) {
     // An autosave can set the ZIP flag inside the native call.
     world[0x14dee] = zipSave ? 1 : 0;
+    if (!zipTarget.empty()) {
+        pack_zip();
+        return;
+    }
     if (slotPath.filename() != "terrain_reload") {
         if (fs::exists(slotPath))
             CHECK(fs::exists(slotPath / "ModularFramework.saving") == !expectUnmarked);
@@ -396,10 +442,19 @@ void saved(Byte* world) {
     ++saveCount;
 }
 void loaded() {
+    if (!zipTarget.empty())
+        clean_zip_files();
     ++loadCount;
 }
-void initialized() {
+// Custom Fields calls the import entry after it clears its field state.
+int fieldLoads{};
+void load_fields() {
+    ++fieldLoads;
     importCall();
+}
+BoundaryCall menuImport{};
+void initialized() {
+    menuImport();
     if (afterImport)
         afterImport();
 }
@@ -635,7 +690,7 @@ TEST_CASE("The installer remembers accepted choices by category and resets the q
 
 TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same saved slot") {
     static TsmHost host{};
-    std::vector<Byte> image(0xae9000);
+    static std::array<Byte, 0xae9000> image{};
     auto* base = image.data();
     host.exeBase = base;
     host.exeSize = image.size();
@@ -660,7 +715,83 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     constexpr Byte zipCheck[]{0x80, 0xbf, 0xee, 0x4d, 0x01, 0x00, 0x00};
     for (auto rva : {0x450fdaU, 0x453198U})
         std::memcpy(base + rva, zipCheck, sizeof(zipCheck));
+    // The test executable contains both the synthetic image and the existing call target.
+    const auto call = [&](unsigned site, const Byte* target) {
+        base[site] = 0xe8;
+        put(base + site + 1, static_cast<int32_t>(reinterpret_cast<intptr_t>(target) -
+                                                  reinterpret_cast<intptr_t>(base + site + 5)));
+    };
+    constexpr Byte flagRead[]{0x44, 0x0f, 0xb6, 0x05, 0x4e, 0x50, 0x73, 0x00};
+    constexpr Byte nameRead[]{0x4c, 0x8d, 0x35, 0x02, 0x68, 0x73, 0x00};
+    constexpr Byte beforePack[]{0x48, 0x89, 0x44, 0x24, 0x50};
+    constexpr Byte afterPack[]{0x4c, 0x8b, 0xf0, 0x48, 0x85, 0xc0};
+    std::memcpy(base + 0x2a8c21, flagRead, sizeof(flagRead));
+    std::memcpy(base + 0x2a8497, nameRead, sizeof(nameRead));
+    call(0x2a8ca6, base + 0x2a81d0);
+    call(0x2b000b, base + 0x455300);
+    REQUIRE(zip_load_binding(host));
+    call(0x2b000b, base + 0x455301);
+    CHECK_FALSE(zip_load_binding(host));
+    call(0x2b000b, base + 0x455300);
+    base[0x2b000b] = 0x90;
+    CHECK_FALSE(zip_load_binding(host));
+    call(0x2b000b, base + 0x455300);
+    call(0x2a8ca6, base + 0x2a81d1);
+    CHECK_FALSE(zip_load_binding(host));
+    call(0x2a8ca6, base + 0x2a81d0);
+    // Custom Fields redirects this call through an executable FF 25 relay.
+    struct Relay {
+        Byte* ptr{};
+        ~Relay() {
+            if (ptr)
+                VirtualFree(ptr, 0, MEM_RELEASE);
+        }
+    } relay;
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const auto origin = reinterpret_cast<uintptr_t>(base + 0x2b000b);
+    const auto step = static_cast<uintptr_t>(system.dwAllocationGranularity);
+    const auto aligned = origin - origin % step;
+    for (uintptr_t offset = step; offset < 0x70000000 && !relay.ptr; offset += step) {
+        for (const auto candidate : {aligned + offset, aligned > offset ? aligned - offset : 0}) {
+            if (candidate)
+                relay.ptr =
+                    static_cast<Byte*>(VirtualAlloc(reinterpret_cast<void*>(candidate), step,
+                                                    MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+            if (relay.ptr)
+                break;
+        }
+    }
+    REQUIRE(relay.ptr);
+    call(0x2b000b, reinterpret_cast<const Byte*>(&load_fields));
+    REQUIRE(zip_load_binding(host));
+    redirect(relay.ptr, base + 0x455301);
+    call(0x2b000b, relay.ptr);
+    CHECK_FALSE(zip_load_binding(host));
+    redirect(relay.ptr, reinterpret_cast<void*>(&load_fields));
+    REQUIRE(zip_load_binding(host));
+    relay.ptr[1] = 0x24;
+    CHECK_FALSE(zip_load_binding(host));
+    relay.ptr[1] = 0x25;
+    REQUIRE(zip_load_binding(host));
+    base[0x2a8c25] ^= 1;
+    CHECK_FALSE(zip_load_binding(host));
+    base[0x2a8c25] ^= 1;
+    std::memcpy(base + 0x453274, beforePack, sizeof(beforePack));
+    std::memcpy(base + 0x45327e, afterPack, sizeof(afterPack));
+    call(0x453279, reinterpret_cast<const Byte*>(&enumerate_zip));
+    host.allocNear = [](Byte* site, size_t) { return site + 0x1000; };
+    std::array<Byte, 5> loadCallBefore{};
+    std::memcpy(loadCallBefore.data(), base + 0x2b000b, loadCallBefore.size());
     start_inventory(host);
+    CHECK(std::memcmp(loadCallBefore.data(), base + 0x2b000b, loadCallBefore.size()) == 0);
+    CHECK(messages.find("ZIP import chain 2B000B") != std::string::npos);
+    REQUIRE(zip_load_binding(host));
+    // Invoke the typed callback without executing the synthetic relay.
+    std::memcpy(&menuImport, relay.ptr + 6, sizeof(menuImport));
+    REQUIRE(menuImport == &load_fields);
+    std::memcpy(&startPacking, base + 0x453279 + 0x1000 + 6, sizeof(startPacking));
+    REQUIRE(startPacking);
     REQUIRE(constructCall);
     REQUIRE(destroyCall);
     REQUIRE(saveCall);
@@ -1021,7 +1152,7 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(inventory_notice_pending(InventoryNotice::saveFailed));
     zipSave = true;
     saveCall(world);
-    CHECK(messages.find("ZIP saves do not include module data") != std::string::npos);
+    CHECK(messages.find("cannot verify ZIP save") != std::string::npos);
     CHECK(inventory_notice_pending(InventoryNotice::zip));
     CHECK(notifications.size() == beforeZip);
     CHECK_FALSE(fs::exists(slotPath / "ModularFramework.saving"));
@@ -1294,6 +1425,12 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(save::read_file(slotPath / "ModularFramework.snapshot.tmp") == "partial snapshot");
     CHECK_FALSE(inventory_notice_pending(InventoryNotice::interruptedReplaced));
     const auto noticesBeforeOverwrite = notifications.size();
+    // Two quick mock writes can have the same timestamp. The full write must
+    // change all four native timestamps to confirm the overwrite.
+    for (auto nativeFile : {"header.bin", "buildings.bin", "buildings_game.bin", "vehicles.bin"}) {
+        const auto file = slotPath / nativeFile;
+        fs::last_write_time(file, fs::last_write_time(file) - std::chrono::seconds(3));
+    }
     saveCall(world);
     REQUIRE(inventory_notice_pending(InventoryNotice::interruptedReplaced));
     CHECK_FALSE(inventory_notice_pending(InventoryNotice::saveFailed));
@@ -1525,6 +1662,72 @@ TEST_CASE("Mock native calls draw cells, confirm removal, and recover the same s
     CHECK(messages.find("inventory loaded") != std::string::npos);
     CHECK_FALSE(grid::view(site, 70)->blocked);
     put(world + 0x11bc0, list + 135);
+    // A real ZIP inside the native save. No writes or callbacks for the matching folder.
+    save::write_new(saveFolder / "ModularFramework.inventory", originalInventory);
+    const auto notified = notifications.size();
+    nativePath(relative);
+    zipTarget = saveFolder;
+    zipTarget += ".zip";
+    clean_zip_files();
+    zipSave = true;
+    world[0x14dee] = 1;
+    saveCall(world);
+    REQUIRE_FALSE(inventory_notice_pending(InventoryNotice::zip));
+    CHECK(inventory_notice_pending(InventoryNotice::zipSubscriber));
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    REQUIRE(snapshot.status == MBF_SAVE_VERIFIED);
+    const std::string firstZipId(snapshot.id);
+    // The autosave sets its flag inside the native call. Overwrite with a different layout.
+    REQUIRE(grid::change(*grid::view(site, 70), 0, {}));
+    world[0x14dee] = 0;
+    save::write_new(slotPath / "ModularFramework.inventory", "old menu extraction");
+    save::write_new(slotPath / "ModularFramework.snapshot.tmp", "interrupted");
+    saveCall(world);
+    REQUIRE_FALSE(inventory_notice_pending(InventoryNotice::zip));
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    const std::string zipId(snapshot.id);
+    CHECK(firstZipId != zipId);
+    CHECK(save::read_file(saveFolder / "ModularFramework.inventory") == originalInventory);
+    CHECK_FALSE(fs::exists(saveFolder / "ModularFramework.saving"));
+    CHECK(notifications.size() == notified);
+    // The native import deletes its files. The verified image must survive that deletion.
+    base[zipLoadFlag] = 1;
+    std::memcpy(base + zipLoadName, relative.c_str(), relative.size() + 1);
+    nativePath("terrain_reload");
+    native_zip_files();
+    releaseCall();
+    const auto previousFields = fieldLoads;
+    const auto previousLoads = loadCount;
+    reload();
+    CHECK(fieldLoads == previousFields + 1);
+    CHECK(loadCount == previousLoads + 1);
+    REQUIRE(grid::usable());
+    CHECK_FALSE(grid::view(site, 70)->groups[0].cells[0].installed);
+    REQUIRE(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_VERIFIED);
+    CHECK(zipId == snapshot.id);
+    CHECK_FALSE(fs::exists(slotPath / "header.bin"));
+    // An incomplete save cannot retain the previous pair or emit a success.
+    nativePath(relative);
+    incompleteWrite = true;
+    save::write_new(slotPath / "ModularFramework.inventory", "old");
+    save::write_new(slotPath / "ModularFramework.snapshot", "old");
+    saveCall(world);
+    CHECK(inventory_notice_pending(InventoryNotice::zip));
+    incompleteWrite = false;
+    nativePath("terrain_reload");
+    native_zip_files();
+    reload();
+    CHECK_FALSE(grid::usable());
+    CHECK(inventory_notice_pending(InventoryNotice::zipLoad));
+    CHECK(ids.snapshot(&snapshot) == MBF_OK);
+    CHECK(snapshot.status == MBF_SAVE_REJECTED);
+    CHECK(notifications.size() == notified);
+    fs::remove(zipTarget);
+    zipTarget.clear();
+    zipSave = false;
+    world[0x14dee] = base[zipLoadFlag] = 0;
+    grid::clear();
     // A new game on a map has an empty inventory that accepts changes. The default module shows it.
     REQUIRE(grid::change(*grid::view(site, 70), 0, {}));
     nativePath("campaign_map");

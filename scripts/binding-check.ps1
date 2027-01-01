@@ -114,6 +114,30 @@ foreach ($pair in $pairs) {
 }
 
 $production = Get-SourceText 'native_production.cpp'
+$zipSource = Get-SourceText 'native_zip.cpp'
+$zipHeader = Get-SourceText 'native_zip.hpp'
+$zipAddresses = @{}
+foreach ($item in [regex]::Matches($zipHeader, '(zipLoad\w+)\s*=\s*(0x[\da-fA-F]+)')) {
+    $zipAddresses[$item.Groups[1].Value] = [int]$item.Groups[2].Value
+}
+foreach ($read in [regex]::Matches($zipSource, 'rip_read\(host, (0x[\da-fA-F]+), (\w+), (\w+)\)')) {
+    $site = [int]$read.Groups[1].Value
+    $opcode = [byte[]](Get-GuardBytes $zipSource $read.Groups[2].Value)
+    $destination = $zipAddresses[$read.Groups[3].Value]
+    if (!$destination) { throw 'Missing ZIP read target.' }
+    $key = "zip/read/$site"
+    $patterns[$key] = [byte[]]($opcode + [BitConverter]::GetBytes([int]($destination - $site - $opcode.Length - 4)))
+    $targets += @{offset=$site.ToString('X'); name=$key}
+}
+if (@($patterns.Keys | Where-Object { $_ -like 'zip/read/*' }).Count -ne 2) { throw 'Check ZIP reads.' }
+foreach ($guard in [regex]::Matches($zipSource, 'matches\(host, (0x[\da-fA-F]+), (pack\w+)\)')) {
+    $site = [int]$guard.Groups[1].Value
+    $name = $guard.Groups[2].Value
+    $key = "zip/$name"
+    $patterns[$key] = [byte[]](Get-GuardBytes $zipSource $name)
+    $targets += @{offset=$site.ToString('X'); name=$key}
+}
+if (@($patterns.Keys | Where-Object { $_ -like 'zip/pack*' }).Count -ne 2) { throw 'Check ZIP packer guards.' }
 $header = Get-SourceText 'native_production.hpp'
 $addresses = @{}
 foreach ($item in [regex]::Matches($header, '(\w+)\s*=\s*(0x[\da-fA-F]+)')) {
@@ -127,6 +151,16 @@ function Add-CallCheck([int]$site, [int]$destination) {
     $patterns["call/$offset"] = [byte[]](@(0xE8) + [BitConverter]::GetBytes([int]($destination - $site - 5)))
     @{offset=$offset; name="call/$offset"}
 }
+# Check both original targets on disk, even when a plugin owns the import call at runtime.
+$extractor = [regex]::Match($zipSource, 'call_to\(host, (0x[\da-fA-F]+), (0x[\da-fA-F]+)\)')
+$importCall = [regex]::Match($zipSource, 'shared_import\(host, (0x[\da-fA-F]+), (0x[\da-fA-F]+)\)')
+foreach ($call in $extractor, $importCall) {
+    if (!$call.Success) { throw 'Check ZIP load calls.' }
+    $targets += Add-CallCheck $call.Groups[1].Value $call.Groups[2].Value
+}
+$packer = [regex]::Match($zipSource, '\{(0x[\da-fA-F]+), (0x[\da-fA-F]+), std::bit_cast<const void\*>\(callback\), previous\}')
+if (!$packer.Success) { throw 'Cannot find ZIP packer call.' }
+$targets += Add-CallCheck $packer.Groups[1].Value $packer.Groups[2].Value
 $calls = [regex]::Matches($production, 'calls_to\(host, (\w+), (\w+)\)')
 if ($calls.Count -ne 6) { throw 'Check production call guards.' }
 foreach ($call in $calls) {

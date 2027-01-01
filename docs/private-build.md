@@ -1,6 +1,6 @@
 # Install and test a private build
 
-Use a disposable republic. The native features of Module Framework 0.6.1 target
+Use a disposable republic. The native features of Module Framework 0.6.2 target
 *Workers & Resources: Soviet Republic* 1.2.0.9. The framework checks the
 game executable before it enables these features. A successful service
 registration alone does not confirm that the game features work.
@@ -25,12 +25,12 @@ Check `tesmioloader/tesmioloader.log` for the failed check. The log also records
    ./scripts/verify.ps1 -Preset Release -Full
    ```
 
-3. Close the game. Copy `ModularFramework.dll` and `Dear-ImGui-LICENSE.txt`
-   from `build/Release` to `tesmioloader\plugins` in the game folder.
+3. Close the game. Copy `ModularFramework.dll`, `Dear-ImGui-LICENSE.txt`
+   and `miniz-LICENSE.txt` from `build/Release` to `tesmioloader\plugins` in the game folder.
    Copy `ModularFramework.ini` only if the destination has no copy.
 4. Restart the launcher and the game. First test Module Framework without
    dependent plugins. In `tesmioloader.log`, check the path of the DLL for
-   `Module Framework 0.6.1`. Look for `ModularFramework  published mbf.framework v2`
+   `Module Framework 0.6.2`. Look for `ModularFramework  published mbf.framework v2`
    and `ModularFramework inventory hooks ready` before you test saves.
 5. Close the game. Add a dependent plugin or [load the sample package](examples/replace-a-drive.md#load-the-example).
    Restart the game and check the registration result in the log.
@@ -71,10 +71,11 @@ Debug DLL and `ProductionTest=1`.
 
 ## Protect the save
 
-- Turn off ZIP compression for manual saves and autosaves. ZIP archives
-  omit module data. If a ZIP warning appears, select **Save As**, turn off
-  compression and use a new folder. Reload it and check the modules.
-- Back up the entire save folder before each update. Keep
+- Test [manual ZIP saves and ZIP autosaves](save-compatibility.md#zip-saves)
+  in a disposable republic. Use folder saves if another mod needs save
+  notifications. If ZIP verification fails, use **Save As** with compression
+  off. Reload the new folder and check the modules.
+- Back up the complete ZIP or save folder before each update. Keep
   `ModularFramework.inventory` and `ModularFramework.snapshot` with the game
   files and the files of other mods. Never mix files from different saves.
 - If a plugin uses version 1 of the [save service](save-events.md), use

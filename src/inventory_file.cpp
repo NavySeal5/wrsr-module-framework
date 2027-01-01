@@ -1,6 +1,7 @@
 #include "inventory_file.hpp"
 #include "save_file_io.hpp"
 #include "snapshot_files.hpp"
+#include "zip_inventory.hpp"
 #include <array>
 #include <bit>
 #include <system_error>
@@ -61,8 +62,8 @@ std::string new_id() {
     return result;
 }
 // The outer record ends with the CRC of all its preceding bytes.
-std::string inventory_crc(const std::string& bytes) {
-    return bytes.substr(bytes.size() - 4);
+std::string inventory_crc(std::string_view bytes) {
+    return std::string(bytes.substr(bytes.size() - 4));
 }
 void replace(const fs::path& from, const fs::path& to) {
     if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -159,28 +160,14 @@ bool has_inventory_files(const fs::path& dir) {
     check_directory(dir);
     return present(dir / inventory) || present(dir / marker);
 }
-std::optional<InventoryLoad> read_inventory(const fs::path& dir, const Snapshot& native) {
-    check_directory(dir);
-    const bool marked = present(dir / marker);
-    if (!present(dir / inventory)) {
-        check(!marked, "ModularFramework.inventory is missing.");
-        return std::nullopt;
-    }
-    const auto bytes = read_file(dir / inventory);
+InventoryPair validate_inventory_pair(std::string_view bytes, std::string_view markerBytes, bool zip) {
     auto record = decode(bytes);
     check(record.owner == "mbf.grid" && !record.payload.empty(), "Invalid inventory owner or payload");
-    // The retired development format had no marker. Recognize it without loading it.
-    if (!marked && record.payload.starts_with("INV1"))
-        throw UnsupportedFormat{};
-    check(marked, "ModularFramework.snapshot is missing.");
-    const auto reference = decode(read_file(dir / marker));
+    auto reference = decode(markerBytes);
     const auto& id = record.snapshot.generation;
     check(reference.owner == "mbf.snapshot" && reference.snapshot == record.snapshot && id.size() == 32 &&
               id.find_first_not_of(hex) == std::string::npos,
           "Inventory pair mismatch");
-    if (record.snapshot.native != native.native)
-        throw SnapshotMismatch{};
-    const auto crc = inventory_crc(bytes);
     if (record.version != inventory_version || reference.version != inventory_version)
         throw UnsupportedFormat{};
     if (!record.payload.starts_with("MWF1")) {
@@ -188,23 +175,46 @@ std::optional<InventoryLoad> read_inventory(const fs::path& dir, const Snapshot&
               "Invalid inventory frame");
         throw UnsupportedFormat{};
     }
+    const auto crc = inventory_crc(bytes);
     check(reference.payload.starts_with(crc), "Inventory pair mismatch");
-    const auto proof = decode(std::string_view(reference.payload).substr(crc.size()));
+    auto proof = decode(std::string_view(reference.payload).substr(crc.size()));
     check(proof.owner == "mbf.native" && proof.version == 1 && proof.payload == id,
           "Invalid native save evidence");
+    check((proof.snapshot.slot == zip_evidence_slot) == zip, "Wrong native evidence domain");
+    return {std::move(record), std::move(proof)};
+}
+std::optional<InventoryLoad> read_inventory(const fs::path& dir, const Snapshot& native) {
+    check_directory(dir);
+    const bool marked = present(dir / marker);
+    if (!present(dir / inventory)) {
+        check(!marked, "ModularFramework.inventory is missing.");
+        return std::nullopt;
+    }
+    if (!marked) {
+        const auto record = decode(read_file(dir / inventory));
+        check(record.owner == "mbf.grid" && !record.payload.empty(), "Invalid inventory owner or payload");
+        if (record.payload.starts_with("INV1"))
+            throw UnsupportedFormat{};
+        throw std::invalid_argument("ModularFramework.snapshot is missing.");
+    }
+    const auto pair = validate_inventory_pair(read_file(dir / inventory), read_file(dir / marker), false);
+    if (pair.record.snapshot.native != native.native)
+        throw SnapshotMismatch{};
     const auto current = additional_evidence(dir, native.generation);
-    if (proof.snapshot.native != current.native ||
-        (proof.snapshot.slot == current.slot && proof.snapshot.generation != current.generation))
+    if (pair.proof.snapshot.native != current.native ||
+        (pair.proof.snapshot.slot == current.slot && pair.proof.snapshot.generation != current.generation))
         throw SnapshotMismatch{};
     check_directory(dir);
-    return InventoryLoad{decode_image(record.payload), id};
+    return InventoryLoad{decode_image(pair.record.payload), pair.record.snapshot.generation};
 }
-std::string publish_inventory(const fs::path& dir, Snapshot native, const std::string& image,
-                              const std::function<bool()>& current, const std::string& token) {
+static std::string publish_impl(const fs::path& dir, Snapshot native, const std::string& image,
+                                const std::function<bool()>& current, const std::string& token, bool zip) {
     check_directory(dir, token);
     present(dir / inventory);
     present(dir / marker);
-    const auto evidence = additional_evidence(dir, native.generation);
+    auto evidence = additional_evidence(dir, native.generation);
+    if (zip)
+        evidence.slot = zip_evidence_slot;
     native.generation = token.empty() ? new_id() : token;
     (void)decode_image(image);
     const auto bytes = encode({native, "mbf.grid", inventory_version, image});
@@ -222,5 +232,23 @@ std::string publish_inventory(const fs::path& dir, Snapshot native, const std::s
     check(current(), "Changed native save");
     finish_inventory(dir, token);
     return native.generation;
+}
+std::string publish_inventory(const fs::path& dir, Snapshot native, const std::string& image,
+                              const std::function<bool()>& current, const std::string& token) {
+    return publish_impl(dir, std::move(native), image, current, token, false);
+}
+void clear_zip_staging(const fs::path& dir) {
+    check(dir.filename() == L"terrain_reload", "Invalid ZIP staging folder");
+    check_folder(dir);
+    // Check every path before removing any framework file.
+    for (const auto* name : {intent, stagedInventory, stagedMarker, inventory, marker})
+        (void)present(dir / name);
+    for (const auto* name : {intent, stagedInventory, stagedMarker, inventory, marker})
+        if (present(dir / name))
+            check(DeleteFileW((dir / name).c_str()) != 0, "Cannot clear ZIP staging file");
+}
+std::string stage_zip_inventory(const fs::path& dir, const std::string& image,
+                                const std::function<bool()>& current) {
+    return publish_impl(dir, fingerprint(dir), image, current, {}, true);
 }
 } // namespace mbf::save

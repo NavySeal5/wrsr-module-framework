@@ -1,6 +1,7 @@
 // Scale the native recipe of one building and the two maxima in its window.
 // Verified for the executable build of native_section.cpp. See docs/effects.md.
 #include "native_production.hpp"
+#include "native_calls.hpp"
 #include "native_hook.hpp"
 #include "native_identity.hpp"
 #include "native_status.hpp"
@@ -121,55 +122,6 @@ bool resolve(Sources& sources, const void* building, const Identity& id, uint32_
     const bool rows = type == 6 || type == 0x11 || type == 0x46 || (type == 7 && subtype != 4) || treatment;
     out = {value.amount, value.amount, value.amount, power, true, rows ? value.recipe : nullptr, treatment};
     return true;
-}
-
-struct Chain {
-    std::uintptr_t target{};      // Call this after the replacement.
-    std::uintptr_t destination{}; // Final code, for the log.
-};
-HMODULE module_at(std::uintptr_t address) noexcept {
-    HMODULE module{};
-    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                              std::bit_cast<LPCWSTR>(address), &module)
-               ? module
-               : nullptr;
-}
-bool executable(std::uintptr_t address, std::size_t size) noexcept {
-    MEMORY_BASIC_INFORMATION m{};
-    constexpr DWORD allowed =
-        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    return VirtualQuery(std::bit_cast<const void*>(address), &m, sizeof(m)) == sizeof(m) &&
-           m.State == MEM_COMMIT && (m.Protect & allowed) && !(m.Protect & PAGE_GUARD) &&
-           address + size <= reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize;
-}
-// Accept the original target, a loaded module or a relay to the game or a module.
-bool chain(const TsmHost& host, unsigned site, unsigned original, Chain& out) noexcept {
-    const auto base = reinterpret_cast<std::uintptr_t>(host.exeBase);
-    const auto* code = host.exeBase + site;
-    if (!host.readablePtr(code, 5) || code[0] != 0xE8)
-        return false;
-    std::int32_t relative{};
-    std::memcpy(&relative, code + 1, sizeof(relative));
-    const auto target = base + site + 5 + static_cast<std::intptr_t>(relative);
-    const auto in_game = [&](std::uintptr_t address) {
-        return address >= base && address - base < host.exeSize;
-    };
-    out = {target, target};
-    if (target == base + original)
-        return true;
-    if (in_game(target))
-        return false;
-    if (module_at(target))
-        return true;
-    constexpr Byte jump[]{0xFF, 0x25, 0, 0, 0, 0};
-    constexpr std::size_t relaySize = sizeof(jump) + sizeof(std::uintptr_t);
-    const auto* relay = std::bit_cast<const Byte*>(target);
-    if (!executable(target, relaySize) || std::memcmp(relay, jump, sizeof(jump)) != 0)
-        return false;
-    std::memcpy(&out.destination, relay + sizeof(jump), sizeof(out.destination));
-    return in_game(out.destination) ? out.destination == base + original
-                                    : module_at(out.destination) != nullptr;
 }
 
 using Recipe = void* (*)(void*, void*, void*, float);
@@ -348,66 +300,13 @@ bool install_treatment(const TsmHost& host) noexcept {
            install_chain(&host, treatmentRva, treatmentEntry, reinterpret_cast<void*>(&scale_treatment),
                          &previousTreatment, "MBF production treatment");
 }
-struct Patch {
-    unsigned site, original;
-    const void* callback;
-    std::uintptr_t* previous;
-    Chain found{};
-    Byte* relay{};
-    DWORD protection{};
-};
-bool install_calls(const TsmHost& host, std::span<Patch> patches, const char* label) noexcept {
-    if (!host.allocNear)
-        return false;
-    for (auto& p : patches) {
-        if (!chain(host, p.site, p.original, p.found)) {
-            host.log("ModularFramework %s: unknown call at %X", label, p.site);
-            return false;
-        }
-        auto* site = host.exeBase + p.site;
-        p.relay = host.allocNear(site, 14);
-        const auto distance =
-            reinterpret_cast<std::intptr_t>(p.relay) - reinterpret_cast<std::intptr_t>(site + 5);
-        if (!p.relay || distance < std::numeric_limits<std::int32_t>::min() ||
-            distance > std::numeric_limits<std::int32_t>::max())
-            return false;
-        constexpr Byte jump[]{0xFF, 0x25, 0, 0, 0, 0};
-        std::memcpy(p.relay, jump, sizeof(jump));
-        std::memcpy(p.relay + sizeof(jump), &p.callback, sizeof(p.callback));
-        FlushInstructionCache(GetCurrentProcess(), p.relay, 14);
-    }
-    std::size_t open = 0;
-    while (open < patches.size() && VirtualProtect(host.exeBase + patches[open].site, 5,
-                                                   PAGE_EXECUTE_READWRITE, &patches[open].protection))
-        ++open;
-    const bool all = open == patches.size();
-    for (auto& p : patches) {
-        if (!all)
-            break;
-        auto* site = host.exeBase + p.site;
-        *p.previous = p.found.target; // Store the target before the call goes live.
-        const auto relative = static_cast<std::int32_t>(p.relay - (site + 5));
-        std::memcpy(site + 1, &relative, sizeof(relative));
-        FlushInstructionCache(GetCurrentProcess(), site, 5);
-        char path[MAX_PATH]{};
-        GetModuleFileNameA(module_at(p.found.destination), path, MAX_PATH);
-        host.log("ModularFramework %s chain %X %s at %p", label, p.site, path,
-                 std::bit_cast<void*>(p.found.destination));
-    }
-    while (open > 0) {
-        --open;
-        DWORD ignored{};
-        VirtualProtect(host.exeBase + patches[open].site, 5, patches[open].protection, &ignored);
-    }
-    return all;
-}
 // Validate the full set before changing any window call.
 template <std::size_t... N>
 bool install_window_rows(const TsmHost& host, std::index_sequence<N...>) noexcept {
-    std::array<Patch, 1 + sizeof...(N)> patches{
+    std::array<calls::Patch, 1 + sizeof...(N)> patches{
         {{windowCall, windowRva, std::bit_cast<const void*>(&draw_window), &previousWindow},
          {rowCalls[N], rowRva, std::bit_cast<const void*>(&draw_row<N>), &previousRow[N]}...}};
-    return install_calls(host, patches, "production window");
+    return calls::install_calls(host, patches, "production window");
 }
 bool install_window(const TsmHost& host) noexcept {
     return install_window_rows(host, std::make_index_sequence<std::size(rowCalls)>{});
@@ -416,12 +315,12 @@ bool install_window(const TsmHost& host) noexcept {
 
 bool electricity_calls(const TsmHost& host, std::span<const unsigned> sites, const void* const* callbacks,
                        std::uintptr_t* previous) noexcept {
-    std::array<Patch, 32> patches{};
+    std::array<calls::Patch, 32> patches{};
     if (sites.empty() || sites.size() > patches.size())
         return false;
     for (size_t i = 0; i < sites.size(); ++i)
         patches[i] = {sites[i], 0x1d6200, callbacks[i], previous + i};
-    return install_calls(host, std::span(patches).first(sites.size()), "electricity");
+    return calls::install_calls(host, std::span(patches).first(sites.size()), "electricity");
 }
 
 void set_fallback(Fallback value, Needed check) noexcept {

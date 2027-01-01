@@ -22,6 +22,9 @@ class SaveEvents {
     uint64_t serial{};
 
   public:
+    bool has_subscribers() const noexcept {
+        return callbacks.front().fn != nullptr;
+    }
     uint32_t subscribe(MbfSaved fn, bool asciiOnly = false) noexcept {
         if (!fn)
             return MBF_INVALID;

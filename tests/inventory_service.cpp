@@ -426,7 +426,8 @@ uint32_t onBehaviour(const MbfBehaviourContext* ctx, uint32_t event) {
     switch (event) {
     case MBF_BEHAVIOUR_INSTALL: {
         const MbfBehaviour again{
-            sizeof(MbfBehaviour), 1, "samplegen:charge", nullptr, onBehaviour, 0, nullptr};
+            sizeof(MbfBehaviour),    1, "samplegen:charge", nullptr, onBehaviour, 0, nullptr,
+            {MBF_UPDATE_TICKS, 1, 0}};
         probe.nested = mbf::providers::service().registerBehaviour(&again);
         ++probe.installed;
         if (ctx->read(ctx->state, 1, "level", &value) != MBF_OK)
@@ -502,6 +503,39 @@ TEST_CASE("The provider service requires the complete current table") {
     CHECK_FALSE(mbfProvidersReady(&table));
 }
 
+TEST_CASE("Behaviour schedules require one valid unit and explicit permission for overrides") {
+    using namespace mbf;
+    const auto add = providers::service().registerBehaviour;
+    MbfBehaviour spec{sizeof(MbfBehaviour), 1, "timing:locked", nullptr, onBehaviour, 0, nullptr, {}};
+    for (auto schedule :
+         {MbfUpdateSchedule{}, MbfUpdateSchedule{MBF_UPDATE_TICKS, 0, 0},
+          MbfUpdateSchedule{MBF_UPDATE_MINUTES, 0, 0}, MbfUpdateSchedule{MBF_UPDATE_EVENTS_ONLY, 1, 0},
+          MbfUpdateSchedule{MBF_UPDATE_TICKS, 1, 2}, MbfUpdateSchedule{99, 1, 0}}) {
+        spec.schedule = schedule;
+        CHECK(add(&spec) == MBF_INVALID);
+    }
+    spec.schedule = {MBF_UPDATE_EVENTS_ONLY, 0, 0};
+    REQUIRE(add(&spec) == MBF_OK);
+    BehaviourBinding binding{spec.id, "a", {}};
+    CHECK(providers::valid(binding));
+    binding.schedule = MbfUpdateSchedule{MBF_UPDATE_TICKS, 3, 0};
+    CHECK_FALSE(providers::valid(binding));
+    spec.id = "timing:variable";
+    spec.schedule = {MBF_UPDATE_MINUTES, 60, 1};
+    REQUIRE(add(&spec) == MBF_OK);
+    binding.id = spec.id;
+    CHECK(providers::valid(binding));
+    const auto parse = [](const std::string& value) {
+        return read_definitions("timer", std::string(R"({"version":1,"equipment":[{"id":"timing:meter",
+            "category":"timing:slot","slots":1,"behaviours":[{"id":"timing:variable","binding":"a",
+            "schedule":)") + value + "}]}]}",
+                                "timing");
+    };
+    CHECK_NOTHROW(parse(R"({"ticks":10})"));
+    for (const auto* invalid : {"{}", R"({"ticks":0})", R"({"ticks":1.5})", R"({"minutes":-1})",
+                                R"({"eventsOnly":false})", R"({"seconds":1})", R"({"minutes":1,"ticks":2})"})
+        CHECK_THROWS(parse(invalid));
+}
 TEST_CASE("Behaviour limits validate registration and binding values") {
     const auto& service = mbf::providers::service();
     REQUIRE(mbfProvidersReady(&service));
@@ -509,7 +543,8 @@ TEST_CASE("Behaviour limits validate registration and binding values") {
     MbfParameter params[]{{"enabled", {MBF_VALUE_BOOL}, 0},
                           {"level", {MBF_VALUE_NUMBER, 0, 1.5}, 0},
                           {"offset", {MBF_VALUE_NUMBER}, 1}};
-    MbfBehaviour spec{sizeof(MbfBehaviour), 1, "limits:charge", nullptr, onBehaviour, 3, params};
+    MbfBehaviour spec{sizeof(MbfBehaviour), 1, "limits:charge", nullptr,
+                      onBehaviour,          3, params,          {MBF_UPDATE_TICKS, 1, 0}};
     MbfParameterBounds rows[]{{"level", 0, 2}, {"offset", -4, 0}};
     CHECK(add(nullptr, 2, rows) == MBF_INVALID);
     CHECK(add(&spec, 2, nullptr) == MBF_INVALID);
@@ -552,7 +587,8 @@ TEST_CASE("Managed behaviours isolate repeated bindings and preserve custom byte
     probe = {};
     const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 1};
     const MbfBehaviour behaviour{
-        sizeof(MbfBehaviour), 1, "samplegen:charge", nullptr, onBehaviour, 1, &level};
+        sizeof(MbfBehaviour),    1, "samplegen:charge", nullptr, onBehaviour, 1, &level,
+        {MBF_UPDATE_TICKS, 1, 0}};
     REQUIRE(service.registerBehaviour(&behaviour) == MBF_OK);
     CHECK(service.registerBehaviour(&behaviour) == MBF_DUPLICATE);
     CHECK(mbf::providers::registered("samplegen"));
@@ -658,7 +694,8 @@ TEST_CASE("Behaviour writes survive frame resizing and roll back failed updates"
         }
         return !first && step == 4 ? MBF_ERROR : MBF_OK;
     };
-    const MbfBehaviour spec{sizeof(MbfBehaviour), 1, "speedtest:counter", nullptr, callback, 0, nullptr};
+    const MbfBehaviour spec{sizeof(MbfBehaviour),    1, "speedtest:counter", nullptr, callback, 0, nullptr,
+                            {MBF_UPDATE_TICKS, 1, 0}};
     REQUIRE(providers::service().registerBehaviour(&spec) == MBF_OK);
     const auto catalog = read_definitions("test", R"({
         "version":1,"equipment":[{"id":"speedtest:meter","category":"speedtest:slot","slots":1,
@@ -708,7 +745,8 @@ TEST_CASE("Process teardown drops callback pointers while ordinary destruction r
     REQUIRE(service.registerProvider(&delivery) == MBF_OK);
     const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 0};
     const MbfBehaviour behaviour{
-        sizeof(MbfBehaviour), 1, "finalprobe:meter", nullptr, onBehaviour, 1, &level};
+        sizeof(MbfBehaviour),    1, "finalprobe:meter", nullptr, onBehaviour, 1, &level,
+        {MBF_UPDATE_TICKS, 1, 0}};
     REQUIRE(service.registerBehaviour(&behaviour) == MBF_OK);
     const auto catalog = read_definitions("end", R"({
         "version":1,"equipment":[{"id":"finalprobe:tank","category":"finalprobe:slot","slots":1,
@@ -897,7 +935,8 @@ TEST_CASE("Initial equipment honours DLL selectors before a building window open
     probe = {};
     const MbfParameter level{"level", {MBF_VALUE_NUMBER}, 0};
     const MbfBehaviour behaviour{
-        sizeof(MbfBehaviour), 1, "samplegrid:meter", "samplegrid:allowed", onBehaviour, 1, &level};
+        sizeof(MbfBehaviour),    1, "samplegrid:meter", "samplegrid:allowed", onBehaviour, 1, &level,
+        {MBF_UPDATE_TICKS, 1, 0}};
     REQUIRE(providers::service().registerBehaviour(&behaviour) == MBF_OK);
     REQUIRE(selector_service().registerSelector(
                 "samplegrid:allowed", [](const MbfBuildingFacts* design) -> uint32_t {

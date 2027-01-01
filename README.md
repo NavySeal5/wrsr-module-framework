@@ -9,8 +9,8 @@ fit, manages installation orders and saves the equipment in each building.
 Define modules in JSONC files (JSON with comments) or use the C API for a
 custom simulation. Heating Rework is optional.
 
-**Development build.** See the [implementation status](docs/module-implementation-plan.md) and [game test checklist](docs/release-0.6.1.md). There is no Workshop release. Use a disposable
-republic for game tests. **Use folder saves.** ZIP saves omit the module data.
+**Development build.** See the [implementation status](docs/module-implementation-plan.md) and [game test checklist](docs/release-0.6.2.md). There is no Workshop release. Use a disposable
+republic for game tests. [ZIP saves](docs/save-compatibility.md#zip-saves) need an in-game test.
 
 ## Tools for mod authors
 
@@ -104,8 +104,9 @@ Restart the game after package changes. Use the [settings](config/ModularFramewo
 The loader shows **Module Framework**. The DLL, INI file and save files keep the `ModularFramework` name.
 The public API still uses `mbf` and `MBF_`.
 
-Turn off ZIP compression for manual saves and autosaves. Back up the entire
-save folder before an update. See [save compatibility and recovery](docs/save-compatibility.md)
+Manual ZIP saves and ZIP autosaves include the module inventory. Use folder
+saves if another mod needs save notifications. Back up the complete ZIP
+or save folder before an update. See [save compatibility and recovery](docs/save-compatibility.md)
 before you test a new development build. Earlier development inventories are unsupported.
 
 [Developer diagnostics](BUILDING.md#developer-diagnostics) require the Debug DLL.

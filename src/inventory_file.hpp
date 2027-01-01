@@ -34,6 +34,14 @@ struct Overwrite {
 struct SnapshotMismatch : std::invalid_argument {
     SnapshotMismatch() : std::invalid_argument("Inventory does not match the native save") {}
 };
+// Validate the common record pair before checking its native evidence.
+inline constexpr std::string_view zip_evidence_slot = "mbf.zip.native.v1";
+struct InventoryPair {
+    Record record;
+    Record proof;
+};
+[[nodiscard]] InventoryPair validate_inventory_pair(std::string_view inventory, std::string_view marker,
+                                                    bool zip);
 // A healthy source may replace an invalid slot only after a complete native write.
 [[nodiscard]] std::optional<Overwrite> inspect_overwrite(const std::filesystem::path& directory);
 [[nodiscard]] std::string claim_overwrite(const std::filesystem::path& directory, const Overwrite& before,

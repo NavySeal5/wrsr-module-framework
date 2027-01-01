@@ -33,6 +33,7 @@ try {
         'plugins/ModularFramework.dll' = $dll
         'plugins/ModularFramework.ini' = 'config/ModularFramework.ini'
         'Dear-ImGui-LICENSE.txt' = 'build/Release/Dear-ImGui-LICENSE.txt'
+        'miniz-LICENSE.txt' = 'build/Release/miniz-LICENSE.txt'
         'INSTALL.txt' = 'INSTALL.txt'
         'LICENSE' = 'LICENSE'
         'source.zip' = "$out/source.zip"
@@ -44,7 +45,7 @@ try {
             $files.Add("$icons/$($png.Name)", $png.FullName)
         }
     }
-    if ($files.Count -ne 24) { throw 'Expected 16 icons.' }
+    if ($files.Count -ne 25) { throw 'Expected 16 icons.' }
     foreach ($name in $files.Keys) {
         $dest = "$out/content/$name"
         New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null

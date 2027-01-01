@@ -3,6 +3,7 @@
 #include "grid.hpp"
 #include "installation_bill.hpp"
 #include "native_priority.hpp"
+#include "native_section.hpp"
 #include "resource_requests.hpp"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -23,18 +24,8 @@
 
 namespace mbf::native {
 void start_inventory(const TsmHost&);
-#ifdef MBF_DEVELOPER_PROBES
-void start_construction_probe(const TsmHost&, const char*) noexcept;
-bool tracing_construction(std::string_view) noexcept;
-#endif
-void start_installation(const TsmHost&, bool) noexcept;
-void start_repair_bill(const TsmHost&) noexcept;
-void service_installation(uint64_t) noexcept;
 std::string building_anchor(const unsigned char*, std::string_view, uint32_t);
-bool module_order_active(const unsigned char*) noexcept;
-const wchar_t* queue_status(const mbf::grid::Site&, const unsigned char*) noexcept;
 bool maintenance_off() noexcept;
-void set_delivery(int (*)(const char*)) noexcept;
 bool construction_enabled() noexcept;
 bool construction_requested() noexcept;
 const wchar_t* construction_refusal(const unsigned char*) noexcept;
@@ -139,6 +130,13 @@ int native_build(B*, B*, B machines, B* output) {
     return 5;
 }
 void void_stub() {}
+unsigned releases{}, repairs{};
+void native_release(B*, B*) {
+    ++releases;
+}
+void native_repair(B*, B*) {
+    ++repairs;
+}
 int increases{};
 // The game calculates the ordinary reconstruction amounts again in the live bill.
 void native_increase(B*, B* b) {
@@ -193,6 +191,14 @@ struct Fixture {
         host.installInlineHook = [](void* entry, void* replacement, void** previous, const B*, size_t,
                                     const char*) {
             *previous = reinterpret_cast<void*>(&void_stub);
+            if (static_cast<B*>(entry) == exe + 0x179d70) {
+                *previous = reinterpret_cast<void*>(&native_release);
+                jump(0x179d70, replacement);
+            }
+            if (static_cast<B*>(entry) == exe + 0x1c0880) {
+                *previous = reinterpret_cast<void*>(&native_repair);
+                jump(0x1c0880, replacement);
+            }
             if (static_cast<B*>(entry) == exe + 0x17a5e0) {
                 *previous = reinterpret_cast<void*>(&native_assignment);
                 categoryAssign = reinterpret_cast<Assign>(replacement);
@@ -274,6 +280,24 @@ struct Fixture {
         put(world, 0x5cc, 1);
         put(world, 0xc368, labour);
         mbf::native::start_inventory(host);
+    }
+    void completion_bindings() {
+        emit(0x179d70, {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x50, 0x10, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x56,
+                        0x57, 0x41, 0x54});
+        emit(0x171dc3, {0x44, 0x38, 0xbf, 0x08, 0x06, 0, 0, 0x0f, 0x85, 0x79, 0x18, 0, 0,
+                        0x44, 0x38, 0xbf, 0x09, 0x06, 0, 0, 0x0f, 0x85, 0x6c, 0x18, 0, 0});
+        emit(0x17475b, {0x41, 0x0f, 0x28, 0xc7, 0xf3, 0x0f, 0x59, 0x42, 0x0c, 0xf3, 0x0f, 0x11, 0x42, 0x08});
+        emit(0x174792, {0x44, 0x0f, 0x2f, 0xff, 0x0f, 0x82, 0x1e, 0x13, 0, 0});
+        emit(0x9514fc, {0x72, 0xf9, 0x7f, 0x3f});
+        emit(0x174a51, {0xe8, 0x1a, 0x53, 0, 0, 0x45, 0x84, 0xe4, 0x0f, 0x84, 0xf1, 0, 0, 0});
+        emit(0x179f71, {0x66, 0xc7, 0x87, 0x08, 0x06, 0, 0, 0, 0});
+        emit(0x174b43, {0xe8, 0x48, 0xd8, 0x04, 0});
+    }
+    // Run only the verified call, with a stack frame around it.
+    void completion_call(size_t call, B* target) {
+        emit(call - 4, {0x48, 0x83, 0xec, 0x28});
+        emit(call + 5, {0x48, 0x83, 0xc4, 0x28, 0xc3});
+        reinterpret_cast<void (*)(B*, B*)>(exe + call - 4)(world, target);
     }
     // The bytes of the native priority. 'wrong' changes one of them.
     void priority_bindings(bool wrong = false) {
@@ -642,6 +666,71 @@ size_t orders(Fixture& f) {
 }
 } // namespace
 
+TEST_CASE("Only an active module order can cause a bill warning at completion", "[.completion]") {
+    using namespace mbf::native;
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.completion_bindings();
+    start_installation(f.host, true);
+    REQUIRE(count("MBF installation funding ready") == 1);
+    const auto release = [&](B* target) { f.completion_call(0x174a51, target); };
+    const auto repair = [&](B* target) { f.completion_call(0x1c23df, target); };
+
+    // Native work targets can have no building definition.
+    std::vector<B> other(0x1000);
+    other[0x879] = 1;
+    release(other.data());
+    repair(other.data());
+    CHECK(releases == 1);
+    CHECK(repairs == 1);
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::bill));
+    CHECK(count("funding unavailable") == 0);
+    CHECK(count("completion identity unavailable") == 0);
+
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    // A queued order is not the native job that is finishing.
+    f.host.readablePtr = [](const void* p, size_t) { return p && p != f.object + 0x879 ? 1 : 0; };
+    release(f.object);
+    CHECK(releases == 2);
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::bill));
+    f.host.readablePtr = [](const void* p, size_t) { return p ? 1 : 0; };
+    service_installation(1000);
+    REQUIRE(module_order_active(f.object));
+    release(other.data());
+    CHECK(releases == 3);
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::bill));
+
+    // A real order with unreadable funding flags must still warn and require the full bill.
+    f.host.readablePtr = [](const void* p, size_t) { return p && p != f.object + 0x608 ? 1 : 0; };
+    release(f.object);
+    CHECK(releases == 4);
+    CHECK(clear_inventory_notice(InventoryNotice::bill));
+    CHECK(count("funding unavailable") == 1);
+    f.host.readablePtr = [](const void* p, size_t) { return p ? 1 : 0; };
+    f.object[0x879] = 0;
+    repair(f.object);
+    CHECK(repairs == 1);
+    CHECK(count("native completion verified=0") == 1);
+    REQUIRE(module_order_active(f.object));
+
+    // A verified payment can complete this order even with a short material delivery.
+    f.object[0x879] = 1;
+    f.object[0x608] = 1;
+    auto& work = grown.back().front();
+    REQUIRE(work.resource == labour);
+    work.supplied = work.required;
+    release(f.object);
+    CHECK(releases == 5);
+    f.object[0x879] = f.object[0x608] = 0;
+    repair(f.object);
+    CHECK(repairs == 1);
+    CHECK(count("native completion verified=1") == 1);
+    CHECK(count("full=0 funded=1") == 1);
+    CHECK_FALSE(inventory_notice_pending(InventoryNotice::bill));
+    CHECK_FALSE(module_order_active(f.object));
+}
+
 TEST_CASE("Only automatic category order creation uses the wear threshold", "[.category]") {
     const auto service = mbf::native::priority::order_search(true);
     CHECK(service.kind == 7);
@@ -719,6 +808,188 @@ TEST_CASE("Only automatic category order creation uses the wear threshold", "[.c
     office[0x11bc] = 1;
     categoryAssign(f.world, office, f.object, 50, 1, 0);
     CHECK(assigned == 3);
+}
+TEST_CASE("Maintenance searches share a bounded pass and reset with the world", "[.scan]") {
+    static Fixture f;
+    INFO(lines);
+    f.equipment();
+    f.priority_bindings();
+    emit(0x17a5e0,
+         {0x48, 0x8b, 0xc4, 0xf3, 0x0f, 0x11, 0x58, 0x20, 0x4c, 0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10});
+    mbf::native::start_installation(f.host, true);
+    REQUIRE(categoryAssign);
+    jump(0x1c31b0, &native_machine_wear);
+    jump(0x1c0470, &native_wear_flush);
+    put(f.world, 0x5bc, 1960);
+    f.add_office();
+    // Targets without a building definition still go to the original assignment function.
+    std::vector<B> target(0x1000);
+    target[0x879] = 1;
+    categoryAssign(f.world, f.office.data(), target.data(), 0, 1, 0);
+    CHECK(assigned == 1);
+    CHECK(count("cannot check maintenance assignment") == 0);
+
+    constexpr unsigned size = 1152;
+    std::vector<std::vector<B>> data(size, f.building);
+    std::vector<B*> buildings(size);
+    auto other = f.definition;
+    std::memcpy(other.data(), "house", 6);
+    for (unsigned i = 0; i < size; ++i) {
+        auto* b = data[i].data();
+        buildings[i] = b;
+        put(b, 0, i);
+        put(b, 0x318, other.data());
+        put(b, 0x350, static_cast<float>(i));
+    }
+    buildings.front() = f.object;
+    buildings.back() = f.office.data();
+    put(f.office.data(), 0, size - 1);
+    put(f.world, 0x11bb8, buildings.data());
+    put(f.world, 0x11bc0, buildings.data() + size);
+    static unsigned reads{};
+    static const void* hidden{};
+    f.host.readablePtr = [](const void* p, size_t) {
+        ++reads;
+        return p && p != hidden ? 1 : 0;
+    };
+    const auto refresh = [&](uint64_t now) {
+        reads = 0;
+        mbf::native::service_installation(now);
+        CHECK(reads < 400);
+        return reads;
+    };
+    // A module must wait until the search has included the last office.
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    hidden = &buildings[73];
+    for (unsigned frame = 0; frame < 16; ++frame)
+        CHECK(refresh(1000 + frame * 10) > 0);
+    CHECK(refresh(1200) == 0);
+    CHECK(refresh(1249) == 0);
+    CHECK(refresh(1250) > 0);
+    CHECK(refresh(1260) > 0);
+    CHECK(refresh(1270) == 0);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(count("MBF installation hold") == 0);
+    CHECK(refresh(1500) > 0);
+    CHECK(count("MBF installation hold id=0 for building reconstruction") == 1);
+    CHECK(count("MBF installation started") == 0);
+
+    // Cancel a partial pass. The next world has only matching profiles.
+    mbf::native::reset_installation();
+    grid::clear();
+    hidden = nullptr;
+    for (unsigned i = 1; i < 16; ++i)
+        put(buildings[i], 0x318, f.definition.data());
+    put(f.world, 0x11bc0, buildings.data() + 16);
+    // A bad field at the first site must not skip the next seven candidates.
+    hidden = f.object + 0x604;
+    CHECK(refresh(1510) > 100);
+    CHECK(count("category scan skipped id=0") == 1);
+    hidden = nullptr;
+    CHECK(refresh(1520) > 100);
+    CHECK(refresh(1530) == 0);
+    CHECK(refresh(1760) > 0);
+    put(f.world, 0x5e4, 0);
+    CHECK(refresh(1770) <= 1);
+    CHECK(refresh(1780) == 0);
+
+    // Two waiting buildings share two offices. Each office is sampled once per
+    // update. Machine wear is read once per target and only when enabled.
+    mbf::native::reset_installation();
+    grid::clear();
+    grid::set_free(false);
+    put(f.world, 0x5e4, 1);
+    auto second = f.office;
+    buildings[1] = f.office.data();
+    buildings[3] = second.data();
+    put(buildings[1], 0, 1U);
+    put(buildings[3], 0, 3U);
+    put(f.world, 0x11bc0, buildings.data() + 4);
+    const grid::Site otherSite{"plant", 2, f.site.z};
+    const auto otherAnchor = mbf::native::building_anchor(buildings[2], "plant", 7);
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    REQUIRE(grid::change(*grid::view(otherSite, 7, otherAnchor), 1, "test:boiler"));
+    static unsigned samples{};
+    f.host.readablePtr = [](const void* p, size_t bytes) {
+        if (bytes == 0x11be)
+            ++samples;
+        return p ? 1 : 0;
+    };
+    machineReads = 0;
+    mbf::native::service_installation(2000);
+    CHECK(samples == 2);
+    CHECK(machineReads == 2);
+    CHECK(grid::heads().size() == 2);
+    buildings[1][0x11bc] = 1;
+    buildings[3][0x11bc] = 1;
+    mbf::native::service_installation(2250);
+    CHECK(samples == 4);
+    CHECK(machineReads == 2);
+    CHECK(grid::heads().size() == 2);
+    CHECK(count("MBF installation started") == 0);
+    CHECK(count("category scan skipped") == 1);
+    CHECK(count("MBF installation unavailable") == 0);
+
+    // A verified load already knows the last office before the first queue tick.
+    mbf::native::reset_installation();
+    grid::clear();
+    lines.clear();
+    buildings[1] = data[1].data();
+    buildings[3] = data[3].data();
+    put(f.world, 0x11bc0, buildings.data() + size);
+    auto* last = f.office.data();
+    put(last, 0, size - 1);
+    mbf::native::publish_offices({{size - 1, reinterpret_cast<uintptr_t>(last)}});
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    samples = 0;
+    mbf::native::service_installation(3000);
+    CHECK(samples == 1);
+    CHECK(count("MBF installation hold id=0 for building reconstruction") == 1);
+
+    // Construction can precede both the ID assignment and the completion of the office.
+    mbf::native::office_building_changed(second.data(), true);
+    buildings[size - 2] = second.data();
+    put(second.data(), 0, size - 2);
+    put(second.data(), 0x604, 0.5F);
+    mbf::native::service_installation(3250);
+    CHECK(samples == 3);
+    put(second.data(), 0x604, 1.F);
+    mbf::native::service_installation(3500);
+    CHECK(samples == 5);
+
+    // Removing the new office moves the last office outside the current maintenance batch.
+    mbf::native::office_building_changed(second.data(), false);
+    buildings[size - 2] = last;
+    put(last, 0, size - 2);
+    put(f.world, 0x11bc0, buildings.data() + size - 1);
+    mbf::native::service_installation(3750);
+    CHECK(samples == 6);
+    CHECK(count("MBF installation started") == 0);
+    // Reuse the same address for a non-office. It cannot provide service.
+    mbf::native::office_building_changed(last, false);
+    mbf::native::office_building_changed(last, true);
+    put(last, 0x318, other.data());
+    mbf::native::service_installation(4000);
+    CHECK(samples == 6);
+    CHECK(count("MBF installation started") == 1);
+
+    // An unmarked save has no inventory pass. Temporary IDs cannot publish a partial list.
+    mbf::native::reset_installation();
+    grid::clear();
+    lines.clear();
+    f.object[0x879] = 0;
+    put(last, 0x318, f.officeDefinition.data());
+    put(last, 0, size);
+    mbf::native::discover_offices();
+    CHECK(count("construction office search deferred") == 1);
+    CHECK(count("construction offices ready") == 0);
+    put(last, 0, size - 2);
+    mbf::native::discover_offices();
+    CHECK(count("construction offices ready. Count=1") == 1);
+    REQUIRE(grid::change(*grid::view(f.site, 7, anchor_of(f)), 1, "test:boiler"));
+    mbf::native::service_installation(4500);
+    CHECK(count("MBF installation hold id=0 for building reconstruction") == 1);
+    CHECK(count("MBF installation started") == 0);
 }
 // Runs in its own process: the priority bindings are correct.
 TEST_CASE("Native reconstruction and machine replacement go before a queued module", "[.priority]") {

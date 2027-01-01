@@ -473,7 +473,7 @@ void report_hooks(const TsmHost& host) noexcept {
                                                L"direct waste generation",
                                                L"native game support",
                                                L"production hooks",
-                                               L"ZIP save warning",
+                                               L"ZIP saves",
                                                L"module inventory",
                                                L"provider clock",
                                                L"input refresh",

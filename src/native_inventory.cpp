@@ -6,11 +6,13 @@
 #include "inventory_service.hpp"
 #include "native_effects.hpp"
 #include "native_transformer.hpp"
+#include "native_zip.hpp"
 #include "providers.hpp"
 #include "save_codec.hpp"
 #include "save_events.hpp"
 #include "save_slot.hpp"
 #include "snapshot_files.hpp"
+#include "zip_inventory.hpp"
 #include <tesmio_api.h>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -24,8 +26,8 @@
 #include <filesystem>
 #include <mutex>
 #include <set>
+#include <span>
 #include <stdexcept>
-#include <unordered_set>
 #include <vector>
 
 #include "native_status.hpp"
@@ -60,9 +62,12 @@ void *previousConstruct{}, *previousDestroy{};
 Byte* construct_building(Byte* object) {
     if (instances.forget(reinterpret_cast<uintptr_t>(object)))
         host->log("ModularFramework constructor reused a tracked address. Retired previous building ID.");
-    return reinterpret_cast<Byte* (*)(Byte*)>(previousConstruct)(object);
+    auto* result = reinterpret_cast<Byte* (*)(Byte*)>(previousConstruct)(object);
+    office_building_changed(result, true);
+    return result;
 }
 void destroy_building(Byte* object) {
+    office_building_changed(object, false);
     instances.forget(reinterpret_cast<uintptr_t>(object));
     reinterpret_cast<void (*)(Byte*)>(previousDestroy)(object);
 }
@@ -151,7 +156,7 @@ struct ScanCounts {
     bool unstable{};
 };
 template <class Visitor>
-void visit_buildings(Visitor visit, ScanCounts* counts = nullptr, bool loading = false) {
+void visit_buildings(Visitor visit, ScanCounts* counts = nullptr, OfficeIndex* offices = nullptr) {
     const auto* world = host->exeBase + worldRva;
     const auto* base = field<const Byte*>(world, 0x11bb8);
     const auto first = reinterpret_cast<uintptr_t>(base);
@@ -164,7 +169,7 @@ void visit_buildings(Visitor visit, ScanCounts* counts = nullptr, bool loading =
         const auto index = static_cast<uint32_t>((at - first) / 8);
         if (counts)
             ++counts->entries;
-        if (counts && loading) {
+        if (counts && offices) {
             const auto id = field<uint32_t>(building, 0);
             if (id != index) {
                 counts->unstable = true;
@@ -174,7 +179,19 @@ void visit_buildings(Visitor visit, ScanCounts* counts = nullptr, bool loading =
             }
         }
         if (field<float>(building, 0x604) != 1) {
-            if (counts && !loading && instances.forget(reinterpret_cast<uintptr_t>(building)))
+            // An unfinished office can open later without a second constructor.
+            // Ignore missing definitions here. An unfinished site has no inventory.
+            if (offices && host->readablePtr(building + 0x318, sizeof(Byte*))) {
+                const Byte* def{};
+                std::memcpy(&def, building + 0x318, sizeof(def));
+                if (def && host->readablePtr(def + 0x368, sizeof(uint32_t))) {
+                    uint32_t type{};
+                    std::memcpy(&type, def + 0x368, sizeof(type));
+                    if (type == 0xc)
+                        offices->emplace(index, reinterpret_cast<uintptr_t>(building));
+                }
+            }
+            if (counts && !offices && instances.forget(reinterpret_cast<uintptr_t>(building)))
                 host->log("ModularFramework retired incomplete building at save. index=%u", index);
             if (counts)
                 ++counts->incomplete;
@@ -195,6 +212,8 @@ void visit_buildings(Visitor visit, ScanCounts* counts = nullptr, bool loading =
         }
         const std::string_view name(asset.data(), n);
         const auto type = field<uint32_t>(definition, 0x368);
+        if (offices && type == 0xc)
+            offices->emplace(index, reinterpret_cast<uintptr_t>(building));
         if (counts)
             ++counts->complete;
         visit(building, name, type, index);
@@ -208,11 +227,15 @@ struct BuildingScan {
         bool supported;
     };
     ScanCounts counts{};
+    OfficeIndex offices;
     save::InstanceTable::Live all;
     std::vector<Row> rows;
     grid::Anchors live;
     grid::Others others;
 
+    void publish_office_index() {
+        publish_offices(std::move(offices));
+    }
     explicit BuildingScan(bool loading) {
         visit_buildings(
             [&](const Byte* building, std::string_view name, uint32_t type, uint32_t index) {
@@ -225,7 +248,7 @@ struct BuildingScan {
                 require(all.emplace(key, pointer).second);
                 rows.push_back({{std::string(name), m[12], m[14]}, std::move(key), pointer, supported});
             },
-            &counts, loading);
+            &counts, loading ? &offices : nullptr);
     }
     // A site key has no height. Do not select one of two buildings at the same X and Z.
     bool exclude_duplicates() {
@@ -302,7 +325,7 @@ std::mutex restoreGuard;
 uint64_t generation{};
 // Lives through the release and initialization of the world. Only save_game and load_game change it.
 save::ReloadSnapshot reloadInventory;
-// The reload folder gets no inventory file, because ZIP saves use the same folder.
+// An internal reload uses only the one-use image. ZIP imports have a separate source.
 void keep_reload(const fs::path& dir, std::string payload) noexcept {
     try {
         auto print = fingerprint(dir);
@@ -335,6 +358,103 @@ struct Recovery {
     }
 };
 std::optional<Recovery> blocked;
+// The native ZIP writer enumerates terrain_reload inside the synchronous save.
+// Keep one capture for that call only. A nested save must not see its parent's data.
+std::uintptr_t previousPack{};
+bool zipReadReady{}, zipPackReady{};
+fs::path archive_path(const fs::path& dir) {
+    require(dir.parent_path() == media_root() / L"save");
+    auto result = dir;
+    result += L".zip";
+    return result;
+}
+struct ZipSave {
+    const fs::path& destination;
+    const std::string& payload;
+    uint64_t epoch;
+    fs::path scratch;
+    save::SlotTimes before{};
+    save::AdditionalTimes extra{};
+    std::string id;
+    bool observed{}, called{};
+    static thread_local ZipSave* active;
+
+    void observe() noexcept {
+        try {
+            scratch = media_root() / L"terrain_reload";
+            before = stamps(scratch);
+            extra = save::additional_times(scratch, true);
+            observed = true;
+        } catch (...) {
+            host->log("ModularFramework cannot check the temporary ZIP folder.");
+        }
+    }
+    bool current() const {
+        std::lock_guard lock(restoreGuard);
+        return generation == epoch && grid::usable();
+    }
+    void stage() noexcept {
+        const bool repeat = called;
+        called = true;
+        id.clear();
+        try {
+            // A previous menu check can leave another archive's companions here.
+            // Retire only our files, even when inventory capture failed.
+            save::clear_zip_staging(scratch);
+            require(!repeat && observed && !payload.empty() && current());
+            require(slot(native_path()) == destination);
+            (void)archive_path(destination);
+            const auto after = stamps(scratch);
+            const auto later = save::additional_times(scratch);
+            for (size_t i = 0; i < before.size(); ++i)
+                require(after[i] && before[i] != after[i]);
+            require(save::complete_write(extra, later));
+            id = save::stage_zip_inventory(scratch, payload, [&] {
+                return current() && stamps(scratch) == after && save::additional_times(scratch) == later;
+            });
+        } catch (const std::exception& e) {
+            host->log("ModularFramework ZIP staging failed. %.320s", e.what());
+        } catch (...) {
+            host->log("ModularFramework ZIP staging failed.");
+        }
+        if (id.empty()) {
+            try {
+                save::clear_zip_staging(scratch);
+            } catch (...) {
+                host->log("ModularFramework cannot clear incomplete ZIP data.");
+            }
+        }
+    }
+    void verify() const noexcept {
+        try {
+            require(!id.empty() && current());
+            const auto archive = archive_path(destination);
+            save::verify_zip_inventory(archive, id);
+            require(current());
+            events::update(MBF_SAVE_VERIFIED, id);
+            host->log("ModularFramework ZIP inventory saved in %s id=%s", slot_name(archive).c_str(),
+                      id.c_str());
+            clear_inventory_notice(InventoryNotice::zip);
+            if (clear_inventory_notice(InventoryNotice::saveFailed))
+                inventory_notice(InventoryNotice::saveOK);
+            if (events::inventory.has_subscribers())
+                inventory_notice(InventoryNotice::zipSubscriber);
+            return;
+        } catch (const std::exception& error) {
+            host->log("ModularFramework cannot verify ZIP save. %.320s", error.what());
+        } catch (...) {
+            host->log("ModularFramework cannot verify ZIP save.");
+        }
+        inventory_notice(InventoryNotice::zip);
+    }
+};
+thread_local ZipSave* ZipSave::active{};
+void* pack_files() {
+    if (ZipSave::active)
+        ZipSave::active->stage();
+    return std::bit_cast<void* (*)()>(previousPack)();
+}
+
 void save_game(Byte* world) {
     using Fn = void (*)(Byte*);
     auto next = reinterpret_cast<Fn>(previousSave);
@@ -413,8 +533,20 @@ void save_game(Byte* world) {
     } catch (...) {
         host->log("ModularFramework inventory capture refused");
     }
-    // Always chain once. A crash or an interrupted folder write leaves the marker in place.
-    next(world);
+    // Always chain once. An interrupted folder write leaves its marker in place.
+    ZipSave archive{dir, payload, capturedGeneration};
+    if (zipPackReady && !reload)
+        archive.observe();
+    {
+        struct Scope {
+            ZipSave* previous{ZipSave::active};
+            ~Scope() {
+                ZipSave::active = previous;
+            }
+        } scope;
+        ZipSave::active = zipPackReady && !reload ? &archive : nullptr;
+        next(world);
+    }
     if (reload) {
         if (!payload.empty())
             keep_reload(dir, std::move(payload));
@@ -422,11 +554,10 @@ void save_game(Byte* world) {
             inventory_notice(InventoryNotice::reload);
         return;
     }
-    const bool zip = zipFlagReady && host->readablePtr(world + zipFlag, 1) && world[zipFlag] != 0;
-    if (zip) {
-        host->log("ModularFramework ZIP saves do not include module data. Use Save As without ZIP.");
-        inventory_notice(InventoryNotice::zip);
-    }
+    const bool zip =
+        archive.called || (zipFlagReady && host->readablePtr(world + zipFlag, 1) && world[zipFlag] != 0);
+    if (zip && !observed)
+        archive.verify();
     if (skipped && !observed) {
         std::lock_guard lock(restoreGuard);
         if (blocked && generation == skipped) {
@@ -451,7 +582,9 @@ void save_game(Byte* world) {
         if (slots.at(dir) == before.at(dir) && earlier == later) {
             // An archive can leave an existing folder of the same name unchanged.
             save::finish_inventory(dir, token);
-            if (!zip) {
+            if (zip)
+                archive.verify();
+            else {
                 inventory_notice(InventoryNotice::saveFailed, 0, 0,
                                  "The game did not update the save folder.");
                 host->log("ModularFramework inventory skipped. No native folder change.");
@@ -525,6 +658,7 @@ bool timedOut{}, retryRequested{};
 void cancel_restore() {
     close_installer();
     reset_connections();
+    reset_installation();
     std::lock_guard lock(restoreGuard);
     inventory_notice(InventoryNotice::none);
     retryRequested = false;
@@ -541,6 +675,12 @@ void cancel_restore() {
 }
 // The import exposes the save path, but IDs can still contain temporary values.
 // Keep only owned bytes in the enclosing synchronous initialization call.
+fs::path selected_archive() {
+    const auto text = field<std::array<char, 128>>(host->exeBase, zipLoadName);
+    const auto n = strnlen(text.data(), text.size());
+    require(n && n < text.size());
+    return archive_path(slot({text.data(), n}));
+}
 struct PendingLoad {
     save::InventoryLoad load;
     std::optional<Recovery> candidate;
@@ -548,12 +688,33 @@ struct PendingLoad {
     static thread_local PendingLoad* active;
     PendingLoad* previous{active};
     uint64_t epoch{};
+    bool zip{};
+    fs::path archive;
+    HANDLE selected{INVALID_HANDLE_VALUE};
     PendingLoad() {
-        std::lock_guard lock(restoreGuard);
-        epoch = generation;
-        if (active)
-            active->cancel();
-        active = this;
+        {
+            std::lock_guard lock(restoreGuard);
+            epoch = generation;
+            if (active)
+                active->cancel();
+            active = this;
+        }
+        // Keep the selected archive stable while the game extracts it.
+        // The menu's missing-item check can also extract an unrelated ZIP.
+        if (zipReadReady) {
+            try {
+                zip = field<Byte>(host->exeBase, zipLoadFlag) != 0;
+                if (zip) {
+                    archive = selected_archive();
+                    selected = CreateFileW(archive.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                    require(selected != INVALID_HANDLE_VALUE);
+                }
+            } catch (...) {
+                zip = true;
+                host->log("ModularFramework cannot identify the selected ZIP.");
+            }
+        }
     }
     void cancel() {
         load = {};
@@ -561,6 +722,8 @@ struct PendingLoad {
         emptySlot = reload = false;
     }
     ~PendingLoad() {
+        if (selected != INVALID_HANDLE_VALUE)
+            CloseHandle(selected);
         active = previous;
     }
 };
@@ -581,6 +744,8 @@ std::optional<save::Snapshot> enter_load() noexcept {
 }
 void load_game() {
     std::optional<save::Snapshot> reload;
+    std::optional<save::InventoryLoad> archived;
+    bool fromZip{};
     if (enabled) {
         reset_effect_bindings();
         if (!PendingLoad::active)
@@ -588,7 +753,29 @@ void load_game() {
         grid::clear(grid::Block::unavailable);
         if (PendingLoad::active)
             PendingLoad::active->cancel();
-        reload = enter_load();
+        auto* pending = PendingLoad::active;
+        if (pending && zipReadReady) {
+            try {
+                fromZip = pending->zip || field<Byte>(host->exeBase, zipLoadFlag) != 0;
+                if (fromZip) {
+                    require(pending->selected != INVALID_HANDLE_VALUE &&
+                            field<Byte>(host->exeBase, zipLoadFlag) &&
+                            selected_archive() == pending->archive && save::reload_folder(native_path()));
+                    archived = save::read_zip_inventory(pending->archive, media_root() / L"terrain_reload");
+                }
+            } catch (const std::exception& e) {
+                fromZip = true;
+                host->log("ModularFramework ZIP inventory rejected. %.320s", e.what());
+            } catch (...) {
+                fromZip = true;
+                host->log("ModularFramework ZIP inventory rejected.");
+            }
+        }
+        if (fromZip) {
+            std::lock_guard lock(restoreGuard);
+            reloadInventory.clear();
+        } else
+            reload = enter_load();
     }
     reinterpret_cast<void (*)()>(previousLoad)();
     if (!enabled)
@@ -621,6 +808,19 @@ void load_game() {
     };
     try {
         const auto source = native_path();
+        if (fromZip) {
+            inventory_slot(slot_name(pending->archive).c_str());
+            if (!archived || !save::reload_folder(source)) {
+                grid::clear(reason);
+                inventory_notice(InventoryNotice::zipLoad);
+                host->log("ModularFramework ZIP inventory unavailable. Keep the last complete save.");
+                return;
+            }
+            pending->load = std::move(*archived);
+            host->log("ModularFramework ZIP inventory verified id=%s. Waiting for building IDs.",
+                      pending->load.id.c_str());
+            return;
+        }
         inventory_slot(printable(source).c_str());
         shown = " path=" + printable(source);
         if (save::blank_template(source)) {
@@ -736,10 +936,11 @@ void initialize_game() {
         std::lock_guard lock(restoreGuard);
         if (pending.epoch != generation)
             return;
-        if (!zipFlagReady)
+        if (!zipPackReady)
             inventory_notice(InventoryNotice::zipCheck);
         if (pending.emptySlot) {
             grid::clear();
+            discover_offices();
             events::update(MBF_SAVE_NEW);
             signals::emit(signals::panel(0, 0, 0), MBF_EVENT_INVENTORY_READY);
             return;
@@ -813,11 +1014,12 @@ static void confirm_defaults(uint64_t session, bool rejected) noexcept {
     }
     blocked.reset();
     grid::clear();
+    discover_offices();
     events::update(MBF_SAVE_NEW);
     signals::emit(signals::panel(0, 0, 0), MBF_EVENT_INVENTORY_READY);
     clear_inventory_notice(InventoryNotice::saveFailed);
     inventory_notice(InventoryNotice::firstOK);
-    host->log("ModularFramework player confirmed default modules. Pending next folder save.");
+    host->log("ModularFramework player confirmed default modules. Pending next save.");
 }
 void initialize_unmarked(uint64_t session) noexcept {
     confirm_defaults(session, false);
@@ -912,6 +1114,67 @@ void provider_step(Byte* world) {
     std::lock_guard lock(restoreGuard);
     sample_providers(GetTickCount64());
 }
+// Construction and destruction hooks remove identities immediately. This audit
+// also detects incomplete buildings and missed removals. Check one batch per frame.
+bool audit_buildings() {
+    constexpr size_t batch = 512;
+    constexpr unsigned searchLimit = 4;
+    const BuildingList buildings;
+    require(!buildings.count ||
+            (buildings.base && host->readablePtr(buildings.base, buildings.count * sizeof(Byte*))));
+    const std::span list(reinterpret_cast<Byte* const*>(buildings.base), buildings.count);
+    unsigned searches{};
+    int64_t shift{};
+    bool unreadable{};
+    const auto complete = [&](uint32_t& hint, uintptr_t pointer) -> std::optional<bool> {
+        const auto* b = std::bit_cast<const Byte*>(pointer);
+        if (hint >= list.size() || list[hint] != b) {
+            // Deleting an entry often moves a whole group by the same amount.
+            const auto moved = static_cast<int64_t>(hint) + shift;
+            if (moved >= 0 && static_cast<size_t>(moved) < list.size() &&
+                list[static_cast<size_t>(moved)] == b)
+                hint = static_cast<uint32_t>(moved);
+            else {
+                if (searches == searchLimit)
+                    return std::nullopt;
+                ++searches;
+                const auto found = std::find(list.begin(), list.end(), b);
+                if (found == list.end())
+                    return false;
+                const auto index = static_cast<uint32_t>(found - list.begin());
+                shift = static_cast<int64_t>(index) - hint;
+                hint = index;
+            }
+        }
+        // Never read a stored address until it is in the current native list.
+        if (!host->readablePtr(b + 0x604, sizeof(float))) {
+            unreadable = true;
+            return true;
+        }
+        float progress;
+        std::memcpy(&progress, b + 0x604, sizeof(progress));
+        return progress == 1;
+    };
+    const bool more = instances.prune(complete, batch);
+    if (unreadable)
+        host->log("ModularFramework building check deferred");
+    return more;
+}
+grid::Site grid_site(save::InstanceTable::Location location) {
+    return {std::move(location.asset), std::bit_cast<float>(location.placement[2]),
+            std::bit_cast<float>(location.placement[4])};
+}
+void retire_buildings() {
+    // Drop the identity lock before the grid checks the current anchor. A new
+    // building can already occupy the old site when the notification arrives.
+    auto retired = instances.take_retirements();
+    if (retired.all) {
+        grid::check_lifetimes();
+        return;
+    }
+    for (auto& site : retired.sites)
+        grid::check_lifetime(grid_site(std::move(site)));
+}
 } // namespace
 void retry_inventory(uint64_t now) noexcept {
     if (!enabled)
@@ -919,30 +1182,18 @@ void retry_inventory(uint64_t now) noexcept {
     std::lock_guard lock(restoreGuard);
     if (!providerClock)
         sample_providers(now);
-    if (timedOut || now < nextCheck)
+    if (timedOut || (waiting && now < nextCheck))
         return;
     if (!waiting) {
-        if (grid::update_failed())
-            inventory_notice(InventoryNotice::building);
-        nextCheck = now + 1000;
         try {
-            const BuildingList buildings;
-            std::optional<std::unordered_set<uintptr_t>> present;
-            instances.prune([&](uint32_t index, uintptr_t pointer) {
-                if (reinterpret_cast<uintptr_t>(buildings.at(index)) != pointer) {
-                    if (!present) {
-                        present.emplace();
-                        present->reserve(buildings.count);
-                        for (uint32_t i = 0; i < buildings.count; ++i)
-                            present->insert(reinterpret_cast<uintptr_t>(buildings.at(i)));
-                    }
-                    if (!present->contains(pointer))
-                        return false;
-                }
-                return field<float>(std::bit_cast<const Byte*>(pointer), 0x604) == 1;
-            });
-            if (instances.take_retirements())
-                grid::check_lifetimes();
+            if (now >= nextCheck) {
+                if (grid::update_failed())
+                    inventory_notice(InventoryNotice::building);
+                nextCheck = now + 1000;
+                if (audit_buildings())
+                    nextCheck = now + 1;
+            }
+            retire_buildings();
         } catch (...) {
             host->log("ModularFramework building check deferred");
         }
@@ -1034,6 +1285,9 @@ void retry_inventory(uint64_t now) noexcept {
             inventory_notice(InventoryNotice::recovery);
             host->log("ModularFramework verified modules are read-only. Work and inventory saves stopped.");
         }
+        // A retry can see temporary IDs. Publish only after a stable, successful restore.
+        if (!recovery)
+            scan.publish_office_index();
         grid::ready();
         const auto idle = grid::inactive();
         if (idle.historyInvalid)
@@ -1092,6 +1346,13 @@ void release_game() {
 }
 
 } // namespace
+// Use the last known site only to find a candidate order. The caller must verify its live anchor.
+std::optional<grid::Site> tracked_site(const Byte* building) {
+    auto location = instances.location_of(reinterpret_cast<uintptr_t>(building));
+    if (!location)
+        return std::nullopt;
+    return grid_site(std::move(*location));
+}
 // The index in a live key is only a hint after a demolition. Check membership
 // before reading any fields through the recorded address.
 Byte* tracked_building(std::string_view anchor) {
@@ -1133,7 +1394,7 @@ void set_world_start(void (*callback)() noexcept) noexcept {
 void start_inventory(const TsmHost& loader) {
     host = &loader;
     zipFlagReady = zip_binding(loader);
-    report(Route::archive, zipFlagReady);
+    zipReadReady = zip_load_binding(loader);
     if (!zipFlagReady)
         host->log("ModularFramework ZIP warning disabled. Unknown archive flag binding.");
     constexpr Byte release[]{0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c,
@@ -1165,6 +1426,11 @@ void start_inventory(const TsmHost& loader) {
         install_chain(host, 0x455300, load, reinterpret_cast<void*>(&load_game), &previousLoad, "MBF load") &&
         install_chain(host, 0x450f50, saveBytes, reinterpret_cast<void*>(&save_game), &previousSave,
                       "MBF save");
+    zipPackReady =
+        enabled && zipFlagReady && zipReadReady && install_zip_packer(loader, pack_files, &previousPack);
+    report(Route::archive, zipPackReady);
+    if (!zipPackReady)
+        host->log("ModularFramework ZIP save disabled. Cannot verify the ZIP bindings.");
     grid::set_anchor_check([](std::string_view anchor) { return instances.current(anchor); });
     grid::clear(enabled ? grid::Block::none : grid::Block::unavailable);
     if (!enabled)

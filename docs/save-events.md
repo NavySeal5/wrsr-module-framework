@@ -7,6 +7,11 @@ the callback loaded until the game stops. Both versions share 32 callback slots.
 A null address returns `MBF_INVALID`. A duplicate returns `MBF_DUPLICATE`.
 A full table returns `MBF_NO_SPACE`.
 
+Both versions send notifications for folder saves only. A ZIP save can
+update the verified save ID without a callback. The game has already
+closed the archive when the save call returns. Use folder saves if your
+mod needs a separate file. Internal reloads also give no callback.
+
 The framework calls subscribers in registration order on the save thread.
 The chained native save call must return and the framework must replace
 `ModularFramework.inventory` and `ModularFramework.snapshot` first. For an
@@ -59,7 +64,7 @@ its checks. Require the same ID before you apply the consumer data.
 | `MBF_SAVE_UNMARKED` | No framework file exists in a player folder. Wait for the player. |
 | `MBF_SAVE_REJECTED` | The inventory failed a check or the building scan timed out. Stop work even if verified modules appear in read-only recovery. |
 | `MBF_SAVE_NEW` | A new world, confirmed first use or internal reload has no committed folder ID. |
-| `MBF_SAVE_VERIFIED` | A folder save or load passed the checks. The output contains its ID. |
+| `MBF_SAVE_VERIFIED` | A folder or ZIP save or load passed the checks. The output contains its ID. |
 
 Only the verified status includes an ID. The last successful ID does not signal a new
 save. Write consumer data only in the callback. Failed writes give no callback.

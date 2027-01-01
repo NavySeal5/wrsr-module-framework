@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -81,14 +83,113 @@ int cycle_inventories(const mbf::grid::Anchors& sites, int cycles) {
     grid::clear();
     return 0;
 }
+// The benchmark uses the real example DLL callback. Intercept its registration
+// to change only the requested schedule and check each counter independently.
+MbfUpdateSchedule requested{};
+MbfBehaviourCallback originalCounter{};
+struct Counter {
+    uint32_t calls{};
+    double days{};
+};
+std::vector<std::array<Counter, 2>> counters;
+uint64_t calls{}, loaded{}, activated{};
+bool mismatch{};
+double currentDate{};
+uint32_t measured_counter(const MbfBehaviourContext* ctx, uint32_t event) {
+    const auto index = static_cast<size_t>(ctx->site->x);
+    const auto binding = ctx->binding[0] == 'd' ? 1u : 0u;
+    auto& counter = counters[index][binding];
+    if (event == MBF_BEHAVIOUR_UPDATE) {
+        ++calls;
+        ++counter.calls;
+        counter.days += ctx->elapsedDays;
+        if (!(ctx->elapsedDays > 0) || std::abs(counter.days - (currentDate - 1)) > 1e-8)
+            mismatch = true;
+    } else if (event == MBF_BEHAVIOUR_LOAD) {
+        ++loaded;
+        MbfValue value{};
+        const auto status = ctx->read(ctx->state, 0, "days", &value);
+        const double expected = counter.days * (binding + 1);
+        if (counter.calls ? status != MBF_OK || std::abs(value.number - expected) > 1e-8
+                          : status != MBF_NOT_FOUND)
+            mismatch = true;
+    } else if (event == MBF_BEHAVIOUR_ACTIVATE)
+        ++activated;
+    return originalCounter(ctx, event);
+}
+uint32_t measured_registration(const MbfBehaviour* spec, uint32_t count, const MbfParameterBounds* bounds) {
+    auto measured = *spec;
+    originalCounter = spec->callback;
+    measured.callback = measured_counter;
+    measured.schedule = requested;
+    return mbf::providers::service().registerBoundedBehaviour(&measured, count, bounds);
+}
+int measure_schedule(const mbf::grid::Anchors& sites, std::string_view mode) {
+    using namespace mbf;
+    using Clock = std::chrono::steady_clock;
+    const auto timed = [](auto&& fn) {
+        const auto start = Clock::now();
+        fn();
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    constexpr unsigned steps = 300;
+    std::array<double, steps> samples{};
+    const auto bindings = sites.size() * 2;
+    uint64_t peak{};
+    currentDate = 1;
+    const auto initial = timed([] { grid::update_providers(currentDate); });
+    for (unsigned i = 0; i < 50; ++i)
+        grid::update_providers(currentDate);
+    if (calls || activated != bindings)
+        throw std::runtime_error("Activation or pause failed");
+    for (unsigned i = 0; i < steps; ++i) {
+        const auto before = calls;
+        currentDate = 1 + (i + 1) * 0.01;
+        samples[i] = timed([] { grid::update_providers(currentDate); });
+        peak = std::max(peak, calls - before);
+    }
+    const auto first = std::accumulate(samples.begin(), samples.begin() + 50, 0.) / 50;
+    const auto mean = std::accumulate(samples.begin(), samples.end(), 0.) / steps;
+    std::ranges::sort(samples);
+    const uint32_t units = requested.mode == MBF_UPDATE_TICKS ? steps : 3 * 1440;
+    const auto minimum = requested.interval ? units / requested.interval : 0;
+    const auto maximum = minimum + (requested.interval && units % requested.interval ? 1u : 0u);
+    for (const auto& pair : counters)
+        for (const auto& counter : pair)
+            if (counter.calls < minimum || counter.calls > maximum)
+                throw std::runtime_error("Unexpected callback count");
+    if (requested.mode == MBF_UPDATE_EVENTS_ONLY && calls)
+        throw std::runtime_error("Events-only update");
+    const auto beforeSave = calls;
+    std::string image;
+    const auto save = timed([&] { image = grid::capture(sites); });
+    grid::clear();
+    if (grid::restore(image, sites))
+        throw std::runtime_error("Restore rejected");
+    grid::update_providers(currentDate);
+    if (mismatch || loaded != bindings || calls != beforeSave || activated != bindings * 2)
+        throw std::runtime_error("Elapsed time or saved counter mismatch");
+    std::cout << "sites=" << sites.size() << " mode=" << mode << " interval=" << requested.interval
+              << " steps=" << steps << " first50_ms=" << first << " mean_ms=" << mean
+              << " median_ms=" << samples[steps / 2] << " p95_ms=" << samples[steps * 95 / 100 - 1]
+              << " peak_ms=" << samples.back() << " total_calls=" << calls << " peak_calls=" << peak
+              << " initial_ms=" << initial << " capture_ms=" << save << " bytes=" << image.size()
+              << " restored=" << loaded << " elapsed_ok=1\n";
+    grid::clear();
+    return 0;
+}
 const void* service(const char* id, unsigned version) {
     const std::string_view name(id);
     if (name == MBF_SERVICE_NAME && version == MBF_API_VERSION)
         return &mbf::equipment_service();
     if (name == MBF_SELECTOR_SERVICE && version == MBF_SELECTOR_VERSION)
         return &mbf::selector_service();
-    if (name == MBF_PROVIDERS_SERVICE_NAME && version == MBF_PROVIDERS_VERSION)
-        return &mbf::providers::service();
+    if (name == MBF_PROVIDERS_SERVICE_NAME && version == MBF_PROVIDERS_VERSION) {
+        static auto api = mbf::providers::service();
+        if (requested.mode)
+            api.registerBoundedBehaviour = measured_registration;
+        return &api;
+    }
     return nullptr;
 }
 } // namespace
@@ -96,13 +197,26 @@ int main(int argc, char** argv) {
     using namespace mbf;
     using Clock = std::chrono::steady_clock;
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-    if (argc != 2 && argc != 3)
+    if (argc < 2 || argc > 4)
         return 2;
     const int count = std::stoi(argv[1]);
 
     const auto cycles = argc == 3 ? std::stoi(argv[2]) : 0;
-    if (count < 1 || count > 10000 || cycles < 0 || cycles > 10000)
+    if (count < 1 || count > 200000 || cycles < 0 || cycles > 10000 || (cycles && count > 10000))
         return 2;
+    if (argc == 4) {
+        const std::string_view mode(argv[2]);
+        const int interval = std::stoi(argv[3]);
+        if (mode == "ticks" && interval > 0)
+            requested = {MBF_UPDATE_TICKS, static_cast<uint32_t>(interval), 0};
+        else if (mode == "minutes" && interval > 0)
+            requested = {MBF_UPDATE_MINUTES, static_cast<uint32_t>(interval), 0};
+        else if (mode == "events" && interval == 0)
+            requested = {MBF_UPDATE_EVENTS_ONLY, 0, 0};
+        else
+            return 2;
+        counters.resize(static_cast<size_t>(count));
+    }
     static TsmHost host{};
     host.apiVersion = TSM_API_VERSION;
     host.structSize = sizeof(host);
@@ -131,6 +245,8 @@ int main(int argc, char** argv) {
     }
     if (cycles)
         return cycle_inventories(sites, cycles);
+    if (requested.mode)
+        return measure_schedule(sites, argv[2]);
     const auto setup = Clock::now();
     grid::update_providers(1);
     const auto bound = Clock::now();
@@ -170,15 +286,15 @@ int main(int argc, char** argv) {
     // Time only the calculation here. Both cases use the same snapshot data
     // and call count. Check totals so a pass-through fallback fails the run.
     const auto effect_ns = [&](const SiteEffects& snapshot, int expected) {
-        const auto calls = 50 * count;
+        const auto lookups = 50 * count;
         const auto begin = Clock::now();
         int total = 0;
-        for (int i = 0; i < calls; ++i)
+        for (int i = 0; i < lookups; ++i)
             total += native::people::limit(snapshot, native::people::Kind::worker, 100, 100, 0);
         const auto end = Clock::now();
-        if (total != expected * calls)
+        if (total != expected * lookups)
             throw std::runtime_error("Unexpected worker limit");
-        return ms(begin, end) * 1e6 / calls;
+        return ms(begin, end) * 1e6 / lookups;
     };
     const auto originalNs = effect_ns(*baseline, 100);
     const auto adjustedNs = effect_ns(*std::move(adjusted).freeze(), 125);

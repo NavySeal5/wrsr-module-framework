@@ -1,6 +1,8 @@
 #pragma once
 
 #include <mbf/api.h>
+#include <mbf/providers.h>
+#include <optional>
 
 #include <cstdint>
 #include <functional>
@@ -86,6 +88,7 @@ struct RepairRule {
 struct BehaviourBinding {
     std::string id, binding;
     std::map<std::string, std::variant<double, bool, std::string>, std::less<>> parameters;
+    std::optional<MbfUpdateSchedule> schedule;
 };
 struct Rules {
     std::uint32_t limit = std::numeric_limits<std::uint32_t>::max();

@@ -1,6 +1,6 @@
 # Automatic effect providers and reusable behaviours
 
-Use the optional [provider service](../include/mbf/providers.h) version 2 for framework-managed building inventories. A linked simulation that owns an inventory and a request callback can use [automatic linked registration](effects.md#automatic-registration) or manual claims. The managed service skips linked inventories. A provider must stay loaded for the game session.
+Use the optional [provider service](../include/mbf/providers.h) version 3 for framework-managed building inventories. A linked simulation that owns an inventory and a request callback can use [automatic linked registration](effects.md#automatic-registration) or manual claims. The managed service skips linked inventories. A provider must stay loaded for the game session.
 
 ## Try the operating counter
 
@@ -22,6 +22,49 @@ For a numerical property, use the existing effects API to define the property an
 For reusable logic, register a behaviour ID, positive state version, event callback and parameter declarations. The parameter type comes from its fallback. A required parameter must occur in the module definition. A module can use the behaviour more than once. Give each use a distinct stable binding name. See [the two counters](../examples/providers/consumer/equipment.jsonc). Parameters can be numbers, booleans or strings.
 
 Call `registerBoundedBehaviour` for numeric limits. Each `MbfParameterBounds` gives a parameter name, inclusive minimum and inclusive maximum. The default and each supplied value must be in range. The service rejects unknown names, duplicate limits and nonnumeric bounds. Use `registerBehaviour` for unbounded parameters.
+
+## Schedule a behaviour
+
+Version 3 requires a schedule in every `MbfBehaviour`. Rebuild each provider DLL.
+The development build has no version 2 registration path. Use a disposable republic.
+The private behaviour state now includes the clock data for a saved binding.
+
+| Schedule in C or C++ | When the framework calls UPDATE |
+|---|---|
+| `{MBF_UPDATE_TICKS, 1, 0}` | Each advance of the sampled game clock |
+| `{MBF_UPDATE_TICKS, 60, 0}` | Every 60 advances |
+| `{MBF_UPDATE_MINUTES, 60, 1}` | Once per game hour |
+| `{MBF_UPDATE_MINUTES, 1440, 0}` | Once per game day |
+| `{MBF_UPDATE_EVENTS_ONLY, 0, 0}` | Never |
+
+Use a positive integer interval for ticks or game minutes. Use zero only for events.
+A tick requires an increase in the sampled game date. Paused samples do not count.
+The time between rendered frames can differ from the time between ticks.
+
+Set the last field, `allowOverride`, to 1 to let a module specify a schedule for its binding.
+If the field is zero, the loader rejects an override. Omit `schedule` in JSON to use the
+registered schedule. Supply exactly one key for an override.
+
+```json
+"behaviours": [
+    {"id":"meter:hours","binding":"elapsed","schedule":{"ticks":60}},
+    {"id":"meter:hours","binding":"double","parameters":{"rate":2},"schedule":{"minutes":1440}},
+    {"id":"meter:hours","binding":"passive","schedule":{"eventsOnly":true}}
+]
+```
+
+The scheduler distributes the first updates across the interval. The first interval
+can be shorter. The scheduler checks the next tick and game date for each site.
+It visits a site when a deadline expires or the inventory changes. An active
+one-tick behaviour keeps its site on the work list. Other bindings there still use
+their own deadlines. A game time jump gives one update with all elapsed active days.
+Use `elapsedDays` for the calculation. An hour is 1/24 of a game day.
+
+A save records elapsed active time and the remaining interval. Saving does not
+trigger an extra update. A load restores the clock for a matching schedule.
+A change of republic or a decrease in the game date clears the old queues.
+Installation, activation, deactivation, removal and release do not wait for
+an update deadline. The schedule does not change property delivery.
 
 ## Preview a custom property
 
@@ -66,6 +109,24 @@ Each synthetic site has one meter with two counters. The test measures setup, in
 
 The benchmark reports process private memory after capture and after the snapshot lookup. Both readings include heap overhead. The second delta measures the cost of the snapshots. A separate calculation compares a worker limit of 100 with a modified limit of 125. Each run checks both results. The benchmark does not start the game.
 
+To compare schedules, run these commands from `build/Release` after you build the benchmark.
+
+```powershell
+foreach ($ticks in 1, 10, 60, 300) {
+    ./mbf_provider_sites.exe 200000 ticks $ticks
+}
+foreach ($minutes in 60, 1440) {
+    ./mbf_provider_sites.exe 200000 minutes $minutes
+}
+./mbf_provider_sites.exe 200000 events 0
+```
+
+Each process uses two counters per site. The test checks 50 paused samples and
+times 300 advances of 0.01 game day. It checks the elapsed time per call, callback
+counts and the saved values of both counters after reload. The first 50 advances
+also give a comparison with the shorter test. The timer includes the checks in the
+callback. It excludes setup, initial activation, saving and loading.
+
 The scheduler skips a repeated date if no inventory changed. A change can activate or release a binding on the same date. The runtime keeps the decoded state until the inventory revision changes. Successful writes still update the saved bytes immediately.
 
 ## Save data
@@ -74,4 +135,4 @@ The framework stores data in the existing installed module state field. The key 
 
 Use `read` with parameter 1 for immutable parameters or 0 for private saved values. The supported saved types are finite doubles, signed 64-bit integers, booleans, strings and bytes. Use bytes for custom serialization. Write portable fields and lengths. Never save a C++ object image or a pointer. A null value removes a key. The provider owns its internal byte format.
 
-The current limits are 256 bindings per module, 256 keys per binding, 127 bytes per key and 64 KiB for the complete encoded module state. A failed callback, failed migration or invalid frame cannot replace the original saved bytes. Keep state small. The framework commits successful changes in memory. Normal folder saves persist the data. Use a separate simulation file for large network data.
+The current limits are 256 bindings per module, 256 keys per binding, 127 bytes per key and 64 KiB for the complete encoded module state. A failed callback, failed migration or invalid frame cannot replace the original saved bytes. Keep state small. The framework commits successful changes in memory. Folder and ZIP saves include this data. Use a separate simulation file for large network data.

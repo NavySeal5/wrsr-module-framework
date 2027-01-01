@@ -1,4 +1,4 @@
-Module Framework 0.6.1
+Module Framework 0.6.2
 Copyright (C) 2026 NavySeal5
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -18,9 +18,9 @@ tesmioloader/plugins. Keep the existing INI when you update. The extender
 reads icons from the media_soviet folder in the local Workshop item.
 The loader does not load the DLL from workshop_wip.
 
-Keep a copy of your settings before an update. Use folder saves. Disable
-ZIP for saves and autosaves. Back up the entire save folder. Use a
-disposable republic for a candidate. See README.txt for operation and
+Back up your settings and the complete ZIP or save folder before an
+update. Use a disposable republic to test ZIP saves and autosaves. Keep
+ZIP off if another mod needs folder save notifications. See README.txt for operation and
 recovery. Before removal, finish open orders and save a copy. Close the
 game. Disable dependent mods first. Unsubscribe or remove the manual
 DLL and its INI. Keep the old save with its matching mods.
@@ -45,6 +45,10 @@ Dependencies
 
 Dear ImGui 1.92.8 including Direct3D 11 uses the MIT license. See
 Dear-ImGui-LICENSE.txt and the notices in third_party/imgui.
+The framework uses miniz 3.1.0 (MIT) to read ZIP saves. See miniz-LICENSE.txt.
+The original source archive is in third_party. To use the local copy,
+copy richgel999-miniz-*.tar.gz to the downloads folder in VCPKG_ROOT
+before you configure the build. Keep the file name.
 TesmioLoader API 4 includes its license in third_party/tesmio/LICENSE.
 Vanilla UI Extender API 1 and Construction Resources API 1 use GPL-3.0-only.
 The Construction Resources copy has an origin comment dated 2026-12-26.

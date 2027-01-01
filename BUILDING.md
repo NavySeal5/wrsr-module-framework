@@ -65,7 +65,9 @@ Each preset also builds `mbf_validate.exe`. See [the validator instructions](doc
 ## Developer diagnostics
 
 Release and RelWithDebInfo omit the three developer options from the DLL.
-The test programs can still check the diagnostic code. The supplied INI has no
+Only Debug logs repair cost details, individual installation bill items and
+the native state of a lost order. Release keeps the building and module IDs
+for a lost order. The test programs can still check the diagnostic code. The supplied INI has no
 diagnostic settings. The Modules panel and Module Library use Vanilla UI Extender.
 
 For a diagnostic, run `./scripts/verify.ps1 -Preset Debug -Full`. Use the Debug DLL

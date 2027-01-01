@@ -101,8 +101,8 @@ The test uses the normal grid, installer and removal dialog. With
 `ModuleConstruction=0` for immediate steps in this test. Removal is immediate.
 No equipment record, waste or Heating Rework registration is necessary.
 
-Look for `MBF transformer test ready` in the loader log. A successful
-change logs `MBF transformer test verified` and the module ID
+Look for `MBF connection ready` in the loader log. A successful
+change logs `MBF connection verified` and the module ID
 (`mbf.test_mv` or `mbf.test_hv`). The total port count includes the
 two roads. Expect 2 to 5 on the first three buildings and 2 to 6 on the yard. A failed check after a write disables
 further test changes for the session. No automatic rollback is
@@ -111,8 +111,8 @@ available. If the check fails, exit without saving and keep the log.
 ### Advanced Map Generator 0.30.6
 
 Keep Advanced Map Generator enabled for the compatibility test. If it
-loads first, look for `MBF transformer test terrain chain` and then
-`MBF transformer test ready`. Without it, the direct engine import
+loads first, look for `MBF connection terrain chain` and then
+`MBF connection ready`. Without it, the direct engine import
 needs only the ready message. A rejected import includes its RVA and
 target in the log. The Modules panel reports an unavailable test
 separately from a failed building check.

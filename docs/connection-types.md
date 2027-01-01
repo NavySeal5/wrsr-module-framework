@@ -11,7 +11,7 @@ All eight families use the same rules for port placement, construction orders,
 removal and save checks. The framework uses the type table in
 [`mbf::ports`](../src/connection_spots.hpp) for these checks. The game controls
 network flow. Keep existing module IDs and spot IDs when you update a building.
-The log prefix `MBF transformer test` applies to all eight families.
+The log prefix `MBF connection` applies to all eight families.
 
 ## Define connections
 
@@ -317,7 +317,7 @@ closed. The positions and heights are estimates.
 3. Point at the module in the panel. Check the marker and the edge arrow.
    Start another installation. Stop it with **Esc** and then with **Cancel**.
 4. Load the save with the line at bulk output. Remove a free module that you
-   installed earlier. The line must stay. Check `MBF transformer test moved` in the log.
+   installed earlier. The line must stay. Check `MBF connection moved` in the log.
 5. Use Save As and reload. Check all lines and modules. Then demolish the line
    of the moved port. Check that no other port changes.
 6. Plan and complete a line for each other type. Its module must stay blocked
@@ -328,7 +328,7 @@ closed. The positions and heights are estimates.
    [transformer test](transformer-ports.md#owner-test).
 
 The test building has no storage for these resources. This test checks the
-ports, not the resource flow. Look for `MBF transformer test verified` in the log.
+ports, not the resource flow. Look for `MBF connection verified` in the log.
 
 ## Resource flow test
 

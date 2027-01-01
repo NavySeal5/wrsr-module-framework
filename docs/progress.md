@@ -1,5 +1,39 @@
 # Development log
 
+## Release log review, 1 January 2027
+
+Local changes on `1406f9491fd0f93314588fe5ea0492b63b37c49b`. The API and inventory format stay the same.
+Only Debug records repair cost details, individual bill items and native state
+when an installation stops. Release keeps the building and module IDs for a
+lost order. Each verified connection change has one `MBF connection verified`
+message with the action. Keep the error and hook chain messages.
+
+- The sandbox could not lock vcpkg. With access to the shared cache,
+  `./scripts/verify.ps1` passed 42 offline tests before the plugin edits.
+- In the x64 developer shell, ran
+  `cmake --preset Debug -DBUILD_INTEGRATION=ON "-DTESMIO_SDK:PATH=$PWD/third_party/tesmio"`,
+  `cmake --build --preset Debug --target mbf_native_repair_test` and
+  `ctest --preset Debug -R 'mbf_native_(repair|machine_repair|completion)' --output-on-failure`.
+  All five Debug tests passed. This target does not build the game DLL.
+- Ran `./scripts/verify.ps1 -Preset Release -Full -Analyze -Sdk ./third_party/tesmio`.
+  All 71 SDK build tests passed on both runs. I stopped the first analysis
+  after the check of inventory_file.cpp stalled and
+  `clang-tidy -p build/Release src/inventory_file.cpp --enable-check-profile`
+  passed separately. The second full run passed formatting and static analysis.
+  Checked the DLL strings for the removed formats and retained messages.
+- The game was closed. Used `Copy-Item` to install only the Release DLL in
+  `tesmioloader/plugins`. With `Get-FileHash`, confirmed the INI did not change
+  and the installed DLL matched the verified SHA-256
+  `01A91A1BE96DB23E9483B558B5E8AB101FCD8AE49976E17547AA1A437FC8CF1D`.
+- `./scripts/binding-check.ps1` matched 107 checks on game 1.2.0.9.
+  `./scripts/check-extension-examples.ps1 -Preset Release` passed 24 orders.
+  `./scripts/field-test.ps1 -Action Check` verified 31 modules and matched
+  183 of 1,328 designs. These checks cannot verify live plugin properties.
+- The owner must test repairs, installation completion, lost orders and
+  connection changes in a disposable republic. Check the loader log.
+  The existing tag, ZIP and private Workshop files still use the previous DLL
+  or its source. Prepare a clean revision and a matching package before release.
+
 ## Private 0.6.2 release candidate, 1 January 2027
 
 Source and local tag `v0.6.2` use `2aac8ce33d973fafdd90d75be7d48344456efe4a`.

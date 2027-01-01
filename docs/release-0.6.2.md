@@ -5,6 +5,12 @@ Record the DLL hash, plugin versions, load order, settings and DLC.
 Use a new disposable republic. Keep a separate control save.
 
 - [ ] Check the active DLL path and version 0.6.2 in the loader log.
+- [ ] Complete an installation and start a repair. Check the completion
+      summary. The Release log must omit bill items and repair quantities.
+      Cancel an active native job. Check that `MBF installation lost` gives
+      the building and module IDs without the native state dump.
+- [ ] Add and remove a connection. Check for one `MBF connection verified`
+      message per change, with `action=add` or `action=remove`.
 - [ ] Initialize a folder save. Install equipment. Save an open order.
       Restart and check the equipment, condition, connections and order.
       Check office assignment after load, demolition and construction.

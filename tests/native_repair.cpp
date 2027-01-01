@@ -412,8 +412,12 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     CHECK(f.preview().second == repaired());
 
     CHECK(f.start().second == repaired());
+#ifdef MBF_DEVELOPER_PROBES
     CHECK(count("MBF repair cost id=0 wear=0.5 modules=1 workdays=+1 steel=+0.25t bricks=+0.5t") == 1);
     CHECK(count("\n") == 1);
+#else
+    CHECK(lines.empty());
+#endif
 
     // An ordinary reconstruction keeps the native behaviour after a wear increase.
     f.increase_wear();
@@ -520,7 +524,12 @@ TEST_CASE("Reconstruction bills get the wear cost and module orders stay unchang
     // A cancelled order stops one time. The next start is an ordinary reconstruction.
     put(f.object, 0x879, static_cast<B>(0));
     mbf::native::service_installation(3000);
-    CHECK(count("MBF installation lost") == 1);
+    CHECK(count("MBF installation lost id=0 module=test:boiler") == 1);
+#ifdef MBF_DEVELOPER_PROBES
+    CHECK(count("firstRequired=") == 1);
+#else
+    CHECK(count("firstRequired=") == 0);
+#endif
     CHECK(count("MBF installation stopped") == 1);
     CHECK_FALSE(mbf::native::module_order_active(f.object));
     CHECK(f.start().second == repaired());
@@ -615,7 +624,11 @@ TEST_CASE("Machine replacement bills get the machine wear cost", "[.machines]") 
     kind = 18;
     CHECK(f.preview().second == repaired());
     CHECK(f.start().second == repaired());
+#ifdef MBF_DEVELOPER_PROBES
     CHECK(count("MBF repair cost id=0 wear=0.5 modules=1") == 1);
+#else
+    CHECK(lines.empty());
+#endif
 
     // The building wear is not necessary for a machine replacement.
     put(f.object, 0xec8, 0.);
@@ -624,8 +637,12 @@ TEST_CASE("Machine replacement bills get the machine wear cost", "[.machines]") 
     lines.clear();
     CHECK(f.start().second == replaced);
     CHECK(builderMachines == 1);
+#ifdef MBF_DEVELOPER_PROBES
     CHECK(count("MBF repair cost machines id=0 wear=1 modules=1 workdays=+2 steel=+0.5t bricks=+1t") == 1);
     CHECK(count("\n") == 1);
+#else
+    CHECK(lines.empty());
+#endif
     put(f.object, 0xec8, .5);
 
     // The job kind must agree with the flag of the builder.
@@ -727,6 +744,11 @@ TEST_CASE("Only an active module order can cause a bill warning at completion", 
     CHECK(repairs == 1);
     CHECK(count("native completion verified=1") == 1);
     CHECK(count("full=0 funded=1") == 1);
+#ifdef MBF_DEVELOPER_PROBES
+    CHECK(count("MBF installation bill id=0 item=") > 0);
+#else
+    CHECK(count("MBF installation bill id=") == 0);
+#endif
     CHECK_FALSE(inventory_notice_pending(InventoryNotice::bill));
     CHECK_FALSE(module_order_active(f.object));
 }

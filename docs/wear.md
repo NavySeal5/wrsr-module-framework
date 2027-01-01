@@ -135,7 +135,7 @@ A module can follow one native wear value. There are two ways to bind it.
 
 One equipment ID follows one input with one share. A different second binding gives `MBF_DUPLICATE`. Thus `bindBuilding` gives this result for an ID with `"input": "machine"`. A binding does not change the performance of a module.
 
-| Input | Native job | Native wear | Start of the log line |
+| Input | Native job | Native wear | Start of the Debug log line |
 |---|---|---|---|
 | `building` | Reconstruction of the building (kind 18) | Structural wear | `MBF repair cost id=` |
 | `machine` | Machine replacement (kind 19) | Machine wear | `MBF repair cost machines id=` |

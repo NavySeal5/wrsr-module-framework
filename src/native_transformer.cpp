@@ -223,7 +223,7 @@ Tool connection_tool() {
 }
 void log_tool(const Byte* b) {
     const auto tool = connection_tool();
-    loader->log("MBF transformer test move refused: line tool=%p field=%p building=%p",
+    loader->log("MBF connection move refused: line tool=%p field=%p building=%p",
                 std::bit_cast<void*>(tool.object), std::bit_cast<void*>(tool.building), b);
 }
 // 'working' permits a construction job of an order. Ports do not change then.
@@ -338,13 +338,12 @@ bool bindings() {
                                reinterpret_cast<Address>(generator), expected, check) ||
             !(page.Protect &
               (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
-            loader->log("MBF transformer test rejected import %X target=%p", offset, target);
+            loader->log("MBF connection rejected import %X target=%p", offset, target);
             return false;
         }
         if (page.AllocationBase != engine)
-            loader->log(
-                "MBF transformer test terrain chain AdvancedMapGenerator.dll at %p -> C3DDLL64.dll at %p",
-                target, GetProcAddress(engine, name));
+            loader->log("MBF connection terrain chain AdvancedMapGenerator.dll at %p -> C3DDLL64.dll at %p",
+                        target, GetProcAddress(engine, name));
     }
     return match(0xc8d70, "\x40\x57\x48\x83\xec\x30\x48\xc7\x44\x24\x20\xfe") &&
            match(0x139ca0, "\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x10\x48\x89") &&
@@ -406,7 +405,7 @@ void remove_port(Byte* b, const Slots& slots, unsigned spot, const MovePlan& pla
                                                                          data + sizeof(Port) * last);
         if (index) {
             *index = static_cast<int32_t>(gap);
-            loader->log("MBF transformer test moved spot=%u old=%zu new=%u", slots.tail() + 1, last, gap);
+            loader->log("MBF connection moved spot=%u old=%zu new=%u", slots.tail() + 1, last, gap);
         }
     }
     reinterpret_cast<void (*)(Byte*, size_t)>(base + 0x21c580)(list, last);
@@ -619,11 +618,6 @@ std::optional<Snapshot> append_verified(Byte* b, const Snapshot& before, std::st
     if (current != before || !before.slots.can_add(spot, type))
         throw std::runtime_error("building or cable state changed");
     const auto expected = before.slots.added(spot, type);
-    loader->log("MBF transformer test add module=%s building=%u ports=%u point=%u id=%s type=%s kind=%u "
-                "direction=%s",
-                types[type].id, read<unsigned>(b, 0), before.slots.size(), spot + 1,
-                definition.spots[spot].id.c_str(), types[type].name.data(), types[type].kind,
-                direction_name(type));
     // Keep a paid order until all checks pass. Never repeat a write that has started.
     if (connection_tool().building == std::bit_cast<Address>(b) ||
         (order && !connections::abandon(*order, true)))
@@ -633,9 +627,10 @@ std::optional<Snapshot> append_verified(Byte* b, const Snapshot& before, std::st
     auto after = inspect(b, before.type, asset, definition);
     if (after.slots != expected)
         throw std::runtime_error("port verification failed");
-    loader->log("MBF transformer test verified module=%s building=%u ports=%u type=%s kind=%u direction=%s",
-                types[type].id, read<unsigned>(b, 0), expected.size(), types[type].name.data(),
-                types[type].kind, direction_name(type));
+    loader->log(
+        "MBF connection verified action=add module=%s building=%u ports=%u type=%s kind=%u direction=%s",
+        types[type].id, read<unsigned>(b, 0), expected.size(), types[type].name.data(), types[type].kind,
+        direction_name(type));
     return after;
 }
 // Copied points for the game view. MV and HV ports are on the terrain, as append() does it.
@@ -778,8 +773,7 @@ void start_connections(const TsmHost& host, bool input) {
         report(Route::connections, ready);
     if (ready)
         start_spot_overlay(host);
-    host.log("MBF transformer test %s",
-             ready ? "ready" : "disabled: check input, inventory hooks and bindings");
+    host.log("MBF connection %s", ready ? "ready" : "disabled: check input, inventory hooks and bindings");
 }
 void reset_connections() noexcept {
     cancel_spot_overlay();
@@ -917,7 +911,7 @@ std::shared_ptr<const grid::View> connection_view(const grid::Site& site, uint32
     } catch (const std::exception& ex) {
         auto& e = entries[site];
         if (!e.error)
-            loader->log("MBF transformer test blocked: %s", ex.what());
+            loader->log("MBF connection blocked: %s", ex.what());
         e.error = true;
         e.revision = ++revision;
         v->blocked = true;
@@ -1110,10 +1104,6 @@ void service_connections() noexcept {
             const auto plan = before.moves[point];
             const auto expected = before.slots.removed(point, plan.why);
             const auto id = read<unsigned>(b, 0);
-            loader->log("MBF transformer test remove module=%s building=%u ports=%u slot=%u point=%u id=%s "
-                        "type=%s kind=%u direction=%s",
-                        type.id, id, before.slots.size(), request.slot + 1, point + 1,
-                        definition->spots[point].id.c_str(), type.name.data(), type.kind, direction_name(s));
             if (connection_tool().building == std::bit_cast<Address>(b))
                 throw std::runtime_error("line tool is open");
             writing = true;
@@ -1122,9 +1112,9 @@ void service_connections() noexcept {
             if (after.slots != expected ||
                 (plan.entry != none && !linked(network(b).ports, std::bit_cast<Address>(b))))
                 throw std::runtime_error("port verification failed");
-            loader->log(
-                "MBF transformer test verified module=%s building=%u ports=%u type=%s kind=%u direction=%s",
-                type.id, id, expected.size(), type.name.data(), type.kind, direction_name(s));
+            loader->log("MBF connection verified action=remove module=%s building=%u ports=%u type=%s "
+                        "kind=%u direction=%s",
+                        type.id, id, expected.size(), type.name.data(), type.kind, direction_name(s));
         }
         port_event(request.site, before, definition->spots[point].id, s,
                    request.add ? MBF_EVENT_PORT_ADDED : MBF_EVENT_PORT_REMOVED);
@@ -1145,15 +1135,14 @@ void service_connections() noexcept {
             ready = false;
         e.error = true;
         e.revision = ++revision;
-        loader->log(
-            "MBF transformer test failed module=%s disabled=%d type=%s kind=%u direction=%s reason=%s",
-            type.id, !ready, type.name.data(), type.kind, direction_name(s), ex.what());
+        loader->log("MBF connection failed module=%s disabled=%d type=%s kind=%u direction=%s reason=%s",
+                    type.id, !ready, type.name.data(), type.kind, direction_name(s), ex.what());
     } catch (...) {
         if (writing)
             ready = false;
         e.error = true;
         e.revision = ++revision;
-        loader->log("MBF transformer test failed module=%s disabled=%d type=%s kind=%u direction=%s", type.id,
+        loader->log("MBF connection failed module=%s disabled=%d type=%s kind=%u direction=%s", type.id,
                     !ready, type.name.data(), type.kind, direction_name(s));
     }
 }
@@ -1204,7 +1193,6 @@ void activate_connection(const grid::Installation& ticket, Byte* b) noexcept {
             e.revision = ++revision;
             e.error = false;
         }
-        loader->log("MBF connection order complete module=%s point=%u", ticket.module.c_str(), spot + 1);
     } catch (const std::exception& ex) {
         if (writing) {
             ready = false;

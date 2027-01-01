@@ -395,6 +395,7 @@ int add_repair_cost(Byte* b, Byte* output, bool machines, int normal) noexcept {
         if (labour->required >= 2e9F)
             throw std::runtime_error("workdays out of range");
         const int days = static_cast<int>(labour->required);
+#ifdef MBF_DEVELOPER_PROBES
         std::string line;
         if (output == b + 0x610) {
             char text[96]{};
@@ -407,9 +408,12 @@ int add_repair_cost(Byte* b, Byte* output, bool machines, int normal) noexcept {
                 line += text;
             }
         }
+#endif
         write_bill(job, *merged);
+#ifdef MBF_DEVELOPER_PROBES
         if (!line.empty())
             host->log("MBF repair cost %s", line.c_str());
+#endif
         return days;
     } catch (const std::exception& e) {
         try {
@@ -541,11 +545,13 @@ void repair(Byte* w, Byte* b) {
                               "id=%u full=%d funded=%d",
                               int(complete), ticket->module.c_str(), replaced(*ticket).c_str(), id,
                               int(state == Status::finished), int(paid));
+#ifdef MBF_DEVELOPER_PROBES
                     for (size_t i = 0; i < observed.count; ++i) {
                         const auto& item = observed.items[i];
                         host->log("MBF installation bill id=%u item=%zu supplied=%.9g required=%.9g", id, i,
                                   item.supplied, item.required);
                     }
+#endif
                     return;
                 }
                 inventory_notice(InventoryNotice::bill);
@@ -561,6 +567,7 @@ void repair(Byte* w, Byte* b) {
 // Record the native state before the order stops. A value of -1 is not available.
 void log_lost(Byte* b, const grid::Installation& ticket) noexcept {
     try {
+#ifdef MBF_DEVELOPER_PROBES
         int jobs = -1, kind = -1, items = -1, offices = -1;
         float required = -1;
         const auto stages = get<Range>(b, 0x610);
@@ -580,10 +587,14 @@ void log_lost(Byte* b, const grid::Installation& ticket) noexcept {
         const auto links = get<Range>(b, 0x880);
         if (links.valid(8))
             offices = static_cast<int>((links.end - links.first) / 8);
-        host->log("MBF installation lost id=%u active=%u EA8=%u jobs=%d kind=%d items=%d firstRequired=%g "
-                  "offices=%d funded=%04x",
-                  get<unsigned>(b, 0), unsigned(get<Byte>(b, 0x879)), unsigned(get<Byte>(b, 0xea8)), jobs,
-                  kind, items, required, offices, unsigned(get<uint16_t>(b, 0x608)));
+        host->log("MBF installation lost id=%u module=%s active=%u EA8=%u jobs=%d kind=%d items=%d "
+                  "firstRequired=%g offices=%d funded=%04x",
+                  get<unsigned>(b, 0), ticket.module.c_str(), unsigned(get<Byte>(b, 0x879)),
+                  unsigned(get<Byte>(b, 0xea8)), jobs, kind, items, required, offices,
+                  unsigned(get<uint16_t>(b, 0x608)));
+#else
+        host->log("MBF installation lost id=%u module=%s", get<unsigned>(b, 0), ticket.module.c_str());
+#endif
     } catch (...) {
         host->log("MBF installation lost module=%s. State unreadable.", ticket.module.c_str());
     }

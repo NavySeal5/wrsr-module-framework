@@ -20,7 +20,7 @@ Upgrade a factory's production equipment, improve the efficiency of a heating pl
 [*]Combine modules from different mods in the same building.
 [/list]
 
-See the [url=https://github.com/NavySeal5/wrsr-module-framework/blob/v0.6.2/docs/builtin-properties.md]full list of supported effects on GitHub[/url].
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/blob/v0.6.3/docs/builtin-properties.md]full list of supported effects on GitHub[/url].
 
 [h2]Module maintenance[/h2]
 
@@ -38,7 +38,7 @@ Module Framework provides a shared system for creating and managing building upg
 
 You can create modules using simple JSONC definitions, without writing a DLL. For more advanced functionality, you can implement custom effects and behaviours through the C API. Rebuild DLL providers for version 3. You can schedule updates by simulation tick or game minute, or respond to events only.
 
-See the [url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2#tools-for-mod-authors]mod author documentation and examples on GitHub[/url].
+See the [url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.3#tools-for-mod-authors]mod author documentation and examples on GitHub[/url].
 
 [h2]Requirements[/h2]
 
@@ -91,4 +91,4 @@ Module Framework is open source under the GNU General Public License v3.0.
 
 The Workshop item includes LICENSE and build instructions in INSTALL.txt.
 
-[url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2]Source for Module Framework 0.6.2[/url]
+[url=https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.3]Source for Module Framework 0.6.3[/url]

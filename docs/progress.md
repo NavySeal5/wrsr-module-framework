@@ -1,5 +1,170 @@
 # Development log
 
+## Release preparation, 2 January 2027
+
+The owner reported that the development builds worked in game after the
+save migration. Individual loader and save tests were not reported.
+Prepare Module Framework 0.6.3 with Waterworks 0.14.36-rc.3 and Vanilla
+UI Extender 1.29.3. The inventory reader and writer match v0.6.2.
+Keep format 1. The owner approved local tags only. Run the
+[release checks](release-0.6.3.md) on the tagged builds before upload.
+
+## Module Framework WIP owner, 2 January 2027
+
+Ran `./stage.ps1` twice on item `3867948073`. The first run set the
+owner to the active Steam account, which matched Waterworks. The second
+run kept the metadata hash. All 23 other file hashes stayed the same.
+Temporary runs with `./stage.ps1 -Game $game` checked offline staging,
+an owner of zero and an assigned owner from a different account.
+The new item test with `-WorkshopId 9100000037` also passed.
+`./scripts/verify.ps1` passed 42 offline tests. No SDK build, game test
+or upload.
+
+## Permanent WIP folders, 2 January 2027
+
+Set the local Waterworks owner to the Steam owner of the previous item.
+The active Steam account matched. Waterworks staging now preserves the
+owner for both IDs. In temporary folders, `./stage.ps1 -Game $game`
+kept the corrected metadata and rejected a change to visibility.
+The offline package still uses owner zero.
+
+Compared the WIP folders with `Get-FileHash`. Used `Remove-Item -LiteralPath`
+to remove the old game WIP folders `9100000037` and `9100000345`.
+Verified the remaining DLL hashes and file counts for Module Framework
+`3867948073` (24) and Waterworks `3867985045` (228). No game test or upload.
+
+## Workshop staging defaults, 2 January 2027
+
+Module Framework now uses `./stage.ps1` with ID `3867948073`. It uses
+the release file list and checks the verified DLL hash. Waterworks uses
+`3867985045` for build, staging and dam module tests. Both scripts keep
+existing INI files. Use `-WorkshopId` to select a development item.
+
+- `./scripts/verify.ps1` passed 42 offline tests. In a temporary game folder,
+  `./stage.ps1 -Game $game` staged 24 files and kept an edited INI on a
+  second run. `./stage.ps1 -Game $game -WorkshopId 9100000037` also passed.
+- In Waterworks, `python -B scripts/package_waterworks.py 3867985045`
+  prepared the item with the verified permanent-ID DLL.
+  `./stage.ps1 -Game $game` checked 228 files twice. The second run kept
+  an edited INI. The metadata matched the private Workshop item.
+  `python -B -m unittest discover -s scripts` passed 37 tests.
+- No new DLL build, SDK run, game test or upload for this change.
+
+## Local WIP staging, 2 January 2027
+
+Created Module Framework WIP folder `3867948073` from `9100000037`.
+Used `Copy-Item` and `Get-FileHash` to verify 23 unchanged files.
+Checked `workshopconfig.ini` separately. Only `$ITEM_ID` changed.
+Visibility remains private. The DLL matches `build/Release/verified.json`.
+
+Used `Copy-Item` and `Get-FileHash` to update the DLLs in Module Framework
+`9100000037` and VUE `3865934143`. Both match the installed hashes below.
+In Waterworks, ran `./stage.ps1 -WorkshopId 3867985045` and verified 228
+files. Used the private Workshop metadata from the local Steam staging
+folder. It matched the subscribed item. The permanent DLL matches the
+installed hash. `python -B scripts/test_dam_power.py` passed on the new item.
+
+For Waterworks `9100000345`, used `cl.exe` with
+`/DWATERWORKS_ITEM_ID=9100000345 /DWATERWORKS_PROFILING=0` in
+`build/grml-wip`. Ran `package_waterworks.package` and `./workshop_test.exe`.
+The package test passed. The staged DLL SHA-256 is
+`11528348025E8E5FE1E32DF4743D7D3FE580BAFA3D87EFB6AAD497C8654C3FCB`.
+All existing WIP settings and metadata stayed unchanged. No upload or game test.
+
+## Shared hooks with GRML and TesmioLoader, 2 January 2027
+
+Local changes use Module Framework `6784aba`, Waterworks `2fbdfa4` and
+Vanilla UI Extender `6db9165`. The public interfaces did not change.
+All three plugins check the owner of the installer before they accept
+an E9 jump. Only the GRML runtime can install this chain. The bytes after
+the jump must match the game. A direct jump or one executable FF 25 relay
+must lead to executable code in a loaded image. TesmioLoader keeps its
+original 14-byte jump path. The repair completion hook now uses the same
+check as the other installation hooks.
+
+Verification on the development machine
+
+- `./scripts/verify.ps1` passed 42 offline tests. The Release SDK build
+  `./scripts/verify.ps1 -Preset Release -Full` passed 71 tests, formatting
+  and static analysis.
+- In Vanilla UI Extender, `./scripts/build.ps1` passed the tests and package
+  checks after a local variable rename fixed a compiler warning.
+  Added the new header to the package list. Ran `New-ExtenderSources`
+  and `Complete-ExtenderBuild` again and checked the archive with `tar -tf`.
+- In Waterworks, `./build.ps1 -NoProfiler` passed Quick with the development
+  ID. `./build.ps1 -NoProfiler -WorkshopId 3867985045` passed Quick with
+  the permanent ID and the new hook test.
+- Temporary MSVC tests in `build/grml-check` used synthetic functions.
+  `./live.exe` used MinHook `7791bf0` and the GRML 2.2.0 jump functions
+  from `adcfb6d`. Both plugin orders called each handler once, then the
+  original function. Rollback restored the original bytes.
+  `./original-test.exe` and `./original-test.exe water-first` passed with
+  the TesmioLoader installer from the local checkout at `7d6bb89`.
+  `./vue.exe` and `./vue.exe grml` passed the menu selection checks with
+  simulated menu services. The tests did not start either launcher.
+
+With the game closed, used `Copy-Item` to install the local DLLs in the
+Workshop plugin folders. `Get-FileHash` confirmed all DLLs and unchanged
+INI files. No upload. Installed SHA-256 values follow.
+
+| Item | Plugin | SHA-256 |
+|---|---|---|
+| 3867948073 | Module Framework | `568063E49FB7433240F53B1A347E39502CF158AA55C80608789F3A80ADED7165` |
+| 3867985045 | Waterworks | `5D2FE366EECAB88A6083B5721F5D322555875B181D36DC24E7B60627C1C65D03` |
+| 3865934143 | Vanilla UI Extender | `5225412CE62DAC0C4DFFE7C2753CA13C55418DFBB75670087ECE721C1BB589A6` |
+
+The original log does not identify the failed VUE menu check. VUE now
+logs the address of a failed check. In a disposable republic, check the
+Waterworks tools, module inventory, refit bills, repairs, folder saves,
+ZIP saves and reload with each loader and both plugin orders. Check that
+the loader uses the local test DLLs. A Workshop update can replace them.
+
+### Original startup reports
+
+The owner's GRML 2.2.0 log for WRSR 1.2.0.9 shows that Waterworks installed
+the load, save, refit completion and bill hooks first. Module Framework
+rejected the changed load and bill instructions at RVAs 455300 and 1C0A30.
+The load check stopped the save check. Construction also required the
+original completion instructions at 1C0880 before it installs its hooks.
+GRML completed the plugin phase. The log does not identify a crash cause.
+
+- Reviewed local sources at Module Framework `6784aba` and Waterworks
+  `2fbdfa4`. The log does not establish the DLL revisions.
+- `./scripts/verify.ps1` passed 42 offline tests after a retry with access
+  to the vcpkg lock. `./scripts/binding-check.ps1` passed. A separate
+  PowerShell check with `[IO.File]::ReadAllBytes` confirmed the original
+  instructions at all four sites, including save at 450F50.
+- The log did not show the replacement instructions.
+
+At 08:20, Vanilla UI Extender 1.29.2 and Module Framework 0.6.2 loaded
+before Waterworks 0.14.36-rc.2. Module Framework installed all four hooks.
+Waterworks rejected the load hook and identified ModularFramework.dll.
+Do not overwrite saves in this configuration.
+
+The [GRML 2.2.0 bridge](https://github.com/ZydraHydra/GloriousRepublicModLoader/blob/v2.2.0/src/runtime/tesmio_bridge.cpp#L322-L384)
+uses MinHook for the first hook. It can chain an existing E9 jump.
+Both plugins initially checked only for original instructions or a
+Tesmio FF 25 jump. They rejected the [GRML chain](https://github.com/ZydraHydra/GloriousRepublicModLoader/blob/v2.2.0/docs/HOOK_CHAIN_DESIGN.md)
+before they called the bridge.
+
+## Private Workshop upload, 1 January 2027
+
+The owner confirmed an in-game test and approved the initial change note.
+No individual game test results were supplied. GitHub tag `v0.6.2` at
+`f07215e5f6797782e073f465d86384f95eebedbc` opened without a login.
+All 23 package hashes matched the staged files, including the Release DLL.
+
+- Used the shared SteamCMD with `+workshop_build_item build/workshop/ModuleFramework_9100000037.vdf`.
+  Steam assigned [item 3867948073](https://steamcommunity.com/sharedfiles/filedetails/?id=3867948073).
+  Use this ID for updates. Folder 9100000037 is the local staging folder only.
+- SteamCMD returned `Committing update...Success.` and saved visibility 2
+  (private). The log confirmed `Upload finished for workshop item 3867948073 : OK`
+  and `ManifestID 4137714584025796729`.
+- The signed-out page hid the description. Two public API checks returned
+  result 9. The public API could not confirm the Script tag, visibility,
+  source link or manifest. The downloaded files remain unchecked.
+  Keep the item private.
+
 ## Combined license notices, 1 January 2027
 
 Local tag `v0.6.2` now points to `f07215e5f6797782e073f465d86384f95eebedbc`.

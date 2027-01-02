@@ -1,4 +1,4 @@
-Module Framework 0.6.2
+Module Framework 0.6.3
 
 Use the Module Library to compare equipment and costs. Open Modules in a
 completed building to install, replace or remove equipment. A compatible

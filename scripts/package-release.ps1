@@ -33,22 +33,7 @@ try {
     $out = "build/dist/ModuleFramework-$version-$($rev.Substring(0,8))"
     if (Test-Path $out) { throw "Output exists at $out. Keep it or move it first." }
     New-Item -ItemType Directory -Path $out -Force | Out-Null
-    $icons = 'media_soviet/gui/mbf/connections'
-    $files = [ordered]@{
-        'plugins/ModularFramework.dll' = $dll
-        'plugins/ModularFramework.ini' = 'config/ModularFramework.ini'
-        'THIRD-PARTY-LICENSES.txt' = 'build/Release/THIRD-PARTY-LICENSES.txt'
-        'INSTALL.txt' = 'INSTALL.txt'
-        'LICENSE' = 'LICENSE'
-        'README.txt' = 'docs/player-guide.txt'
-        'previewimage.png' = 'artwork/thumbnail/previewimage.png'
-    }
-    foreach ($group in 'connections','transformers') {
-        foreach ($png in Get-ChildItem "artwork/$group/$icons/*.png") {
-            $files.Add("$icons/$($png.Name)", $png.FullName)
-        }
-    }
-    if ($files.Count -ne 23) { throw 'Expected 16 icons.' }
+    $files = & ./scripts/package-files.ps1 -Dll $dll
     foreach ($name in $files.Keys) {
         $dest = "$out/content/$name"
         New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null

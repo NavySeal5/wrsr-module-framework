@@ -7,6 +7,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "grml_chain.hpp"
 #include <windows.h>
 namespace mbf::native {
 inline bool check_chain_target(const TsmHost* host, void* target, unsigned rva, const char* name) {
@@ -35,14 +36,20 @@ bool install_chain(const TsmHost* host, unsigned rva, const unsigned char (&orig
     auto* entry = host->exeBase + rva;
     unsigned char expected[N]{};
     std::memcpy(expected, entry, N);
-    const auto chain = inspect_chain(expected, original);
+    auto chain = inspect_chain(expected, original);
+    void* target = entry;
+    if (chain.redirected)
+        std::memcpy(&target, expected + 6, sizeof(target));
+    if (!chain.length && expected[0] == 0xe9 &&
+        grml_chain::bridge(reinterpret_cast<const void*>(host->installInlineHook))) {
+        target = grml_chain::destination(entry, expected, original);
+        if (target && target != detour)
+            chain.length = N;
+    }
     if (!chain.length) {
         host->log("ModularFramework %s unexpected instructions at RVA %X", name, rva);
         return false;
     }
-    void* target = entry;
-    if (chain.redirected)
-        std::memcpy(&target, expected + 6, sizeof(target));
     if (!check_chain_target(host, target, rva, name))
         return false;
     return host->installInlineHook(entry, detour, previous, expected, chain.length, name) != 0;

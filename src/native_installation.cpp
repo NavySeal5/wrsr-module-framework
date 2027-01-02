@@ -1369,7 +1369,7 @@ void start_installation(const TsmHost& loader, bool input) noexcept {
     constexpr Byte finishCall[]{0xe8, 0x48, 0xd8, 0x04, 0};
     ready = input && loader.exeBase && loader.exeSize == 0xae9000 && loader.readablePtr &&
             matches(0x1c1a50, start) && matches(0x2c6380, lookup) && matches(0xc9690, grow) &&
-            matches(0x1c1afc, buildCall) && matches(0x1c23df, repairCall) && matches(0x1c0880, reset) &&
+            matches(0x1c1afc, buildCall) && matches(0x1c23df, repairCall) &&
             matches(0x1c2096, classifyCall) && matches(0x1c05d0, increaseCall) &&
             install_chain(host, 0x1c12f0, increase, reinterpret_cast<void*>(&increase_wear),
                           &previousIncrease, "MBF installation wear bill") &&

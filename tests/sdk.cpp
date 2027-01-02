@@ -28,6 +28,7 @@
 #include <vector>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "native_hook.hpp"
 #include <windows.h>
 
 extern "C" unsigned TsmPluginApiVersion() noexcept;
@@ -87,6 +88,40 @@ TsmHost mock_host() {
     return host;
 }
 } // namespace
+
+TEST_CASE("GRML jumps require an intact continuation and a verified bridge") {
+    using Byte = unsigned char;
+    constexpr Byte original[16]{0x40, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56};
+    Byte bytes[16]{};
+    std::memcpy(bytes, original, sizeof bytes);
+    bytes[0] = 0xe9;
+    auto* page = static_cast<Byte*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    REQUIRE(page);
+    const std::int32_t delta = 64 - 5;
+    std::memcpy(bytes + 1, &delta, 4);
+    std::memcpy(page, bytes, sizeof bytes);
+    auto* target = reinterpret_cast<void*>(&log_line);
+    std::memcpy(page + 64, "\xff\x25\0\0\0\0", 6);
+    std::memcpy(page + 70, &target, sizeof target);
+    CHECK_FALSE(grml_chain::destination(page, bytes, original));
+    DWORD old{};
+    REQUIRE(VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &old));
+    CHECK(grml_chain::destination(page, bytes, original) == target);
+    bytes[5] ^= 1;
+    CHECK_FALSE(grml_chain::destination(page, bytes, original));
+    TsmHost loader{};
+    loader.log = log_line;
+    loader.exeBase = page;
+    loader.exeSize = 4096;
+    loader.installInlineHook = [](void*, void*, void**, const Byte*, size_t, const char*) {
+        FAIL("Do not give a relative jump to the Tesmio installer");
+        return 0;
+    };
+    void* previous{};
+    CHECK_FALSE(mbf::native::install_chain(&loader, 0, original, reinterpret_cast<void*>(&mock_host),
+                                           &previous, "test"));
+    CHECK(VirtualFree(page, 0, MEM_RELEASE));
+}
 
 TEST_CASE("The extender receives startup and late hook failures once per failed feature") {
     using namespace mbf::native;

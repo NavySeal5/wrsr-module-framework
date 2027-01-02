@@ -1,4 +1,4 @@
-Module Framework 0.6.2
+Module Framework 0.6.3
 Copyright (C) 2026 NavySeal5
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -27,10 +27,10 @@ DLL and its INI. Keep the old save with its matching mods.
 
 Build from the tagged source
 
-Get the source for version 0.6.2 from this tag.
-https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.2
+Get the source for version 0.6.3 from this tag.
+https://github.com/NavySeal5/wrsr-module-framework/tree/v0.6.3
 
-Check out v0.6.2 in an empty directory. Use an x64 Visual Studio
+Check out v0.6.3 in an empty directory. Use an x64 Visual Studio
 2022 developer PowerShell with MSVC, ml64, the Windows SDK, CMake 3.25
 or later and Ninja. Set VCPKG_ROOT to a bootstrapped vcpkg checkout.
 Run these commands from the source directory.

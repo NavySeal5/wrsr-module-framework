@@ -59,6 +59,21 @@ For direct use from an x64 developer shell, set `VCPKG_ROOT`, then run `cmake --
 
 If Ninja stalls at compiler detection, check the execution environment. The initial sandbox run stalled. A permitted local run outside that sandbox passed. A timeout does not verify a build.
 
+## Stage a local Workshop item
+
+After `./scripts/verify.ps1 -Preset Release -Full`, close the game and run
+`./stage.ps1`. The script checks the Release DLL hash and stages the item
+in `media_soviet/workshop_wip/3867948073`. It keeps the existing settings,
+preview and Workshop metadata. A new item has private visibility.
+In a game installation, the script uses the active Steam account for a new
+item or an owner of zero. It keeps an assigned owner. If Steam is offline,
+start Steam and stage again. A new test folder without `SOVIET64.exe`
+uses owner zero.
+
+Use `./stage.ps1 -WorkshopId 9100000037` for the development item.
+Use `-Game <path>` to select another game folder that contains
+`media_soviet/workshop_wip`. Staging does not publish an item.
+
 ## Offline package validator
 
 Each preset also builds `mbf_validate.exe`. See [the validator instructions](docs/packages.md) for examples, supported checks and exit codes. The example uses only local files.

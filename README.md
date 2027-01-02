@@ -9,7 +9,7 @@ fit, manages installation orders and saves the equipment in each building.
 Define modules in JSONC files (JSON with comments) or use the C API for a
 custom simulation. Heating Rework is optional.
 
-**Development build.** See the [implementation status](docs/module-implementation-plan.md) and [game test checklist](docs/release-0.6.2.md). There is no Workshop release. Use a disposable
+**Module Framework 0.6.3.** See the [implementation status](docs/module-implementation-plan.md) and [game test checklist](docs/release-0.6.3.md). Use a disposable
 republic for game tests. [ZIP saves](docs/save-compatibility.md#zip-saves) need an in-game test.
 
 ## Tools for mod authors
